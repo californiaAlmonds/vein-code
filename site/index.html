@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vein.code — Vein, the lightweight agentic IDE written in Blood</title>
+<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood. Native, no Electron. Windows, Linux, macOS. v0.1 in development, building in public.">
+<style>
+  :root{--bg:#0d0203;--panel:#1a0507;--blood:#e11d2e;--deep:#8b0000;--text:#f5e9e9;--muted:#c9a3a3;--line:#3d0d10}
+  *{box-sizing:border-box}body{margin:0;background:radial-gradient(1000px 600px at 50% -10%,#3d050a,var(--bg));color:var(--text);font:16px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  main{max-width:880px;margin:0 auto;padding:64px 20px 80px;text-align:center}
+  .drop{font-size:56px}.brand{font-size:clamp(44px,9vw,84px);font-weight:800;letter-spacing:-2px;margin:8px 0}
+  .brand span{color:var(--blood)} .tag{color:var(--muted);font-size:clamp(16px,2.6vw,21px);max-width:640px;margin:0 auto}
+  .cta{margin:34px 0;display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+  a.btn{background:var(--blood);color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:700}
+  a.btn.ghost{background:transparent;border:1px solid var(--deep);color:var(--text)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;text-align:left;margin-top:28px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .card h3{margin:0 0 6px;color:#ff8f98}.card p{margin:0;color:var(--muted)}
+  .status{margin-top:30px;border:1px solid var(--line);border-radius:14px;padding:16px;color:var(--muted)}
+  .status b{color:var(--text)} footer{margin-top:44px;color:#8a6a6a;font-size:13px}
+  svg{width:min(520px,90vw);height:auto;margin-top:10px}
+</style>
+</head>
+<body><main>
+  <div class="drop">🩸</div>
+  <div class="brand">vein<span>.code</span></div>
+  <p class="tag">Vein — the lightweight agentic IDE written in <b>Blood</b>.<br>
+  Code flows. Agents assist. Nothing ships without your say-so.</p>
+  <svg viewBox="0 0 520 120" fill="none" stroke="#e11d2e" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+    <path d="M260 10 V60 M260 60 C200 60 170 80 120 105 M260 60 C320 60 350 80 400 105 M260 60 V110 M200 62 C180 50 150 45 110 40 M320 62 C340 50 370 45 410 40"/>
+    <circle cx="260" cy="60" r="7" fill="#e11d2e" stroke="none"/>
+  </svg>
+  <div class="cta">
+    <a class="btn" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
+    <a class="btn ghost" href="https://www.youtube.com/@ShipOrSlopAI">Building in public</a>
+  </div>
+  <div class="grid">
+    <div class="card"><h3>Native, no Electron</h3><p>A GPU-drawn native window written in Blood. One small binary for Windows, Linux and macOS.</p></div>
+    <div class="card"><h3>Agent with approval</h3><p>Bring your own key. The agent proposes diffs; you apply or reject. It never silently writes or runs anything.</p></div>
+    <div class="card"><h3>Keyboard-first editor</h3><p>File tree, tabs, syntax highlighting, find, command palette, run panel and git — the essentials, fast.</p></div>
+  </div>
+  <div class="status">🩸 <b>v0.1 in development.</b> Blood is pre-alpha and so is Vein — expect sharp edges.
+  Follow the build on Ship or Slop; first release lands after v0.1 verification.</div>
+  <footer>vein.code — code flows through it · MIT · Independent project, not affiliated with Anomaly or other “Vein” projects.</footer>
+</main></body></html>
