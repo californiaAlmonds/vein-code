@@ -1,0 +1,19 @@
+#!/bin/sh
+# Compiler wrapper for building Blood `ui` apps on Linux with Clang.
+#
+# Blood compiles the Linux UI host C with strict C23, which disables GNU
+# inline asm; pkg/ui's UI_LINUX_DEP_LIB macro needs it (ELF .deplibs).
+# Blood also passes a bare `--` separator, so the flag must be appended
+# after stripping it, or clang treats the flag as an input file.
+#
+# Usage:  BLOOD_CC="$PWD/scripts/blood-cc" blood test
+#         BLOOD_CC="$PWD/scripts/blood-cc" blood build vein.main -o vein
+# Set VEIN_CLANG to override the compiler (default: clang).
+n=$#
+i=0
+while [ $i -lt $n ]; do
+  a="$1"; shift
+  if [ "$a" != "--" ]; then set -- "$@" "$a"; fi
+  i=$((i + 1))
+done
+exec "${VEIN_CLANG:-clang}" "$@" -fgnu-inline-asm
