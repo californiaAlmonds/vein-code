@@ -1,0 +1,11 @@
+/// vein: the native desktop shell (Blood `ui`, GPU windows; no Electron/web wrapper).
+Package {
+    name: "vein"
+    version: "0.1.0"
+    entry: "vein.main"
+    deps: [
+        Dep { name: "vein.core" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+}
