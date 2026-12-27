@@ -1,0 +1,8 @@
+/// vein.core: pure editor/agent logic. No host capabilities — everything here is
+/// headless-testable on any platform. Host effects (fs, process, env) live in `app`.
+Package {
+    name: "vein.core"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+}
