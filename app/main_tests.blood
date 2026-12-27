@@ -1,0 +1,528 @@
+/// Headless tests for the main shell (app/main.blood): renderer UTF-8
+/// safety and the agent-apply gate. FakeShell render steps only; no
+/// host IO except where noted.
+namespace vein
+
+priv fn maintest_render(s: State) {
+    let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "main: render with caret around multi-byte chars does not trap" {
+    let s = State { root: ".", workspace_input: "." }
+    // é = 2 bytes, ✓ = 3, emoji = 4. Caret byte cols: 0,1(before é),
+    // 3(after é), before/after emoji, EOL.
+    s.tabs.push(Tab {
+        path: "uni.txt",
+        buf: vein.core.Buffer.from_text("aé✓b😀c\nsecond é😀 line\n"),
+    })
+    for col in [0u64, 1, 3, 6, 7, 11, 12] {
+        s.tabs[0].buf.set_caret(0, col, false)
+        maintest_render(s)
+    }
+    s.tabs[0].buf.set_caret(1, 7, false)
+    maintest_render(s)
+}
+
+test "main: render selection and find across emoji does not trap" {
+    let s = State { root: ".", workspace_input: "." }
+    s.tabs.push(Tab {
+        path: "uni.txt",
+        buf: vein.core.Buffer.from_text("x😀y é z😀\n"),
+    })
+    // Selection spanning the emoji and é.
+    s.tabs[0].buf.set_caret(0, 1, false)
+    s.tabs[0].buf.set_caret(0, 9, true)
+    maintest_render(s)
+    // Find highlight on a multi-byte needle, caret at its end.
+    s.find_open = true
+    s.find_query = "😀"
+    s.tabs[0].buf.set_caret(0, 5, false)
+    maintest_render(s)
+}
+
+test "main: ceil_char_boundary snaps out of multi-byte chars" {
+    let t = "aé😀b"
+    assert ceil_char_boundary(t, 0) == 0
+    assert ceil_char_boundary(t, 1) == 1
+    assert ceil_char_boundary(t, 2) == 3
+    assert ceil_char_boundary(t, 4) == 7
+    assert ceil_char_boundary(t, 99) == t.len()
+}
+
+test "main: apply decision refuses stale, invalid, unreadable" {
+    // Happy path.
+    assert apply_decision(true, true, "old", true, "old", false, false) is .Proceed
+    // File changed since proposal.
+    assert apply_decision(true, true, "old", true, "edited", false, false) is .Stale
+    // New file created underneath a create-proposal is stale too.
+    assert apply_decision(true, true, "", true, "surprise", false, false) is .Stale
+    // Invalid (e.g. fence-truncated) proposal never applies, even fresh.
+    assert apply_decision(false, true, "old", true, "old", false, true) is .Invalid
+    // Exists-but-unreadable at capture or at apply: refuse, don't clobber.
+    assert apply_decision(true, false, "", true, "", false, false) is .Unreadable
+    assert apply_decision(true, true, "old", false, "", false, false) is .Unreadable
+}
+
+test "main: apply decision sensitive path needs second confirm" {
+    assert apply_decision(true, true, "x", true, "x", true, false) is .SensitiveConfirm
+    assert apply_decision(true, true, "x", true, "x", true, true) is .Proceed
+    // Arming does not override staleness/invalidity.
+    assert apply_decision(true, true, "x", true, "y", true, true) is .Stale
+    assert apply_decision(false, true, "x", true, "x", true, true) is .Invalid
+    assert vein.core.is_sensitive_path(".github/workflows/ci.yml")
+    assert vein.core.is_sensitive_path(".env")
+    assert !vein.core.is_sensitive_path("src/main.blood")
+}
+
+test "main: apply to open buffer is one undo step, caret clamped" {
+    let buf = vein.core.Buffer.from_text("line one\nline two é\n")
+    buf.set_caret(1, 5, false)
+    apply_text_to_buffer(mut buf, "replaced\n")
+    assert buf.text() == "replaced\n"
+    assert buf.dirty()
+    buf.mark_saved()
+    assert !buf.dirty()
+    // One undo returns the exact pre-apply text.
+    assert buf.undo()
+    assert buf.text() == "line one\nline two é\n"
+    assert buf.redo()
+    assert buf.text() == "replaced\n"
+    // Caret beyond the new text clamps instead of trapping.
+    let buf2 = vein.core.Buffer.from_text("a\nb\nc\nd\n")
+    buf2.set_caret(3, 1, false)
+    apply_text_to_buffer(mut buf2, "x")
+    let (line, col) = buf2.caret()
+    assert line == 0 && col <= 1
+}
+
+test "main: apply flow refuses stale/invalid, confirms sensitive, undoable" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "a.txt", "original\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("original\n"),
+        })
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "a.txt", new_text: "agent version\n",
+        }
+        capture_proposal_base(mut s)
+        // User edits after the proposal: Apply must refuse, disk intact.
+        s.tabs[0].buf.set_caret(0, 8, false)
+        s.tabs[0].buf.insert("!")
+        agent_apply_flow(mut s)
+        assert s.status.contains("changed since the proposal")
+        assert (read_file(root, "a.txt") ?? "") == "original\n"
+        // Undo the user edit back to base: Apply proceeds, one undo
+        // in the buffer returns the pre-apply text.
+        assert s.tabs[0].buf.undo()
+        agent_apply_flow(mut s)
+        assert (read_file(root, "a.txt") ?? "") == "agent version\n"
+        assert s.tabs[0].buf.text() == "agent version\n"
+        assert !s.tabs[0].buf.dirty()
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "original\n"
+        assert s.tabs[0].buf.redo()
+
+        // Invalid proposal: refused even though base is fresh.
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "a.txt", new_text: "truncated",
+            valid: false, invalid_reason: "unclosed fence",
+        }
+        capture_proposal_base(mut s)
+        agent_apply_flow(mut s)
+        assert s.status.contains("Proposal invalid")
+        assert (read_file(root, "a.txt") ?? "") == "agent version\n"
+
+        // Sensitive path: first Apply arms, second writes.
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: ".env", new_text: "KEY=1\n",
+        }
+        capture_proposal_base(mut s)
+        agent_apply_flow(mut s)
+        assert s.status.contains("click Apply again")
+        assert read_file(root, ".env").is_none()
+        agent_apply_flow(mut s)
+        assert (read_file(root, ".env") ?? "") == "KEY=1\n"
+        t.close()?
+    }
+}
+
+test "main: apply canonicalizes path variants, no duplicate tab" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "a.txt", "original\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("original\n"),
+        })
+        // Backslash + dot-segment variant of the open tab's path.
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: ".\\sub\\..\\a.txt", new_text: "agent\n",
+        }
+        capture_proposal_base(mut s)
+        assert s.agent.proposal.path == "a.txt"
+        assert s.agent.proposal.valid
+        agent_apply_flow(mut s)
+        assert (read_file(root, "a.txt") ?? "") == "agent\n"
+        // Same tab updated in place; no second tab for the variant.
+        assert s.tabs.len() == 1
+        assert s.tabs[0].buf.text() == "agent\n"
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "original\n"
+        t.close()?
+    }
+}
+
+test "main: apply refuses backslash and case-variant binary targets" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        let (c1, _) = run_command(root, "printf 'a\\000b' > bin.dat")
+        assert c1 == 0
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+
+        // Backslash variant must not slip past the unreadable check.
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: ".\\bin.dat", new_text: "clobber\n",
+        }
+        capture_proposal_base(mut s)
+        assert s.agent.proposal.path == "bin.dat"
+        agent_apply_flow(mut s)
+        assert s.status.contains("unreadable")
+        assert read_file(root, "bin.dat").is_none()
+        assert s.tabs.is_empty()
+
+        // Case variant: existence check is case-insensitive, so the
+        // unreadable bin.dat is detected instead of blind-overwritten
+        // (on a case-insensitive filesystem BIN.DAT IS bin.dat).
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "BIN.DAT", new_text: "clobber\n",
+        }
+        capture_proposal_base(mut s)
+        // Canonicalized to the on-disk segment case at capture.
+        assert s.agent.proposal.path == "bin.dat"
+        agent_apply_flow(mut s)
+        assert s.status.contains("unreadable")
+        assert read_file(root, "bin.dat").is_none()
+        assert s.tabs.is_empty()
+        t.close()?
+    }
+}
+
+test "main: apply refuses binary shadowed by case-variant dir" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        // Empty Src/ sorts before src/; a first-match descent into
+        // Src/ misses src/bin.dat and must not report it missing.
+        let (c1, _) = run_command(root,
+            "mkdir -p Src src && printf 'a\\000b' > src/bin.dat")
+        assert c1 == 0
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        for proposed in ["src/bin.dat", "SRC/BIN.DAT"] {
+            s.agent.has_proposal = true
+            s.agent.proposal = vein.core.Proposal {
+                has_edit: true, path: proposed.clone(),
+                new_text: "clobber\n",
+            }
+            capture_proposal_base(mut s)
+            assert s.agent.proposal.path == "src/bin.dat"
+            assert !s.proposal_disk_known
+            agent_apply_flow(mut s)
+            assert s.status.contains("unreadable")
+            assert s.tabs.is_empty()
+            // Nothing created under the shadowing sibling either.
+            assert list_dir(root, "Src").is_empty()
+        }
+        // Binary intact, byte for byte.
+        let (c2, hex) = run_command(root, "od -An -tx1 src/bin.dat")
+        assert c2 == 0
+        assert hex.contains("61") && hex.contains("00") && hex.contains("62")
+        t.close()?
+    }
+}
+
+test "main: apply refuses binary shadowed by case-variant file" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        // "Src" is a regular file shadowing the "src" directory
+        // segment; descent must skip it and still find src/bin.dat.
+        assert write_file(root, "Src", "not a dir\n")
+        let (c1, _) = run_command(root,
+            "mkdir -p src && printf 'a\\000b' > src/bin.dat")
+        assert c1 == 0
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "SRC/bin.dat", new_text: "clobber\n",
+        }
+        capture_proposal_base(mut s)
+        assert s.agent.proposal.path == "src/bin.dat"
+        assert !s.proposal_disk_known
+        agent_apply_flow(mut s)
+        assert s.status.contains("unreadable")
+        assert s.tabs.is_empty()
+        assert (read_file(root, "Src") ?? "") == "not a dir\n"
+        let (c2, hex) = run_command(root, "od -An -tx1 src/bin.dat")
+        assert c2 == 0
+        assert hex.contains("61") && hex.contains("00") && hex.contains("62")
+        t.close()?
+    }
+}
+
+test "main: case-variant proposal hits unsaved open tab, no duplicate" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "a.txt", "original\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("original\n"),
+        })
+        // Unsaved buffer edit the proposal must be based on.
+        s.tabs[0].buf.set_caret(0, 8, false)
+        s.tabs[0].buf.insert("!")
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "A.TXT", new_text: "agent\n",
+        }
+        capture_proposal_base(mut s)
+        assert s.agent.proposal.path == "a.txt"
+        // Base is the unsaved buffer, not the disk text.
+        assert s.proposal_base == "original!\n"
+        assert s.proposal_base_known
+        // A further buffer edit makes Apply refuse as stale.
+        s.tabs[0].buf.insert("?")
+        agent_apply_flow(mut s)
+        assert s.status.contains("changed since the proposal")
+        assert (read_file(root, "a.txt") ?? "") == "original\n"
+        assert s.tabs.len() == 1
+        // Back at the captured base: Apply updates the same tab.
+        assert s.tabs[0].buf.undo()
+        agent_apply_flow(mut s)
+        assert (read_file(root, "a.txt") ?? "") == "agent\n"
+        assert s.tabs.len() == 1
+        assert s.tabs[0].path == "a.txt"
+        assert s.tabs[0].buf.text() == "agent\n"
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "original!\n"
+        assert s.tabs[0].buf.redo()
+
+        // Unsaved tab whose file is not on disk at all: the
+        // case-variant proposal still resolves to that tab.
+        s.tabs.push(Tab {
+            path: "b.txt",
+            buf: vein.core.Buffer.from_text("draft\n"),
+        })
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "B.TXT", new_text: "agent b\n",
+        }
+        capture_proposal_base(mut s)
+        assert s.agent.proposal.path == "b.txt"
+        assert s.proposal_base == "draft\n"
+        agent_apply_flow(mut s)
+        assert (read_file(root, "b.txt") ?? "") == "agent b\n"
+        assert s.tabs.len() == 2
+        assert s.tabs[1].path == "b.txt"
+        assert s.tabs[1].buf.text() == "agent b\n"
+        t.close()?
+    }
+}
+
+test "main: capture refuses unsafe proposal paths as invalid" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        for evil in ["../escape.txt", "a/../../escape.txt", "..\\escape.txt",
+                     "/abs.txt", "CON.txt", "file.txt:evil", ".", "a/..", ""] {
+            s.agent.has_proposal = true
+            s.agent.proposal = vein.core.Proposal {
+                has_edit: true, path: evil.clone(), new_text: "pwned\n",
+            }
+            capture_proposal_base(mut s)
+            assert !s.agent.proposal.valid
+            assert s.status.contains("Proposal invalid")
+            agent_apply_flow(mut s)
+            assert s.status.contains("Proposal invalid")
+        }
+        assert list_dir(root, "").is_empty()
+        t.close()?
+    }
+}
+
+test "main: apply to non-open file opens tab with pre-apply undo" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "b.txt", "before\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "b.txt", new_text: "after\n",
+        }
+        capture_proposal_base(mut s)
+        agent_apply_flow(mut s)
+        assert (read_file(root, "b.txt") ?? "") == "after\n"
+        assert s.tabs.len() == 1
+        assert s.tabs[0].path == "b.txt"
+        assert s.tabs[0].buf.text() == "after\n"
+        assert !s.tabs[0].buf.dirty()
+        // Undo returns the exact pre-apply text; redo reapplies.
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "before\n"
+        assert s.tabs[0].buf.redo()
+        assert s.tabs[0].buf.text() == "after\n"
+
+        // Brand-new file: plain open, no misleading undo-to-empty.
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "c.txt", new_text: "created\n",
+        }
+        capture_proposal_base(mut s)
+        agent_apply_flow(mut s)
+        assert (read_file(root, "c.txt") ?? "") == "created\n"
+        assert s.tabs.len() == 2
+        assert s.tabs[1].buf.text() == "created\n"
+        assert !s.tabs[1].buf.undo()
+        t.close()?
+    }
+}
+
+test "main: apply through symlink into .git needs sensitive confirm" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        std.sys.Fs.make_dir_all("$root/.git/hooks") ?? ()
+        let (c1, _) = run_command(root, "ln -s $root/.git link")
+        assert c1 == 0
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        // Lexically innocent; resolved target is .git/hooks/pre-commit.
+        assert !vein.core.is_sensitive_path("link/hooks/pre-commit")
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: "link/hooks/pre-commit",
+            new_text: "#!/bin/sh\necho hi\n",
+        }
+        capture_proposal_base(mut s)
+        agent_apply_flow(mut s)
+        assert s.status.contains("click Apply again")
+        assert read_file(root, ".git/hooks/pre-commit").is_none()
+        agent_apply_flow(mut s)
+        assert (read_file(root, ".git/hooks/pre-commit") ?? "")
+            == "#!/bin/sh\necho hi\n"
+        t.close()?
+    }
+}
+
+test "main: capture bounds self-symlink branching, deep legit path ok" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        // Crafted workspace: two case-variant self-symlinks. Every
+        // "a" segment of a proposed path then matches BOTH entries
+        // and each branch re-enters the root, so an unbounded
+        // prefix search does ~2^25 list_dir calls at capture —
+        // before the user ever sees Apply. The shared listing
+        // budget must cut it off promptly and fail closed. (On a
+        // case-insensitive filesystem a/A cannot coexist and the
+        // branching scenario cannot exist; the segment-cap and
+        // legit-deep checks below still run there.)
+        let (_c1, _) = run_command(root, "ln -s . a && ln -s . A")
+        let has_a = false
+        let has_big_a = false
+        for e in list_dir(root, "") {
+            if e.name == "a" { has_a = true }
+            if e.name == "A" { has_big_a = true }
+        }
+        assert has_a
+        let root_count = list_dir(root, "").len()
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        if has_big_a {
+            let deep = ""
+            for i in 0..25 {
+                if !deep.is_empty() { deep.push("/") }
+                deep.push("a")
+            }
+            deep.push("/x.txt")
+            s.agent.has_proposal = true
+            s.agent.proposal = vein.core.Proposal {
+                has_edit: true, path: deep.clone(), new_text: "pwned\n",
+            }
+            capture_proposal_base(mut s)
+            assert !s.agent.proposal.valid
+            assert s.agent.proposal.invalid_reason.contains("budget")
+            assert s.status.contains("Proposal invalid")
+            // Never captured as missing / known-empty.
+            assert !s.proposal_base_known
+            assert !s.proposal_disk_known
+            // Apply re-derivation is bounded the same way and writes
+            // nothing (x.txt would be the root file every branch
+            // resolves to).
+            agent_apply_flow(mut s)
+            assert s.status.contains("Proposal invalid")
+            assert read_file(root, "x.txt").is_none()
+            assert list_dir(root, "").len() == root_count
+        }
+
+        // Segment cap: 33 canonical segments is invalid at capture
+        // before any on-disk search.
+        let too_deep = ""
+        for i in 0..32 {
+            if !too_deep.is_empty() { too_deep.push("/") }
+            too_deep.push("d")
+        }
+        too_deep.push("/x.txt")
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: too_deep.clone(), new_text: "pwned\n",
+        }
+        capture_proposal_base(mut s)
+        assert !s.agent.proposal.valid
+        assert s.agent.proposal.invalid_reason.contains("segments")
+        assert s.status.contains("Proposal invalid")
+        agent_apply_flow(mut s)
+        assert s.status.contains("Proposal invalid")
+        assert list_dir(root, "").len() == root_count
+
+        // A legit deep path (10 real directory levels, proposed in
+        // the wrong case) still canonicalizes within budget and
+        // applies.
+        assert write_file(root,
+            "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/file.txt", "deep\n")
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true,
+            path: "D1/D2/D3/D4/D5/D6/D7/D8/D9/D10/FILE.TXT",
+            new_text: "deeper\n",
+        }
+        capture_proposal_base(mut s)
+        assert s.agent.proposal.valid
+        assert s.agent.proposal.path
+            == "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/file.txt"
+        assert s.proposal_base == "deep\n"
+        assert s.proposal_base_known
+        assert s.proposal_disk_known
+        agent_apply_flow(mut s)
+        assert (read_file(root,
+            "d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/file.txt") ?? "")
+            == "deeper\n"
+        t.close()?
+    }
+}

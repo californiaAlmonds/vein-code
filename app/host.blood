@@ -1,0 +1,626 @@
+/// Host layer: every fs / process / env effect in Vein lives here.
+/// The shell (main.blood) and agent panel call these functions; core
+/// (vein.core) stays pure.
+///
+/// Security invariants:
+/// - read_file / write_file / list_dir are confined to the workspace root:
+///   the relative path must pass vein.core.join_rel (lexical guard,
+///   including Windows/NTFS aliasing tricks on every platform), and the
+///   nearest existing ancestor of the target must resolve inside the
+///   resolved root (fail-closed), so symlink escapes are rejected even
+///   for not-yet-existing targets. write_file checks that BEFORE
+///   creating any parent directory and creates missing parents one
+///   level at a time, re-checking each level, so a symlinked directory
+///   cannot trick it into creating directories outside the workspace.
+///   Residual risk: this is check-then-act, so a concurrent local
+///   process swapping a checked directory for a symlink between the
+///   last check and the write could still redirect the write; closing
+///   that needs descriptor-relative opens the Fs API does not expose
+///   for child mutation. The final component is safer: write_atomic
+///   renames over a symlink rather than following it.
+/// - Nothing here runs or writes on the agent's behalf. run_command and
+///   write_file execute exactly what the caller passes, and callers must
+///   only pass user-typed input or a proposal the user explicitly
+///   approved/applied in the UI.
+/// - The agent API key never appears in argv, logs, or error strings.
+///   agent_ask passes it to curl through a config file in the OS temp
+///   directory (deleted immediately after the call); see agent_ask.
+namespace vein
+
+priv const HOST_READ_CAP: u64 = 2097152 // 2 MiB
+priv const HOST_OUTPUT_CAP: u64 = 65536 // 64 KiB combined command output
+priv const HOST_DIFF_CAP: u64 = 262144 // 256 KiB git diff
+
+/// One level of directory listing. `rel` is workspace-relative ("" = root,
+/// "/" separators). Entries carry workspace-relative paths and the depth
+/// implied by `rel` (root children are depth 0), sorted dirs-first via
+/// vein.core.sort_entries. Ignored names (.git, node_modules, ...) are
+/// included; the caller filters with vein.core.is_ignored if it wants.
+/// Returns [] on any error or if `rel` escapes the workspace.
+pub fn list_dir(root: str, rel: str) -> Vec<vein.core.Entry> needs { std.sys.Fs } {
+    let out: Vec<vein.core.Entry> = []
+    let clean = host_trim_trailing_slash(rel)
+    let dir = match host_guarded_dir(root, clean) {
+        .Some(d) => d
+        .None => return out
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    let depth = host_depth(clean)
+    for entry in entries {
+        let name = entry.name.clone()
+        let child_rel = if clean.is_empty() { name.clone() } else { "$clean/$name" }
+        let is_dir = host_is_dir(std.path.join_in(std.path.host_flavor(), dir, name))
+        out.push(vein.core.Entry {
+            name: move name,
+            path: child_rel,
+            is_dir,
+            depth,
+            expanded: false,
+        })
+    }
+    vein.core.sort_entries(mut out)
+    out
+}
+
+/// Read a workspace text file. None on error, path escape, symlink escape,
+/// size over 2 MiB, binary content (NUL byte), or invalid UTF-8.
+pub fn read_file(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    if rel.is_empty() { return .None }
+    let abs = match vein.core.join_rel(root, rel) {
+        .Some(p) => p
+        .None => return .None
+    }
+    if !host_resolved_within(root, abs) { return .None }
+    let st = try { std.sys.Fs.lstat(abs)? } catch { _ => return .None }
+    if st.kind != std.sys.FileKind.File || st.len > HOST_READ_CAP { return .None }
+    let bytes = try { std.sys.Fs.read(abs)? } catch { _ => return .None }
+    if bytes.len() > HOST_READ_CAP { return .None }
+    for i in 0..bytes.len() {
+        if bytes[i] == 0u8 { return .None }
+    }
+    let text = try { std.text.from_utf8_slice(bytes.view_of())? } catch { _ => return .None }
+    .Some(text)
+}
+
+/// Write a workspace text file (creating parent directories inside the
+/// workspace if needed), atomically where the platform supports it.
+/// False on path escape, symlink escape via the parent directory, or IO
+/// error. Callers must only pass user-approved content (editor save, or
+/// an agent proposal the user clicked Apply on).
+pub fn write_file(root: str, rel: str, text: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() { return false }
+    let abs = match vein.core.join_rel(root, rel) {
+        .Some(p) => p
+        .None => return false
+    }
+    let parent = std.path.parent_in(std.path.host_flavor(), abs) ?? ""
+    if !parent.is_empty() && !host_ensure_parent_dirs(root, parent) {
+        return false
+    }
+    // Final-component check: an existing symlink target must resolve
+    // inside the workspace (a dangling symlink to outside is refused
+    // too; write_atomic would rename over the link, but refuse anyway).
+    if !host_resolved_within(root, abs) { return false }
+    try { std.sys.Fs.write_atomic(abs, text)?; true } catch { _ => false }
+}
+
+/// True when the RESOLVED target of workspace-relative `rel` is a
+/// sensitive path (vein.core.is_sensitive_path), even if `rel` itself
+/// looks innocent: the nearest existing ancestor is resolved through
+/// symlinks, made workspace-relative, and the not-yet-existing tail is
+/// appended before classifying. So with `link -> .git` inside the
+/// workspace, "link/hooks/pre-commit" is sensitive. Fail-closed:
+/// unresolvable root/ancestor, a target resolving outside the
+/// workspace, or a path join_rel rejects all return true (the write
+/// itself is separately confined by write_file; this only drives the
+/// Apply confirm gate, so erring toward "confirm" is safe).
+/// Residual: check-then-act — a symlink swapped between this check
+/// and the write is not caught here (write_file still confines the
+/// resolved target to the workspace), and hardlinks to a sensitive
+/// file are indistinguishable from ordinary files by path.
+pub fn resolved_is_sensitive(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() { return false }
+    let abs = match vein.core.join_rel(root, rel) {
+        .Some(p) => p
+        .None => return true
+    }
+    let real_root = try { std.sys.Fs.resolve(root)? } catch { _ => return true }
+    // Climb to the nearest existing ancestor, collecting the tail.
+    let tail: Vec<str> = []
+    let cur = abs.clone()
+    while true {
+        let exists = try { std.sys.Fs.exists(cur)? } catch { _ => return true }
+        if exists { break }
+        let name = vein.core.base_name(cur)
+        if name.is_empty() { return true }
+        tail.push(name)
+        let parent = std.path.parent_in(std.path.host_flavor(), cur) ?? ""
+        if parent.is_empty() || parent == cur { return true }
+        cur = parent
+    }
+    let real = try { std.sys.Fs.resolve(cur)? } catch { _ => return true }
+    let root_norm = host_norm(real_root)
+    let real_norm = host_norm(real)
+    let candidate = ""
+    if real_norm == root_norm {
+        candidate = ""
+    } else if vein.core.is_within(root_norm, real_norm) {
+        // Strip "<root>/" (root "/" strips just the leading slash).
+        let cut = if root_norm == "/" { 1 } else { root_norm.len() + 1 }
+        candidate = real_norm[cut..real_norm.len()].clone()
+    } else {
+        return true
+    }
+    let i = tail.len()
+    while i > 0 {
+        i -= 1
+        if !candidate.is_empty() { candidate.push("/") }
+        candidate.push(tail[i])
+    }
+    vein.core.is_sensitive_path(candidate)
+}
+
+/// Run a shell command line in the workspace root: `sh -c` on Unix,
+/// `cmd /C` on Windows (detected via std.path.host_flavor()).
+/// Returns (exit code, combined stdout+stderr capped at 64 KiB).
+/// Exit code is -1 if the shell could not be started, 128+signal if the
+/// command was killed by a signal. Synchronous: callers should show a
+/// busy indicator / run off the UI path for long commands.
+/// Only ever call with user-typed text or an explicitly approved
+/// agent-proposed command.
+/// Residual: the 64 KiB cap is POST-capture — std.sys.Process
+/// .run_status buffers the command's full stdout/stderr in memory
+/// before host_cap truncates, and it takes no timeout, so a command
+/// printing unbounded output (or never exiting) can balloon memory /
+/// hang the caller. No timeout wrapper this round; only user-typed
+/// or explicitly approved commands reach here.
+pub fn run_command(root: str, cmdline: str) -> (i64, str) needs { std.sys.Process } {
+    let windows = std.path.host_flavor() == std.path.PathFlavor.Windows
+    let prog = if windows { "cmd" } else { "sh" }
+    let flag = if windows { "/C" } else { "-c" }
+    let (code, stdout, stderr) = host_run(prog, [flag, cmdline.clone()], root)
+    let combined = stdout.clone()
+    if !stderr.is_empty() {
+        if !combined.is_empty() && !combined.ends_with("\n") { combined.push("\n") }
+        combined.push(stderr)
+    }
+    (code, host_cap(combined, HOST_OUTPUT_CAP))
+}
+
+/// `git status --porcelain=v1 --branch` in the workspace (first line is
+/// the branch header). "" if git is missing or root is not a repo.
+pub fn git_status(root: str) -> str needs { std.sys.Process } {
+    let (code, stdout, _) = host_run(
+        "git",
+        ["-C", root.clone(), "status", "--porcelain=v1", "--branch"],
+        root,
+    )
+    if code != 0 { return "" }
+    host_cap(stdout, HOST_OUTPUT_CAP)
+}
+
+/// `git diff` (unstaged, no color) for one workspace-relative path, or
+/// the whole workspace when `rel` is "". "" on error / path escape.
+pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process } {
+    let args: Vec<str> = ["-C", root.clone(), "diff", "--no-color", "--"]
+    if !rel.is_empty() {
+        if vein.core.join_rel(root, rel) is .None { return "" }
+        args.push(rel.clone())
+    }
+    let (code, stdout, _) = host_run("git", args, root)
+    if code != 0 { return "" }
+    host_cap(stdout, HOST_DIFF_CAP)
+}
+
+/// Load agent config: local config file first, environment overrides.
+/// File locations, first readable wins:
+///   $XDG_CONFIG_HOME/vein/config, ~/.config/vein/config,
+///   %APPDATA%\vein\config (Windows)
+/// Env overrides: VEIN_AGENT_BASE_URL, VEIN_AGENT_MODEL,
+/// VEIN_AGENT_API_KEY (non-empty values win over the file).
+/// The config file lives outside any repo and is never committed.
+pub fn load_agent_config() -> vein.core.AgentConfig needs { std.sys.Env, std.sys.Fs } {
+    let cfg = vein.core.AgentConfig {}
+    let candidates: Vec<str> = []
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.is_empty() {
+        candidates.push(host_join(host_join(xdg, "vein"), "config"))
+    }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        candidates.push(host_join(host_join(host_join(home, ".config"), "vein"), "config"))
+    }
+    if std.sys.Env.var("APPDATA") is .Some(appdata) && !appdata.is_empty() {
+        candidates.push(host_join(host_join(appdata, "vein"), "config"))
+    }
+    for path in candidates {
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+        let from_file = vein.core.parse_config(text)
+        cfg.base_url = from_file.base_url
+        cfg.model = from_file.model
+        cfg.api_key = from_file.api_key
+        break
+    }
+    if std.sys.Env.var("VEIN_AGENT_BASE_URL") is .Some(v) && !v.trim().is_empty() {
+        cfg.base_url = v.trim()
+    }
+    if std.sys.Env.var("VEIN_AGENT_MODEL") is .Some(v) && !v.trim().is_empty() {
+        cfg.model = v.trim()
+    }
+    if std.sys.Env.var("VEIN_AGENT_API_KEY") is .Some(v) && !v.trim().is_empty() {
+        cfg.api_key = v.trim()
+    }
+    cfg
+}
+
+/// Ask the configured OpenAI-compatible endpoint. Synchronous
+/// request/response (no streaming in v0.1); 120s curl timeout.
+///
+/// Transport: system curl (ships with Windows 10+, macOS, most Linux),
+/// chosen over Blood's pre-alpha http/tls packages for v0.1.
+/// The request body goes in a temp file in the OS temp dir
+/// (--data-binary @file). The Authorization header — the only place the
+/// API key appears — goes in a separate curl config file (-K file) in
+/// the same temp dir, so the key is never in argv (visible in process
+/// listings) and never logged. Both temp files are created with
+/// O_EXCL-style CreateNew and mode 0600 (masked by umask; ignored on
+/// Windows/virtual Fs layers, where the temp dir's ACLs are the only
+/// protection — residual risk there), so a pre-planted file or symlink
+/// at the temp path makes the call fail instead of receiving the key,
+/// and both are deleted before this function returns. Config is
+/// validated first (host_agent_config_error): https only, except
+/// http://127.0.0.1 / http://localhost for local dev; no control
+/// characters (incl. CR/LF) in base_url/model/api_key, so nothing can
+/// inject extra lines into the curl config; curl runs with -q (no
+/// ~/.curlrc), a --proto allowlist matching the validated scheme, and
+/// "--" before the URL. (Verified against 0.0.23: std.sys.Command has
+/// program/args/cwd and no stdin field, so curl's `-K -` stdin config
+/// cannot be fed; the temp config file is the fallback. `needs` also
+/// includes Env because std.sys.temp_dir() requires it.)
+pub fn agent_ask(
+    c: vein.core.AgentConfig,
+    system: str,
+    user: str,
+) -> vein.core.AgentReply needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if !vein.core.config_ready(c) {
+        return vein.core.AgentReply {
+            ok: false,
+            content: "",
+            error: "agent is not configured: set VEIN_AGENT_BASE_URL, VEIN_AGENT_MODEL and VEIN_AGENT_API_KEY, or create ~/.config/vein/config",
+        }
+    }
+    let config_error = host_agent_config_error(c)
+    if !config_error.is_empty() {
+        return vein.core.AgentReply { ok: false, content: "", error: config_error }
+    }
+    let base = host_trim_trailing_slash(c.base_url.trim())
+    let url = "$base/chat/completions"
+    let body = vein.core.build_request(c, system, user)
+    let proto = if host_lower_ascii(base).starts_with("https://") { "=https" } else { "=http" }
+
+    let tmp = std.sys.temp_dir()
+    let (pid, nonce) = std.sys.Fs.temp_seed("vein-agent")
+    let flavor = std.path.host_flavor()
+    let body_path = std.path.join_in(flavor, tmp, "vein-agent-body-$pid-$nonce.json")
+    let cfg_path = std.path.join_in(flavor, tmp, "vein-agent-curl-$pid-$nonce.conf")
+
+    if !host_write_private(body_path, body) {
+        return vein.core.AgentReply { ok: false, content: "", error: "could not write agent request temp file" }
+    }
+    // Escape backslashes/quotes so an unusual key cannot break out of the
+    // curl config string (CR/LF were already rejected above). The key
+    // itself is never echoed anywhere else.
+    let escaped_key = c.api_key.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+    let curl_config = "header = \"Authorization: Bearer $escaped_key\"\n"
+    if !host_write_private(cfg_path, curl_config) {
+        std.sys.Fs.remove(body_path) ?? ()
+        return vein.core.AgentReply { ok: false, content: "", error: "could not write agent transport temp file" }
+    }
+
+    let args: Vec<str> = [
+        "-q",
+        "-sS",
+        "--proto", proto,
+        "--max-time", "120",
+        // Bound the transfer (4 MiB): --max-filesize reliably bounds
+        // responses with a known Content-Length (curl exits 63 when
+        // the limit is exceeded). A chunked response from a hostile
+        // endpoint has no declared length to check up front, so it
+        // can still buffer in host_run's otherwise-unbounded capture
+        // until the 120s --max-time above fires; the post-capture
+        // length check below then refuses anything over 4 MiB. The
+        // endpoint is user-configured — see docs/architecture.md
+        // known limits.
+        "--max-filesize", "4194304",
+        "-K", cfg_path.clone(),
+        "-H", "Content-Type: application/json",
+        "--data-binary", "@$body_path",
+        "--",
+        url,
+    ]
+    let (code, stdout, _) = host_run("curl", args, "")
+    std.sys.Fs.remove(body_path) ?? ()
+    std.sys.Fs.remove(cfg_path) ?? ()
+    if code == 63 || stdout.len() > 4194304 {
+        return vein.core.AgentReply {
+            ok: false,
+            content: "",
+            error: "agent reply was too large (over 4 MiB) — refusing it",
+        }
+    }
+    let reply = vein.core.parse_reply(stdout)
+    if !reply.ok && code != 0 && stdout.trim().is_empty() {
+        // curl itself failed (DNS, TLS, timeout, missing binary): report
+        // the exit code only — stderr may contain the URL, never the key,
+        // but keep errors free of transport detail by default.
+        return vein.core.AgentReply {
+            ok: false,
+            content: "",
+            error: "could not reach the agent endpoint (curl exit $code). Check the base URL and your connection.",
+        }
+    }
+    reply
+}
+
+// --- private helpers (host_ prefix: priv names are visible across the
+// --- vein namespace, so keep them collision-free) ---
+
+/// Validate agent config before any temp file or network use. Returns
+/// "" when usable, else a clear error that never echoes config values
+/// (the key must not leak into errors/logs). Rules: no control
+/// characters (incl. CR/LF — curl-config injection) in base_url, model,
+/// or api_key; base_url has no spaces/quotes/backslashes and no
+/// userinfo ("https://expected@evil" confusion); scheme is https, or
+/// http only for loopback hosts 127.0.0.1 / localhost (local dev and
+/// mock servers) with a proper host boundary, so
+/// "http://localhost.evil.example" and "http://localhost@evil.example"
+/// are refused.
+priv fn host_agent_config_error(c: vein.core.AgentConfig) -> str {
+    let base = c.base_url.trim()
+    if host_has_control(base) || host_has_control(c.model.trim())
+        || host_has_control(c.api_key.trim()) {
+        return "agent config contains control characters (check base_url, model and api_key for stray newlines)"
+    }
+    if base.contains(" ") || base.contains("\"") || base.contains("\\") {
+        return "agent base_url contains invalid characters"
+    }
+    let lower = host_lower_ascii(base)
+    let authority = host_url_authority(lower)
+    if authority.is_empty() || authority.contains("@") {
+        return "agent base_url must look like https://host/v1 (no userinfo)"
+    }
+    if lower.starts_with("https://") { return "" }
+    if host_is_loopback_http(lower) { return "" }
+    "agent base_url must use https:// (http:// is allowed only for 127.0.0.1/localhost)"
+}
+
+/// Authority (host[:port]) of a lowercased URL, "" when malformed.
+priv fn host_url_authority(lower_url: str) -> str {
+    let rest = lower_url.clone()
+    if rest.starts_with("https://") {
+        rest = rest[8..rest.len()].clone()
+    } else if rest.starts_with("http://") {
+        rest = rest[7..rest.len()].clone()
+    } else {
+        return ""
+    }
+    let end = rest.len()
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            end = i
+            break
+        }
+    }
+    rest[0..end].clone()
+}
+
+/// True for http://127.0.0.1 or http://localhost followed by end, ":"
+/// (port), or "/" (path) — a real host boundary, not a prefix trick.
+priv fn host_is_loopback_http(lower_url: str) -> bool {
+    for host in ["http://127.0.0.1", "http://localhost"] {
+        if lower_url == host { return true }
+        if lower_url.starts_with(host) {
+            let next = lower_url.byte(host.len())
+            if next == ':' || next == '/' { return true }
+        }
+    }
+    false
+}
+
+priv fn host_has_control(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+/// ASCII-lowercase copy (non-ASCII bytes pass through).
+priv fn host_lower_ascii(s: str) -> str {
+    let out: str = ""
+    let lower: str = "abcdefghijklmnopqrstuvwxyz"
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let k = (b - 'A').to_u64()
+            out.push(lower[k..k + 1])
+            i += 1
+        } else if b < 128 {
+            out.push(s[i..i + 1])
+            i += 1
+        } else {
+            let j: u64 = i + 1
+            while j < s.len() && !s.is_char_boundary(j) { j += 1 }
+            out.push(s[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+/// Create `path` exclusively (fails if anything, incl. a dangling
+/// symlink, already stands there) with mode 0600 and write `text`.
+/// Used for agent temp files so the API key never lands in a
+/// pre-planted or group/world-readable file. Mode bits are masked by
+/// umask on POSIX and ignored on Windows/virtual Fs layers.
+priv fn host_write_private(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open_mode_os(
+            std.path.OsPath.from_str(path.clone()),
+            std.sys.OpenHow.CreateNew,
+            384, // 0o600
+        )?
+    } catch { _ => return false }
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(text)
+    let wrote = try { std.sys.Fs.write_all(fd, buf.view_of())?; true } catch { _ => false }
+    let closed = try { std.sys.Fs.close(fd)?; true } catch { _ => false }
+    if !wrote || !closed {
+        std.sys.Fs.remove(path) ?? ()
+        return false
+    }
+    true
+}
+
+priv fn host_join(a: str, b: str) -> str {
+    std.path.join_in(std.path.host_flavor(), a, b)
+}
+
+priv fn host_trim_trailing_slash(p: str) -> str {
+    let out = p.clone()
+    while out.len() > 1 && (out.ends_with("/") || out.ends_with("\\")) {
+        out = out[0..(out.len() - 1)].clone()
+    }
+    if out == "/" { return "" }
+    out
+}
+
+priv fn host_depth(rel: str) -> u64 {
+    if rel.is_empty() { return 0 }
+    let depth: u64 = 1
+    for i in 0..rel.len() {
+        if rel.byte(i) == '/' { depth += 1 }
+    }
+    depth
+}
+
+priv fn host_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.lstat(path)? } catch { _ => return false }
+    st.kind == std.sys.FileKind.Dir
+}
+
+/// Absolute directory for a workspace-relative dir, or None if it escapes.
+priv fn host_guarded_dir(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    if rel.is_empty() { return .Some(root.clone()) }
+    let abs = match vein.core.join_rel(root, rel) {
+        .Some(p) => p
+        .None => return .None
+    }
+    if !host_resolved_within(root, abs) { return .None }
+    .Some(abs)
+}
+
+/// Symlink-escape check, fail-closed. The nearest existing ancestor of
+/// `abs` (or `abs` itself when it exists, including as a dangling
+/// symlink) must resolve to a real path within the resolved root; the
+/// not-yet-existing tail below that ancestor is lexical only (join_rel
+/// already rejected ".." escapes and Windows aliasing segments, and a
+/// nonexistent component cannot be a symlink). Returns false when the
+/// root cannot be resolved, no ancestor exists, or resolution fails
+/// (e.g. symlink cycle) — never fail-open.
+priv fn host_resolved_within(root: str, abs: str) -> bool needs { std.sys.Fs } {
+    let real_root = try { std.sys.Fs.resolve(root)? } catch { _ => return false }
+    let cur = abs.clone()
+    while true {
+        let exists = try { std.sys.Fs.exists(cur)? } catch { _ => return false }
+        if exists {
+            let real = try { std.sys.Fs.resolve(cur)? } catch { _ => return false }
+            return vein.core.is_within(host_norm(real_root), host_norm(real))
+        }
+        let parent = std.path.parent_in(std.path.host_flavor(), cur) ?? ""
+        if parent.is_empty() || parent == cur { return false }
+        cur = parent
+    }
+    false
+}
+
+/// Create the missing directories on the way to `parent` (which
+/// join_rel already confined lexically under `root`) without ever
+/// creating anything outside the workspace: verify the nearest
+/// existing ancestor resolves inside the root BEFORE creating
+/// anything, then create one level at a time, re-verifying confinement
+/// and that each level is a real directory (not a symlink escaping the
+/// root) before descending. False on escape or IO error. A symlink
+/// component pointing elsewhere INSIDE the workspace is allowed
+/// (confinement holds); one pointing outside is refused before any
+/// directory is created through it.
+priv fn host_ensure_parent_dirs(root: str, parent: str) -> bool needs { std.sys.Fs } {
+    if !host_resolved_within(root, parent) { return false }
+    // Collect missing levels, deepest first.
+    let missing: Vec<str> = []
+    let cur = parent.clone()
+    while true {
+        let exists = try { std.sys.Fs.exists(cur)? } catch { _ => return false }
+        if exists { break }
+        missing.push(cur.clone())
+        let up = std.path.parent_in(std.path.host_flavor(), cur) ?? ""
+        if up.is_empty() || up == cur { return false }
+        cur = up
+    }
+    // Create shallowest-first, re-checking before and after each level
+    // (a level could have been swapped for a symlink since the first
+    // check; create_dir_mode also fails if anything already stands
+    // there, in which case it must prove itself a confined directory).
+    let i = missing.len()
+    while i > 0 {
+        i -= 1
+        let dir = missing[i].clone()
+        if !host_resolved_within(root, dir) { return false }
+        let created = try {
+            std.sys.Fs.create_dir_mode(dir, 493)? // 0o755, masked by umask
+            true
+        } catch { _ => false }
+        if !created {
+            let st = try { std.sys.Fs.lstat(dir)? } catch { _ => return false }
+            if st.kind != std.sys.FileKind.Dir { return false }
+        }
+        if !host_resolved_within(root, dir) { return false }
+    }
+    // Parent itself (pre-existing or just created) must be a directory
+    // or a symlink to one inside the workspace; write_atomic would
+    // fail otherwise, but refuse here with nothing written.
+    let st = try { std.sys.Fs.lstat(parent)? } catch { _ => return false }
+    if st.kind == std.sys.FileKind.Dir { return true }
+    if st.kind == std.sys.FileKind.Symlink {
+        return host_resolved_within(root, parent)
+    }
+    false
+}
+
+priv fn host_norm(p: str) -> str {
+    vein.core.normalize_path(p.replace("\\", "/"))
+}
+
+/// Run a program directly (no shell), capturing stdout/stderr separately.
+/// Returns (exit code, stdout, stderr); exit code -1 = could not start,
+/// 128+signal = killed by signal. `cwd` "" means inherit.
+priv fn host_run(prog: str, args: Vec<str>, cwd: str) -> (i64, str, str) needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return (-1, "", "") }
+    let code = match ran.status {
+        .Code { code } => code.to_i64()
+        .Signal { number } => 128 + number.to_i64()
+        .Unknown => -1
+    }
+    (code, ran.stdout, ran.stderr)
+}
+
+priv fn host_cap(text: str, cap: u64) -> str {
+    if text.len() <= cap { return text.clone() }
+    let end = text.floor_char_boundary(cap)
+    let out = text[0..end].clone()
+    out.push("\n[output truncated]")
+    out
+}

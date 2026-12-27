@@ -1,0 +1,592 @@
+/// Integration tests for the host layer (app/host.blood): real filesystem,
+/// process, git, and env effects inside per-test temp directories.
+/// Depends only on host.blood + vein.core, never on main.blood symbols.
+///
+/// Every test provides std.sys.Host and works in a fresh TempDir that is
+/// closed (deleted) at the end of the test. The workspace under test is
+/// usually "<temp>/ws" so escape targets land in "<temp>" where the test
+/// can verify nothing was created outside, and cleanup still removes them.
+namespace vein
+
+/// Create "<temp>/ws" and return it as the workspace root.
+priv fn hosttest_ws(temp: str) -> str needs { std.sys.Fs } {
+    let ws = "$temp/ws"
+    std.sys.Fs.make_dir_all(ws) ?? ()
+    ws
+}
+
+/// True when `entries` contains an entry with exactly these fields.
+priv fn hosttest_has(
+    entries: Vec<vein.core.Entry>,
+    name: str,
+    path: str,
+    is_dir: bool,
+    depth: u64,
+) -> bool {
+    for entry in entries {
+        if entry.name == name && entry.path == path && entry.is_dir == is_dir
+            && entry.depth == depth && !entry.expanded {
+            return true
+        }
+    }
+    false
+}
+
+test "host: write_file/read_file round-trip, nested dirs, overwrite" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+
+        assert write_file(ws, "hello.txt", "hello vein\n")
+        assert (read_file(ws, "hello.txt") ?? "<none>") == "hello vein\n"
+
+        // Nested subdirectories are created on write.
+        assert write_file(ws, "src/deep/mod.blood", "namespace vein\n")
+        assert (read_file(ws, "src/deep/mod.blood") ?? "<none>") == "namespace vein\n"
+        assert (std.sys.Fs.exists("$ws/src/deep/mod.blood") ?? false)
+
+        // Overwrite replaces content wholesale (shorter text, no tail left).
+        assert write_file(ws, "hello.txt", "hi")
+        assert (read_file(ws, "hello.txt") ?? "<none>") == "hi"
+
+        // Unicode and empty files round-trip.
+        assert write_file(ws, "uni.txt", "héllo — ✓\n")
+        assert (read_file(ws, "uni.txt") ?? "<none>") == "héllo — ✓\n"
+        assert write_file(ws, "empty.txt", "")
+        assert (read_file(ws, "empty.txt") ?? "<none>") == ""
+
+        // Missing file and empty rel are None, not a crash.
+        assert read_file(ws, "nope.txt").is_none()
+        assert read_file(ws, "").is_none()
+        assert !write_file(ws, "", "x")
+
+        t.close()?
+    }
+}
+
+test "host: traversal and absolute paths are refused, nothing escapes" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        let ws = hosttest_ws(temp)
+        assert write_file(ws, "inside.txt", "inside")
+        // A real file outside the workspace that reads must not reach.
+        std.sys.Fs.write_atomic("$temp/outside.txt", "secret") ?? ()
+
+        assert !write_file(ws, "../escape.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/escape.txt") ?? false)
+        assert !write_file(ws, "sub/../../escape2.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/escape2.txt") ?? false)
+        assert !write_file(ws, "..\\escape3.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/escape3.txt") ?? false)
+
+        assert read_file(ws, "../outside.txt").is_none()
+        assert read_file(ws, "sub/../../outside.txt").is_none()
+
+        // Absolute paths are refused even when they point back inside.
+        assert !write_file(ws, "$temp/abs-escape.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/abs-escape.txt") ?? false)
+        assert read_file(ws, "$temp/outside.txt").is_none()
+        assert read_file(ws, "/etc/hostname").is_none()
+
+        // "." is the workspace dir itself: not readable/writable as a file.
+        assert read_file(ws, ".").is_none()
+        assert !write_file(ws, ".", "x")
+        assert list_dir(ws, "..").is_empty()
+        assert list_dir(ws, "../").is_empty()
+
+        // Internal dot segments that stay inside still work.
+        assert (read_file(ws, "sub/../inside.txt") ?? "<none>") == "inside"
+
+        t.close()?
+    }
+}
+
+test "host: symlink escapes are refused for read, write, and list" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        let ws = hosttest_ws(temp)
+        std.sys.Fs.make_dir_all("$temp/outside") ?? ()
+        std.sys.Fs.write_atomic("$temp/outside/secret.txt", "secret") ?? ()
+
+        let (c1, _) = run_command(ws, "ln -s $temp/outside linkdir")
+        assert c1 == 0
+        let (c2, _) = run_command(ws, "ln -s $temp/outside/secret.txt linkfile.txt")
+        assert c2 == 0
+
+        // Writing through a symlinked dir must not create the file outside.
+        assert !write_file(ws, "linkdir/pwned.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/outside/pwned.txt") ?? false)
+        // Writing through a symlinked file must not modify the target.
+        assert !write_file(ws, "linkfile.txt", "overwritten")
+        assert (std.sys.Fs.read_text("$temp/outside/secret.txt") ?? "") == "secret"
+        // Reads through either symlink are refused.
+        assert read_file(ws, "linkdir/secret.txt").is_none()
+        assert read_file(ws, "linkfile.txt").is_none()
+        // Listing through the symlinked dir is refused.
+        assert list_dir(ws, "linkdir").is_empty()
+
+        t.close()?
+    }
+}
+
+test "host: binary and invalid UTF-8 files read as None" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+
+        let (c1, _) = run_command(ws, "printf 'a\\000b' > bin.dat")
+        assert c1 == 0
+        assert read_file(ws, "bin.dat").is_none()
+
+        let (c2, _) = run_command(ws, "printf '\\377\\376x' > bad.dat")
+        assert c2 == 0
+        assert read_file(ws, "bad.dat").is_none()
+
+        t.close()?
+    }
+}
+
+test "host: read_file size cap is 2 MiB (at cap ok, over cap None)" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+
+        // 'a'-filled (not sparse/NUL) so only the size guard can refuse it.
+        let (c1, _) = run_command(ws, "head -c 2097152 /dev/zero | tr '\\0' a > at-cap.txt")
+        assert c1 == 0
+        let at_cap = read_file(ws, "at-cap.txt") ?? ""
+        assert at_cap.len() == 2097152
+
+        let (c2, _) = run_command(ws, "head -c 2097153 /dev/zero | tr '\\0' a > over-cap.txt")
+        assert c2 == 0
+        assert read_file(ws, "over-cap.txt").is_none()
+
+        t.close()?
+    }
+}
+
+test "host: list_dir entries, is_dir, depth, ignored names included" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        assert write_file(ws, "src/main.blood", "x")
+        assert write_file(ws, "src/util.blood", "x")
+        assert write_file(ws, "README.md", "x")
+        assert write_file(ws, "a.txt", "x")
+        std.sys.Fs.make_dir_all("$ws/.git") ?? ()
+        std.sys.Fs.make_dir_all("$ws/node_modules") ?? ()
+        std.sys.Fs.make_dir_all("$ws/target") ?? ()
+
+        let root_entries = list_dir(ws, "")
+        // host.blood includes ignored names; filtering is the caller's job.
+        assert hosttest_has(root_entries, "src", "src", true, 0)
+        assert hosttest_has(root_entries, ".git", ".git", true, 0)
+        assert hosttest_has(root_entries, "node_modules", "node_modules", true, 0)
+        assert hosttest_has(root_entries, "target", "target", true, 0)
+        assert hosttest_has(root_entries, "README.md", "README.md", false, 0)
+        assert hosttest_has(root_entries, "a.txt", "a.txt", false, 0)
+        assert root_entries.len() == 6
+        // Dirs sort before files.
+        let seen_file = false
+        for entry in root_entries {
+            if entry.is_dir { assert !seen_file }
+            if !entry.is_dir { seen_file = true }
+        }
+        // ...and vein.core.is_ignored is how a caller would filter them.
+        assert vein.core.is_ignored(".git")
+        assert vein.core.is_ignored("node_modules")
+        assert !vein.core.is_ignored("src")
+
+        let src_entries = list_dir(ws, "src")
+        assert src_entries.len() == 2
+        assert hosttest_has(src_entries, "main.blood", "src/main.blood", false, 1)
+        assert hosttest_has(src_entries, "util.blood", "src/util.blood", false, 1)
+
+        // Trailing slash on rel is tolerated, depth unchanged.
+        assert list_dir(ws, "src/").len() == 2
+        // Missing dir and a file-as-dir both list as empty, not a crash.
+        assert list_dir(ws, "no-such-dir").is_empty()
+        assert list_dir(ws, "a.txt").is_empty()
+
+        t.close()?
+    }
+}
+
+test "host: run_command echo output and exit 0" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        let (code, out) = run_command(ws, "echo hello-from-shell")
+        assert code == 0
+        assert out.contains("hello-from-shell")
+        t.close()?
+    }
+}
+
+test "host: run_command propagates exit code and combines stderr" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        let (code, out) = run_command(ws, "echo to-stdout; echo to-stderr >&2; exit 3")
+        assert code == 3
+        assert out.contains("to-stdout")
+        assert out.contains("to-stderr")
+        t.close()?
+    }
+}
+
+test "host: run_command cwd is the workspace root" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        let (code, out) = run_command(ws, "pwd")
+        assert code == 0
+        // Compare resolved paths: pwd may print the symlink-resolved form.
+        assert (std.sys.Fs.resolve(out.trim()) ?? "") == (std.sys.Fs.resolve(ws) ?? "x")
+        // And relative writes from the shell land in the workspace.
+        let (c2, _) = run_command(ws, "echo shell-made > shell.txt")
+        assert c2 == 0
+        assert (read_file(ws, "shell.txt") ?? "<none>").contains("shell-made")
+        t.close()?
+    }
+}
+
+test "host: run_command output is capped at 64 KiB with a marker" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        let (code, out) = run_command(ws, "yes vein | head -c 200000")
+        assert code == 0
+        assert out.starts_with("vein\n")
+        assert out.len() <= 65536 + 32
+        assert out.ends_with("[output truncated]")
+        t.close()?
+    }
+}
+
+test "host: git_status/git_diff on a non-repo are empty" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        assert write_file(ws, "plain.txt", "not a repo")
+        assert git_status(ws) == ""
+        assert git_diff(ws, "").is_empty()
+        assert git_diff(ws, "plain.txt").is_empty()
+        t.close()?
+    }
+}
+
+test "host: git_status and git_diff report a modified tracked file" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        let (c1, _) = run_command(
+            ws,
+            "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false",
+        )
+        assert c1 == 0
+        assert write_file(ws, "tracked.txt", "one\n")
+        let (c2, _) = run_command(ws, "git add tracked.txt && git commit -qm init")
+        assert c2 == 0
+
+        // Clean tree: branch header only, no diff.
+        let clean = git_status(ws)
+        assert clean.starts_with("## ")
+        assert !clean.contains("tracked.txt")
+        assert git_diff(ws, "tracked.txt").is_empty()
+
+        assert write_file(ws, "tracked.txt", "two\n")
+        let status = git_status(ws)
+        assert status.starts_with("## ")
+        assert status.contains(" M tracked.txt")
+
+        let diff = git_diff(ws, "tracked.txt")
+        assert diff.contains("-one")
+        assert diff.contains("+two")
+        assert git_diff(ws, "").contains("+two")
+        // Path escape in git_diff is refused.
+        assert git_diff(ws, "../outside.txt").is_empty()
+
+        // Untracked files show in status too.
+        assert write_file(ws, "new.txt", "new\n")
+        assert git_status(ws).contains("?? new.txt")
+
+        t.close()?
+    }
+}
+
+test "host: load_agent_config reads file, env overrides win" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        std.sys.Fs.make_dir_all("$temp/xdg/vein") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/xdg/vein/config",
+            "# vein agent\nbase_url = https://file.example/v1\nmodel = file-model\napi_key = file-key\n",
+         ) ?? ()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/no-home")
+            // File values load as-is...
+            let from_file = load_agent_config()
+            assert from_file.base_url == "https://file.example/v1"
+            assert from_file.model == "file-model"
+            assert from_file.api_key == "file-key"
+            assert vein.core.config_ready(from_file)
+
+            // ...and a non-empty env var wins over the file, per-field.
+            std.sys.Env.Test.set("VEIN_AGENT_MODEL", "env-model")
+            std.sys.Env.Test.set("VEIN_AGENT_API_KEY", "  ")
+            let overridden = load_agent_config()
+            assert overridden.model == "env-model"
+            assert overridden.base_url == "https://file.example/v1"
+            // Blank env value does not clobber the file value.
+            assert overridden.api_key == "file-key"
+        }
+
+        t.close()?
+    }
+}
+
+test "host: load_agent_config from env only, and unconfigured is empty" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/empty-xdg")
+            std.sys.Env.Test.set("HOME", "$temp/empty-home")
+
+            let none = load_agent_config()
+            assert none.base_url.is_empty()
+            assert none.model.is_empty()
+            assert none.api_key.is_empty()
+            assert !vein.core.config_ready(none)
+
+            std.sys.Env.Test.set("VEIN_AGENT_BASE_URL", "https://env.example/v1")
+            std.sys.Env.Test.set("VEIN_AGENT_MODEL", "env-only-model")
+            std.sys.Env.Test.set("VEIN_AGENT_API_KEY", "env-only-key")
+            let from_env = load_agent_config()
+            assert from_env.base_url == "https://env.example/v1"
+            assert from_env.model == "env-only-model"
+            assert from_env.api_key == "env-only-key"
+            assert vein.core.config_ready(from_env)
+        }
+
+        t.close()?
+    }
+}
+
+test "host: parse_config handles comments, quotes, unknown keys" {
+    let cfg = vein.core.parse_config(
+        "# comment\n[agent]\nbase_url=\"https://q.example/v1\"\nunknown = ignored\nmodel = 'm-1'\napi_key = k\nmodel = m-2\n",
+    )
+    assert cfg.base_url == "https://q.example/v1"
+    assert cfg.model == "m-2"
+    assert cfg.api_key == "k"
+    assert vein.core.config_ready(cfg)
+    assert !vein.core.config_ready(vein.core.parse_config(""))
+}
+
+test "host: agent_ask unconfigured fails cleanly without network" {
+    provide { std.sys.Host } {
+        let empty = vein.core.AgentConfig {}
+        let reply = agent_ask(empty, "system", "user")
+        assert !reply.ok
+        assert reply.content.is_empty()
+        assert reply.error.contains("not configured")
+
+        // Partially configured (no key) is refused the same way.
+        let partial = vein.core.AgentConfig {
+            base_url: "https://example.invalid/v1",
+            model: "some-model",
+            api_key: "",
+        }
+        let reply2 = agent_ask(partial, "system", "user")
+        assert !reply2.ok
+        assert reply2.error.contains("not configured")
+    }
+}
+
+test "host: nested write through symlinked dir creates nothing outside" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        let ws = hosttest_ws(temp)
+        std.sys.Fs.make_dir_all("$temp/outside") ?? ()
+        let (c1, _) = run_command(ws, "ln -s $temp/outside linkdir")
+        assert c1 == 0
+
+        // The parent chain does not exist yet: creating it must not
+        // create directories outside through the symlink, at any depth.
+        assert !write_file(ws, "linkdir/new/deep/file.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/outside/new") ?? false)
+        assert !(std.sys.Fs.exists("$temp/outside/new/deep") ?? false)
+        assert !(std.sys.Fs.exists("$temp/outside/new/deep/file.txt") ?? false)
+        assert read_file(ws, "linkdir/new/deep/file.txt").is_none()
+        assert list_dir(ws, "linkdir/new").is_empty()
+
+        // Legit nested creation inside the workspace still works.
+        assert write_file(ws, "real/new/deep/file.txt", "ok")
+        assert (read_file(ws, "real/new/deep/file.txt") ?? "<none>") == "ok"
+
+        // A symlink to a directory inside the workspace stays usable:
+        // confinement holds, writes land inside.
+        std.sys.Fs.make_dir_all("$ws/target") ?? ()
+        let (c2, _) = run_command(ws, "ln -s $ws/target innerlink")
+        assert c2 == 0
+        assert write_file(ws, "innerlink/sub/file.txt", "inside")
+        assert (std.sys.Fs.read_text("$ws/target/sub/file.txt") ?? "") == "inside"
+
+        t.close()?
+    }
+}
+
+test "host: windows aliasing paths are refused by write_file" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        let ws = hosttest_ws(temp)
+
+        assert !write_file(ws, ".. /escape.txt", "pwned")
+        assert !(std.sys.Fs.exists("$temp/escape.txt") ?? false)
+        assert !write_file(ws, "CON.txt", "pwned")
+        assert !write_file(ws, "file.txt:evil", "pwned")
+        assert !write_file(ws, "file.txt ", "pwned")
+        assert !write_file(ws, ".../file.txt", "pwned")
+        assert list_dir(ws, "").is_empty()
+
+        // Legit names with inner dots/spaces still write.
+        assert write_file(ws, "my file.v2.txt", "ok")
+        assert (read_file(ws, "my file.v2.txt") ?? "<none>") == "ok"
+
+        t.close()?
+    }
+}
+
+test "host: agent_ask rejects insecure or injecting config without network" {
+    provide { std.sys.Host } {
+        // Plain http to a non-loopback host: key would go in cleartext.
+        let http = vein.core.AgentConfig {
+            base_url: "http://api.example.com/v1",
+            model: "m",
+            api_key: "secret-key-value",
+        }
+        let r1 = agent_ask(http, "system", "user")
+        assert !r1.ok
+        assert r1.error.contains("https://")
+        assert !r1.error.contains("secret-key-value")
+
+        // Loopback prefix tricks are not loopback.
+        for evil in [
+            "http://localhost.evil.example/v1",
+            "http://127.0.0.1.evil.example/v1",
+            "http://localhost@evil.example/v1",
+            "https://api.example.com@evil.example/v1",
+        ] {
+            let cfg = vein.core.AgentConfig { base_url: evil.clone(), model: "m", api_key: "k" }
+            let r = agent_ask(cfg, "system", "user")
+            assert !r.ok
+        }
+
+        // CR/LF in any field: curl-config / header injection attempt.
+        let nl_key = vein.core.AgentConfig {
+            base_url: "https://api.example.com/v1",
+            model: "m",
+            api_key: "k\"\nheader = \"X-Evil: 1",
+        }
+        let r2 = agent_ask(nl_key, "system", "user")
+        assert !r2.ok
+        assert r2.error.contains("control characters")
+        assert !r2.error.contains("X-Evil")
+
+        let cr_model = vein.core.AgentConfig {
+            base_url: "https://api.example.com/v1",
+            model: "m\r\ninjected",
+            api_key: "k",
+        }
+        assert !agent_ask(cr_model, "system", "user").ok
+
+        let nl_url = vein.core.AgentConfig {
+            base_url: "https://api.example.com/v1\nheader = \"X-Evil: 1\"",
+            model: "m",
+            api_key: "k",
+        }
+        let r3 = agent_ask(nl_url, "system", "user")
+        assert !r3.ok
+        assert !r3.error.contains("X-Evil")
+    }
+}
+
+test "host: private temp write is exclusive, refuses pre-planted symlink" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+
+        assert host_write_private("$temp/priv.txt", "secret")
+        assert (std.sys.Fs.read_text("$temp/priv.txt") ?? "") == "secret"
+        // Second create at the same path fails and does not overwrite.
+        assert !host_write_private("$temp/priv.txt", "overwrite")
+        assert (std.sys.Fs.read_text("$temp/priv.txt") ?? "") == "secret"
+
+        // A pre-planted symlink is refused; its target is not created.
+        let (c1, _) = run_command(temp, "ln -s $temp/target.txt link.txt")
+        assert c1 == 0
+        assert !host_write_private("$temp/link.txt", "secret")
+        assert !(std.sys.Fs.exists("$temp/target.txt") ?? false)
+
+        t.close()?
+    }
+}
+
+test "host: is_sensitive_path is reachable for the Apply gate" {
+    assert vein.core.is_sensitive_path(".git/hooks/pre-commit")
+    assert vein.core.is_sensitive_path(".github/workflows/ci.yml")
+    assert vein.core.is_sensitive_path(".env.local")
+    assert !vein.core.is_sensitive_path("src/main.blood")
+}
+
+test "host: resolved_is_sensitive sees through in-workspace symlinks" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        let ws = hosttest_ws(temp)
+        std.sys.Fs.make_dir_all("$ws/.git/hooks") ?? ()
+        std.sys.Fs.make_dir_all("$ws/.github/workflows") ?? ()
+        std.sys.Fs.make_dir_all("$ws/src") ?? ()
+        assert write_file(ws, "src/main.txt", "x")
+        assert write_file(ws, ".env", "KEY=1\n")
+
+        let (c1, _) = run_command(ws, "ln -s $ws/.git link")
+        assert c1 == 0
+        let (c2, _) = run_command(ws, "ln -s $ws/src srclink")
+        assert c2 == 0
+        let (c3, _) = run_command(ws, "ln -s $ws/.github ghlink")
+        assert c3 == 0
+        let (c4, _) = run_command(ws, "ln -s $ws/.env envlink.txt")
+        assert c4 == 0
+        let (c5, _) = run_command(ws, "ln -s $temp outlink")
+        assert c5 == 0
+
+        // Lexically innocent, resolved-sensitive (existing + new tail).
+        assert resolved_is_sensitive(ws, "link/hooks/pre-commit")
+        assert resolved_is_sensitive(ws, "link/config")
+        assert resolved_is_sensitive(ws, "ghlink/workflows/new.yml")
+        assert resolved_is_sensitive(ws, "envlink.txt")
+        // Direct sensitive and ordinary paths classify as expected.
+        assert resolved_is_sensitive(ws, ".git/hooks/pre-commit")
+        assert resolved_is_sensitive(ws, ".env")
+        assert !resolved_is_sensitive(ws, "src/main.txt")
+        assert !resolved_is_sensitive(ws, "srclink/main.txt")
+        assert !resolved_is_sensitive(ws, "srclink/new/deep.txt")
+        assert !resolved_is_sensitive(ws, "brand/new/file.txt")
+        // Fail-closed: escaping / outside-resolving targets confirm.
+        assert resolved_is_sensitive(ws, "outlink/anything.txt")
+        assert resolved_is_sensitive(ws, "../outside.txt")
+
+        t.close()?
+    }
+}
