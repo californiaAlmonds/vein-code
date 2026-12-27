@@ -1,0 +1,21 @@
+# Blood build artifacts / caches
+target/
+.blood/
+*.o
+vein
+vein.exe
+demo
+
+# Local agent config / secrets — never commit
+.vein/
+*.local.toml
+.env
+.env.*
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Site deploy state
+.vercel/
