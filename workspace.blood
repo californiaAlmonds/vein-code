@@ -1,0 +1,6 @@
+/// Vein (vein.code) — lightweight agentic IDE written in Blood.
+/// Workspace: `core` is pure logic (no host access), `app` is the native ui shell.
+Workspace {
+    toolchain: "0.0.23"
+    members: ["core", "app"]
+}
