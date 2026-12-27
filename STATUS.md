@@ -1,69 +1,117 @@
-# Vein — status
+# Vein — project status
 
-Updated: 2026-12-28 (coordinator run). Directory: `~/workspace/vein-code`.
-Name: **Vein**, brand **vein.code**. Repo: `californiaAlmonds/vein-code`
-(public, created by parent agent 2026-12-28; blood-themed README + LICENSE +
-site + Pages workflow pushed by parent — do not overwrite those files).
-Domain purchase **skipped** by Deepak (not free); site on **GitHub Pages**:
-https://californiaalmonds.github.io/vein-code/ (Vercel connected but unused
-for this site).
+Updated: 2026-12-28. Version: **0.1.0-dev** (unreleased).
 
-## Verified so far
+Vein (brand **vein.code**) is a lightweight agentic IDE being built in
+[Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
+Electron, bring-your-own-key agent with approval-first edits. It is an
+independent project, not affiliated with Anomaly or with other projects
+named "Vein" in the Blood ecosystem.
 
-- Blood 0.0.23 toolchain works on this VM; `ui` dep fetches at the release
-  tag (same snapshot as local reference copy).
-- README counter `ui` app: `blood check` ok; headless FakeShell test passes
-  with `BLOOD_CC=scripts/blood-cc` (see docs/architecture.md).
-- `v.editor` cannot expose edited text to the app in 0.0.23 → Vein owns its
-  buffer and renders it (documented decision).
+- Repo: https://github.com/californiaAlmonds/vein-code
+- Site: https://californiaalmonds.github.io/vein-code/
+- `main` is branch-protected; changes land via feature branch + PR.
 
-## CI / docs / shorts (done 2026-12-28, uncommitted — coordinator integrates)
+## Current state
 
-- `.github/workflows/ci.yml`: matrix ubuntu-latest / macos-latest
-  (Apple Silicon) / windows-latest. Installs Blood 0.0.23 from official
-  `anomalyco/blood` v0.0.23 release assets with SHA-256 pinned from
-  bloodshot `scripts/install-toolchain.sh` (Linux/macOS tar.gz =
-  `blood`+`std-store/` at archive root; Windows zip =
-  `bin/blood.exe`+`share/blood/std-store/`), cached via actions/cache.
-  Linux: clang≥19 attempt + Wayland/XCB/xkbcommon/FreeType/HarfBuzz/
-  Fontconfig/Vulkan dev pkgs + wgpu-native v29.0.1.1 via VEIN_CLANG
-  wrapper under `BLOOD_CC=scripts/blood-cc`. Each OS: `blood check`,
-  headless `blood test core/`, `blood build vein.main --release`,
-  artifact `vein-linux`/`vein-macos`/`vein-windows` + UNSIGNED.txt
-  (unsigned/unnotarized). Windows job `continue-on-error` (upstream
-  `ui` experimental) but runs the same steps. YAML parses locally;
-  first real Actions run is the verification — TODO-verify comments in
-  the file cover clang-19 availability on ubuntu-latest, exact XCB dev
-  pkgs, wgpu archive SHA pinning, macOS CLT ≥16.3 on runner, Windows
-  LLVM/wgpu asset name + WGPU_HOME contract.
-- `CONTRIBUTING.md` (per-OS setup, blood-cc rationale, security rules:
-  approval-first agent, workspace confinement, no secrets, core purity),
-  `docs/roadmap.md` (v0.1 scope, v0.2+ LSP/extensions/debugger/PTY
-  `ui.terminal`/streaming SSE/multi-root/themes/signed builds/
-  auto-update, explicit non-goals), `docs/site-notes.md` (domain
-  skipped, GitHub Pages https://californiaalmonds.github.io/vein-code/,
-  canonical URL configurable, real-screenshots-only rule; no site files
-  touched by this workstream).
-- `docs/shorts-plan.md`: Ship or Slop 3-episode arc. Ep1 hook/title:
-  "The editor widget couldn't read my own text" (SharedDocument private
-  `doc`, no accessor — real source evidence), full script + shot list
-  ready once v0.1 verified; ep2 v0.1 no-cuts demo, ep3 agent
-  proposes/human approves diff. Natural either/or endings, SHIP (lime)/
-  SLOP (violet) stamps on screen only, honest AI disclosure, blind QA
-  gate, no upload now.
-- `scripts/build.sh` + `scripts/build.ps1`: locate blood
-  (BLOOD_BIN → PATH → bloodshot `.toolchain` fallback, documented),
-  BLOOD_CC on Linux, check + core tests + build to `dist/`.
-  `bash -n` clean; build.ps1 not parser-verified (no pwsh on VM).
+The v0.1 core and native shell are written and integrated on a feature
+branch, pending merge. This is a development landing, **not a release**:
+no binaries are published, and the documented security residuals below
+remain blocking for any release or security claim.
 
-## In progress
+What exists:
 
-- Core logic, app shell, agent/run/git layer — parallel workstreams,
-  integration by coordinator. CI/docs/shorts above await commit + first
-  Actions run.
+- **Core logic** (`core/`, pure, no host capabilities): buffer with
+  undo, file-tree model, syntax lexer, diff/patch, path-traversal
+  guard, fuzzy match, workspace search core, agent proposal parsing.
+- **Native shell** (`app/`): window, file tree, tabs, editor surface
+  (Vein owns its buffer — Blood 0.0.23's editor widget cannot expose
+  edited text to the app), command palette, find-in-file, agent panel,
+  run panel, git panel.
+- **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
+  config outside the repo; current file (+ selection) as context;
+  proposed edits render as a diff and are written only on Apply;
+  proposed commands are shown verbatim and run only on Approve.
+- **CI:** GitHub Actions matrix for Linux, macOS (Apple Silicon), and
+  Windows (experimental upstream), installing Blood 0.0.23 from
+  official release assets. The workflow is written; its first real
+  Actions run is the platform verification.
 
-## Blocked / needs Deepak
+## Verified
 
-- Nothing on naming/domain: Vein / vein.code, domain skipped, GitHub Pages.
-- No YouTube upload this run; shorts publish after v0.1 verification + blind QA.
-- Later: signed/notarized builds, domain if he revisits, release approval.
+- `blood check` passes.
+- **130 tests pass** (90 core + 40 app), headless.
+- Linux release build produced locally: **2.2 MB** binary,
+  `--version` reports `0.1.0-dev`.
+- Agent transport hardening is in code: HTTPS enforced (plain HTTP
+  only for `127.0.0.1`/`localhost` with an exact host boundary,
+  userinfo rejected), newlines/control characters rejected in
+  key/URL/model, curl `-q` + `--proto` allowlist + `--` before the
+  URL, request body and `Authorization` curl config in OS temp files
+  created exclusively (`CreateNew`/`O_EXCL`) with mode `0600`, deleted
+  after the call. The key is never in argv or logs. (Stdin config is
+  not used: Blood 0.0.23's `Command` cannot feed stdin.)
+
+## QA summary
+
+Vein is built with independent QA rounds: reviewers who did not write
+the code check claims against implementation, probe the security
+guards, and re-review fixes until they pass.
+
+- Round 1 failed with six high-severity findings (documentation
+  overclaiming the implementation, plus transport weaknesses).
+- Rounds 2–4 landed fixes — transport hardening, proposal-fence
+  gating, path canonicalization with a bounded, fail-closed search —
+  each followed by independent re-review.
+- The latest re-review passed with no new bypass found; one
+  non-blocking residual was noted (the path-search budget bounds
+  listing count, not entries per listing).
+
+## Known limits (v0.1)
+
+- No find-in-files UI (workspace search core exists, shell wiring
+  pending); find-in-file only.
+- No editor clipboard (text fields only).
+- No dirty-quit guard: quitting with unsaved changes does not warn.
+- Agent and run panel are synchronous: the UI freezes during a call
+  (agent up to the 120s curl timeout; run commands have no timeout).
+  No streaming.
+- Windows support is experimental upstream in Blood; v0.1 builds will
+  be unsigned/unnotarized.
+
+## Security residuals
+
+Real gaps, stated plainly (full detail in
+[docs/architecture.md](docs/architecture.md)). Acceptable for the
+current unreleased 0.1.0-dev state; **blocking for any release or
+security-hardened claim**:
+
+- **Temp-file key window.** The API key briefly sits in an OS temp
+  config file (owner-only `0600` on POSIX; temp-dir ACLs on Windows),
+  deleted after the call. A sufficiently privileged or same-user
+  local process could read it in that window.
+- **TOCTOU symlink swap.** Workspace confinement checks are
+  check-then-act; a concurrent local process swapping a parent
+  directory for a symlink between check and write can redirect the
+  write outside the workspace. Confinement does not hold under that
+  attack.
+- **Unicode/case aliasing and hardlinks.** Path matching folds ASCII
+  case only, so Unicode/case variants and NTFS 8.3 names can alias a
+  target the checks assessed under a different spelling; a hardlink
+  to a sensitive file is indistinguishable by path, so the
+  sensitive-path confirmation can be bypassed (the write replaces the
+  workspace name rather than writing through the link on POSIX).
+- **Approved commands are not sandboxed.** They start in the
+  workspace directory but run with the user's full privileges.
+  Explicit approval is the only control — read commands before
+  approving them. Only Vein's own file writes are workspace-guarded.
+
+## Next steps
+
+1. Merge the v0.1 core/shell branch; first CI run verifies
+   Linux/macOS/Windows builds.
+2. Close or explicitly re-scope the security residuals before any
+   release claim.
+3. Wire workspace search into the shell; editor clipboard;
+   dirty-quit guard; async agent/run with cancellation.
+4. Signed/notarized builds and a first release once the above hold.
