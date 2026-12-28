@@ -1,0 +1,118 @@
+# Vein roadmap
+
+**Vein — the lightweight agentic IDE written in Blood** (brand: vein.code).
+Independent project, not affiliated with Anomaly or other projects named
+"Vein". Blood is pre-alpha (0.0.23); Vein v0.1 is **in development, not
+released** (builds report version `0.1.0-dev`). This roadmap is intent, not a promise — upstream Blood
+capabilities decide several items below. Architecture facts:
+[architecture.md](architecture.md).
+
+## v0.1 — first usable editor + approval-first agent
+
+Scope (matches architecture.md):
+
+- **Own buffer, own rendering.** `vein.core.Buffer` rendered by the app
+  shell (visible lines, mono font, per-span syntax colours, caret /
+  selection as styled segments). Line-based, no soft wrap, no IME
+  composition display. Reason: Blood 0.0.23's `ui` editor widget cannot
+  expose edited text to the app (`SharedDocument.doc` is private, no
+  public accessor), so an IDE built on it could not save files.
+- **Workspace basics:** open a folder, file tree, tabs, open/edit/save
+  with dirty state, find in file, fuzzy file open (command palette).
+  Find-in-files is **not** in the v0.1 shell: `core/search.blood`
+  (15 tests) is core-ready, UI wiring pending.
+- **Syntax highlighting:** line-local lexer spans (generic + common
+  languages by extension). Block comments/strings across lines are a
+  known v0.1 limit.
+- **Agent panel (BYOK, approval-first):** OpenAI-compatible endpoint
+  from env/local config outside the repo; current file (+ selection) as
+  context; replies may propose an edit (rendered as a diff preview,
+  written only on Apply) or a command (shown verbatim, run only on
+  Approve — approval is the control, not confinement: commands start
+  with cwd = workspace root but run via the shell with the user's full
+  privileges and can reach the whole filesystem; there is no sandbox.
+  Vein's own file writes, by contrast, are path-guarded to the
+  workspace). Transport: system `curl`; HTTPS is enforced (plain HTTP
+  only for `127.0.0.1`/`localhost` with an exact host boundary, userinfo
+  rejected; newlines/control characters rejected in key/URL/model;
+  curl `-q`, `--proto` allowlist, `--` before the URL). Body +
+  `Authorization` curl config go through OS temp files created
+  exclusively (`CreateNew`/`O_EXCL`) with mode `0600`, deleted after the
+  call (Blood 0.0.23 `Command` has no stdin, so no `-K -`); key never in
+  argv/logs. Residual risk is the temp file's brief existence on disk
+  (owner-only `0600` on POSIX; temp-dir ACLs on Windows). Synchronous request/response with a busy indicator — the
+  UI freezes until the reply or the 120s timeout; **no streaming in
+  v0.1**.
+- **Run panel:** executes exactly what the user typed, starting in the
+  workspace directory (cwd only, not confined — see above), showing
+  stdout/stderr/exit code. Synchronous, no timeout: a hanging command
+  freezes the UI. A command runner, not a PTY terminal.
+- **Known v0.1 limits:** no find-in-files UI (core-ready only), no
+  editor clipboard (text fields only), no dirty-quit guard (quitting
+  with unsaved changes does not warn), synchronous agent/run (above).
+  See architecture.md.
+- **Git panel:** status/diff basics via the system `git` (read-mostly;
+  mutations stay explicit user actions).
+- **Platforms:** Linux + macOS (Apple Silicon) as the supported targets;
+  Windows builds in CI as experimental (upstream `ui` is experimental:
+  Win32/D3D12/DirectWrite). Binaries will be unsigned/unnotarized.
+- **CI:** GitHub Actions matrix (ubuntu / macos / windows) — `blood
+  check`, headless `blood test core/`, app build, per-OS artifacts.
+  Windows job continue-on-error until upstream drops "experimental".
+- **Site:** static showcase on GitHub Pages
+  (https://californiaalmonds.github.io/vein-code/). No custom domain
+  yet — domain purchase skipped for now; canonical URL stays
+  configurable (see [site-notes.md](site-notes.md)).
+
+v0.1 is done when a person can open a real project, edit and save code
+with highlighting, ask the agent for a change, review the diff, apply
+it, and run a command — on Linux and macOS — with the security model in
+architecture.md intact.
+
+## v0.2+ — candidates, roughly in order
+
+- **Wire up what v0.1 lacks:** find-in-files UI over the existing
+  `core/search.blood`, editor clipboard, dirty-quit guard, and
+  async agent/run execution with timeout + cancellation (so the UI
+  stops freezing for up to 120s per agent call).
+- **Streaming agent responses** via Blood `http` SSE / `ui.inbox` once
+  the upstream http/tls stack is auditable enough to replace the curl
+  transport (or alongside it). Token-by-token prose; edit proposals
+  still land as diffs requiring Apply.
+- **PTY terminal** via upstream `ui.terminal` (exists in 0.0.23;
+  evaluate maturity), replacing/augmenting the run panel.
+- **LSP client:** diagnostics, go-to-definition, hover, rename — starts
+  with one server (e.g. Blood's own if/when usable) behind the same
+  approval rules for workspace edits.
+- **Multi-root workspaces** and workspace trust prompts.
+- **Themes + settings UI:** colour themes, font size/family, keybindings
+  file. Settings stay plain files outside the repo.
+- **Editor depth:** soft wrap, multi-cursor, bracket matching, minimap
+  (only if it stays lightweight), IME composition display, revisit
+  `v.editor` if upstream adds a `SharedDocument` text accessor.
+- **Extensions:** deliberately late. First a stable internal plugin
+  surface (commands, panels) proven by built-ins; a public extension
+  API only with a sandboxing story that preserves approval-first.
+- **Debugger:** DAP client after LSP proves the subprocess/protocol
+  layer.
+- **Signed/notarized builds + auto-update:** macOS notarization,
+  Windows signing, signed release artifacts, in-app update check.
+  Until then every build is labelled unsigned/unnotarized.
+- **Agent depth:** multi-file context selection, tool use with per-tool
+  approval, session history — each addition keeps the rule: no silent
+  writes, no silent commands.
+
+## Explicit non-goals (for now)
+
+- **Not an Electron/web wrapper.** Native Blood `ui` shell only.
+- **No hosted/cloud IDE, no accounts, no telemetry.** BYOK, local-first.
+- **No bundled model or API keys.** The user brings their own endpoint.
+- **No auto-apply / autonomous agent mode.** Approval-first is the
+  product; "yolo mode" is not on this roadmap.
+- **No extension marketplace** in v0.1/v0.2 (see above).
+- **No claim of VS Code/Zed feature parity.** Lightweight is the point:
+  fast to open, small surface, honest about limits.
+- **No custom domain / paid infrastructure yet.** GitHub Pages until
+  there's a release worth pointing a domain at.
+- **No Windows parity promise** while upstream `ui` is experimental;
+  Windows gets CI builds and honest labelling, not guarantees.

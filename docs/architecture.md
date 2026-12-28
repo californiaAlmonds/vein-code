@@ -26,7 +26,7 @@ all copy: *Vein — the lightweight agentic IDE written in Blood*.
   Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev packages. Without
   the renderer, `ui.run` returns `2`. Headless tests do not need it.
 - macOS needs Xcode CLT ≥16.3 (Apple Silicon). Windows is **experimental**
-  upstream (Win32/D3D12/DirectWrite). v0.1 binaries are unsigned/unnotarized.
+  upstream (Win32/D3D12/DirectWrite). v0.1 binaries will be unsigned/unnotarized.
 
 ## The editor decision (important)
 
@@ -53,18 +53,23 @@ API is shaped so the shell could swap renderers.
 ## Layout
 
 - `core/` — package `vein.core`, `caps: []`. Pure logic, headless tests:
-  buffer/edit ops + undo, file-tree model, find/search, fuzzy match, syntax
+  buffer/edit ops + undo, file-tree model, find-in-file helpers,
+  workspace search core (`search.blood`, 15 tests — core-ready, **not yet
+  wired into the UI**; there is no find-in-files feature in the v0.1
+  shell), fuzzy match, syntax
   lexer (spans), unified-diff generation + patch apply/reject, path-traversal
   guard, agent config parsing, OpenAI-compatible request building + response
   parsing, branding constants.
 - `app/` — package `vein`, entry `vein.main`. Native `ui` shell: window,
-  file tree, tabs, editor surface, command palette, find bar, agent panel,
-  run panel, git panel. All host effects live here: fs read/write (guarded to
-  the workspace), process execution (user-entered or explicitly approved
-  only), env/config for the agent key.
-- `site/` — static showcase site (no framework), deployable to Vercel or
-  GitHub Pages. Canonical domain configurable (pending Deepak's choice:
-  `veincode.dev` recommended, `vein.codes` also available).
+  file tree, tabs, editor surface, command palette, find-in-file bar,
+  agent panel, run panel, git panel. All host effects live here: fs
+  read/write (guarded to the workspace — Vein's own file access only),
+  process execution (user-entered or explicitly approved only; **not**
+  confined, see Security model), env/config for the agent key.
+- `site/` — static showcase site (no framework), on GitHub Pages
+  (https://californiaalmonds.github.io/vein-code/). Domain purchase
+  was skipped (not free); the brand is **vein.code** (`.code` is not a
+  registrable TLD).
 - `docs/` — this file, roadmap, shorts plan.
 
 ## Agent design (BYOK, approval-first)
@@ -72,34 +77,187 @@ API is shaped so the shell could swap renderers.
 - Config: base URL + model + API key from env (`VEIN_AGENT_BASE_URL`,
   `VEIN_AGENT_MODEL`, `VEIN_AGENT_API_KEY`) or a local config file outside
   the repo (`~/.config/vein/config.toml`-style key=value; never committed).
-- Transport v0.1: HTTPS via the system `curl` (ships with Windows 10+,
-  macOS, and most Linux). The API key is passed via curl's stdin config
-  (`-K -`), never in argv, never logged. Rationale: Blood's `http`/`tls`
-  packages are pre-alpha/unaudited upstream; curl is the honest, auditable
-  transport for v0.1. Streaming is therefore **not** in v0.1 (request/response
-  with a busy indicator); revisit with `http` SSE later.
+- Transport v0.1: via the system `curl` (ships with Windows 10+, macOS,
+  and most Linux), hardened in `app/host.blood` (`agent_ask`):
+  **HTTPS is enforced** — plain HTTP is accepted only for loopback
+  endpoints (`http://127.0.0.1` / `http://localhost`, for local model
+  servers) with an exact host boundary (end of URL, `:port`, or `/path`
+  must follow, so `http://localhost.evil.example` is refused), and URLs
+  containing userinfo (`https://expected@evil…`) are rejected. Newlines
+  and other control characters are rejected in the API key, base URL,
+  and model, so nothing can inject extra lines into the curl config.
+  curl runs with `-q` (no `~/.curlrc`), a `--proto` allowlist matching
+  the validated scheme (`=https`, or `=http` for loopback only), and
+  `--` before the URL so a crafted URL cannot be parsed as curl options.
+  The request body and a curl config file carrying the `Authorization`
+  header are written to **OS temp files**, passed as `--data-binary
+  @file` / `-K file`, and deleted after the call. Both temp files are
+  created exclusively (`CreateNew` / `O_EXCL`, so a pre-planted file or
+  symlink at the temp path makes the call fail instead of receiving
+  the key) with mode `0600` (masked by umask on POSIX; on Windows the
+  mode is ignored and the temp directory's ACLs are the protection).
+  The key is therefore never in argv (visible in process listings),
+  never logged, and never echoed in error strings — but it is **not**
+  passed via stdin: Blood 0.0.23's `std.sys.Command` has
+  program/args/cwd and no stdin field, so curl's `-K -` stdin config
+  cannot be fed. Residual risk, stated plainly: the temp config file
+  briefly exists on disk (owner-only `0600` on POSIX; temp-dir ACLs on
+  Windows), so a sufficiently privileged or same-user local process
+  could still read it in that window.
+  Rationale for curl: Blood's `http`/`tls` packages are
+  pre-alpha/unaudited upstream; curl is the honest, auditable transport
+  for v0.1. Streaming is therefore **not** in v0.1: the agent call is
+  synchronous request/response (busy indicator; UI frozen for the
+  duration, up to the 120s curl timeout); revisit with `http` SSE later.
 - The agent receives the current file (and selection if any) as context and
   replies with chat text and/or a proposed edit in a fenced block. Proposed
   edits render as a diff preview; nothing is written until the user clicks
   Apply. Agent-proposed commands are shown verbatim and run only on explicit
-  Approve, confined to the workspace directory. All file writes pass the
-  path-traversal guard.
+  Approve. Approval is the control, not confinement: an approved command
+  starts with cwd = workspace root but runs via the shell with the user's
+  full privileges and can access the whole filesystem. All of Vein's own
+  file writes pass the path-traversal guard.
 
 ## Security model
 
 - Agent never silently writes files or runs commands. Every mutation is a
   diff the user applies; every command is shown and approved.
-- Writes are confined to the opened workspace (normalized path must stay
-  under the workspace root; `..`, absolute escapes and symlink escapes are
-  rejected where detectable).
+- **Invalid proposals cannot be applied or approved.** When
+  `parse_proposal` marks a reply `valid=false` — ambiguous or malformed
+  fences (a duplicate vein-edit/vein-run block, an unclosed proposal
+  fence, any other backtick *or tilde* fenced block in the same reply,
+  a stray closing fence), a missing edit path, or an empty command —
+  the panel disables Apply/Approve, shows the plain-language
+  `invalid_reason`, and the Apply gate refuses independently of the
+  UI. The fix is to reject and ask the agent to re-send; a possibly
+  truncated proposal is never applied on a guess. Capture/Apply path
+  verification likewise marks a proposal invalid when the path is not
+  a safe workspace-relative path, exceeds 32 canonical segments, or
+  exhausts the shared on-disk search budget (200 directory listings
+  across canonicalization + existence checks in one capture or one
+  Apply re-derivation — case-variant siblings and self-symlinks such
+  as `a -> .` / `A -> .` otherwise branch that search exponentially
+  before approval). Budget exhaustion fails closed: the target is
+  treated as unverified, never as missing/known-empty.
+- **Sensitive paths need a second, confirming Apply click.** Edits
+  whose target is a sensitive path (`.git/…`, `.github/workflows/…`,
+  `.env*`, key/credential files, `.vein/…`, etc. —
+  `vein.core.is_sensitive_path`, plus the resolved symlink target
+  where detectable) show an in-card warning, and the first Apply
+  click only arms the confirmation; a second click is required to
+  actually write.
+- **Vein's own file writes** are confined to the opened workspace
+  (normalized path must stay under the workspace root; `..`, absolute
+  escapes and symlink escapes are rejected where detectable) — with
+  one stated exception: this is check-then-act, so a concurrent local
+  process swapping a parent directory for a symlink between the check
+  and the write can redirect the write outside the workspace (see
+  TOCTOU residual below; confinement does **not** hold under that
+  attack). This guard covers Vein's read/write/list operations only.
+- **Commands are not confined and there is no sandbox.** Run-panel and
+  approved agent commands execute via the shell (`sh -c` / `cmd /C`)
+  with cwd = workspace root, but with the user's full privileges: they
+  can read/write anywhere the user can. The explicit approval (or the
+  user typing it themselves) is the only control — read commands before
+  approving them.
 - API keys live only in env/local config outside the repo; never in the
-  repo, site, logs, or videos.
-- Run panel executes exactly what the user typed, in the workspace, showing
-  stdout/stderr/exit code. It is a command runner, not a full PTY terminal
-  in v0.1 (`ui.terminal` exists upstream; evaluate for v0.2).
+  repo, site, logs, or videos, and never in argv. In transit to curl the
+  key briefly sits in an OS temp config file created exclusively
+  (`CreateNew`/`O_EXCL`) with mode `0600` and deleted after the call
+  (Windows: temp-dir ACLs instead of mode bits — see Agent design for
+  the residual risk). HTTPS is enforced (plain HTTP only for
+  `127.0.0.1`/`localhost` with an exact host boundary, userinfo
+  rejected), newlines/control characters are rejected in key/URL/model,
+  and curl runs with `-q`, a `--proto` allowlist, and `--` before the
+  URL.
+- Run panel executes exactly what the user typed, starting in the
+  workspace directory (cwd only — see above), showing
+  stdout/stderr/exit code. It is a command runner, not a full PTY
+  terminal in v0.1 (`ui.terminal` exists upstream; evaluate for v0.2).
+
+## Known v0.1 limits (honest list)
+
+- **No find-in-files UI.** `core/search.blood` (workspace search/replace
+  core, 15 tests) is core-ready but not wired into the shell; v0.1 has
+  find-in-file only.
+- **No editor clipboard.** Copy/paste works in text fields; the editor
+  surface itself has no clipboard integration yet.
+- **No dirty-quit guard.** Closing a dirty tab asks, but quitting the
+  app with unsaved changes does not warn — unsaved work can be lost.
+- **Synchronous agent and run panel.** The agent call blocks the UI
+  until the reply lands or the 120s curl timeout fires; run-panel /
+  approved commands likewise block, with no timeout — a hanging command
+  freezes the UI. No streaming, no async cancellation in v0.1.
+
+### Security residuals (known, accepted for 0.1.0-dev only)
+
+The following are real gaps found in QA, stated plainly rather than
+papered over. They are acceptable for the current **0.1.0-dev**
+(unreleased) state, and **blocking for any release or security
+claim**: v0.1 must not be presented as release-ready or
+security-hardened until each is fixed or explicitly re-scoped with
+the claim narrowed to match.
+
+- **Unicode/case aliasing.** Existence and open-tab matching fold
+  ASCII case only. On macOS/Windows, Unicode NFC/NFD variants and
+  non-ASCII case variants of a path can alias the same on-disk file
+  without matching Vein's checks, and NTFS 8.3 short names
+  (`LONGFI~1.TXT`) can alias a target the long-form checks never saw.
+  A proposal could therefore target a file whose existence/sensitive
+  status was assessed under a different spelling.
+- **Hardlinks.** A hardlink inside the workspace to a sensitive file
+  is indistinguishable by path: path-based sensitive checks see the
+  innocent link name, not the sensitive inode it shares, so the
+  sensitive-path confirm gate can be bypassed, and the captured
+  base/diff is read through the link. The write consequence is
+  narrower than "the sensitive file gets overwritten": Vein's only
+  workspace-file write path is `write_file` →
+  `std.sys.Fs.write_atomic`, which
+  creates a sibling temp file (`CreateNew`/`O_EXCL`, mode `0644`
+  masked by umask) and renames it over the target name. On POSIX
+  that rename replaces the workspace directory entry with a new
+  inode — it does not write through the hardlink, so the sensitive
+  inode and its other link(s) keep their old content; the workspace
+  name is silently unlinked from it and replaced (with the temp
+  file's mode, not the original's). On Windows Vein relies on the
+  same documented `write_atomic` rename-over contract (including
+  replacing a symlink without following it), but hardlink
+  replacement semantics there have not been separately verified, so
+  no Windows-specific hardlink consequence is claimed here.
+- **TOCTOU symlink swap.** The confinement checks are check-then-act
+  with no descriptor-relative open, so a concurrent local process
+  that swaps a *parent directory* component for a symlink between
+  the last check and `write_atomic` can redirect the write —
+  including outside the workspace: confinement does **not** hold
+  under that attack, and the checked identity of the target is not
+  guaranteed at write time. Only the final component is
+  rename-protected: `write_atomic` renames its sibling temp file
+  over the final name, so a final-component symlink swapped in at
+  the last moment is replaced rather than followed (but if a parent
+  component was swapped, that rename happens in the attacker's
+  directory). Closing this needs descriptor-relative child opens
+  the Blood 0.0.23 Fs API does not expose for mutation.
+- **`list_dir` errors read as empty.** An error listing a directory
+  is treated as an empty directory, so in a write-only (or otherwise
+  unlistable) directory an existing file can look missing to the
+  existence check.
+- **Chunked agent responses.** curl `--max-filesize` (4 MiB) bounds
+  responses with a known `Content-Length`; a chunked response from a
+  hostile endpoint declares no length, so it can buffer in memory
+  until the 120s timeout, and is only refused by the post-capture
+  length check. The endpoint is user-configured (BYOK), which bounds
+  who can exploit this, but the bound is the timeout, not 4 MiB.
 
 ## Branding
 
-Single source: `core/branding.blood` (`NAME`, `BRAND`, `TAGLINE`, `VERSION`).
-Rename = edit that file + package names. Directory: `~/workspace/vein-code`.
-Repo (when created): `californiaAlmonds/vein-code`, public, MIT.
+Single source: `core/branding.blood` (`name()`, `brand()`, `tagline()`,
+`version()`). Rename = edit that file + package names. Directory:
+`~/workspace/vein-code`.
+Version: `version()` reports **`0.1.0-dev`** while v0.1 is unreleased
+(so `--version` prints `vein.code 0.1.0-dev — …`); the package
+manifests (`core/package.blood`, `app/package.blood`) still carry
+`0.1.0` as the target release version. Align them at release time —
+whether Blood's manifest version parser accepts a `-dev` prerelease
+suffix is unverified, so the manifests were not changed on a guess.
+Repo: https://github.com/californiaAlmonds/vein-code (public, MIT;
+branch protection on `main` — code lands via feature branch + PR).
