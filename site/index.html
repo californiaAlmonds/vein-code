@@ -3,44 +3,468 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vein.code — Vein, the lightweight agentic IDE written in Blood</title>
-<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood. Native, no Electron. Windows, Linux, macOS. v0.1 in development, building in public.">
+<title>vein.code — Vein, the lightweight agentic IDE being built in Blood</title>
+<meta name="description" content="Vein is a lightweight code + agentic-AI IDE being built in Blood: designed as a native GPU window, no Electron, with an agent designed to propose diffs you approve. v0.1 is in development — not released, no downloads yet.">
+<meta name="theme-color" content="#0a0a0a">
+<!-- Canonical/OG base URL — update both together if a custom domain is added. -->
+<link rel="canonical" href="https://californiaalmonds.github.io/vein-code/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="vein.code">
+<meta property="og:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
+<meta property="og:description" content="Designed as a native GPU window, no Electron. The agent will propose diffs; you approve them. v0.1 in development, building in public — not released yet.">
+<meta property="og:url" content="https://californiaalmonds.github.io/vein-code/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
+<meta name="twitter:description" content="Designed as a native window, no Electron. The agent will propose diffs; you approve them. v0.1 in development — no downloads yet.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230a0a0a'/%3E%3Cg fill='none' stroke='%238a8a8a' stroke-width='3'%3E%3Cpath d='M32 54V18M32 34c0-9 7-13 14-19M32 40c0-8-6-11-12-16'/%3E%3C/g%3E%3Ccircle cx='32' cy='54' r='4' fill='%23e5484d'/%3E%3C/svg%3E" type="image/svg+xml">
 <style>
-  :root{--bg:#0d0203;--panel:#1a0507;--blood:#e11d2e;--deep:#8b0000;--text:#f5e9e9;--muted:#c9a3a3;--line:#3d0d10}
-  *{box-sizing:border-box}body{margin:0;background:radial-gradient(1000px 600px at 50% -10%,#3d050a,var(--bg));color:var(--text);font:16px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-  main{max-width:880px;margin:0 auto;padding:64px 20px 80px;text-align:center}
-  .drop{font-size:56px}.brand{font-size:clamp(44px,9vw,84px);font-weight:800;letter-spacing:-2px;margin:8px 0}
-  .brand span{color:var(--blood)} .tag{color:var(--muted);font-size:clamp(16px,2.6vw,21px);max-width:640px;margin:0 auto}
-  .cta{margin:34px 0;display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
-  a.btn{background:var(--blood);color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:700}
-  a.btn.ghost{background:transparent;border:1px solid var(--deep);color:var(--text)}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;text-align:left;margin-top:28px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
-  .card h3{margin:0 0 6px;color:#ff8f98}.card p{margin:0;color:var(--muted)}
-  .status{margin-top:30px;border:1px solid var(--line);border-radius:14px;padding:16px;color:var(--muted)}
-  .status b{color:var(--text)} footer{margin-top:44px;color:#8a6a6a;font-size:13px}
-  svg{width:min(520px,90vw);height:auto;margin-top:10px}
+  /* Banner A palette: flat near-black, hairlines, one red accent */
+  :root{
+    --bg:#0a0a0a; --panel:#0a0a0a; --line:#262626; --line-soft:#1c1c1c;
+    --text:#ededed; --muted:#a3a3a3; --faint:#8a8a8a;
+    --blood:#e5484d; --blood-bright:#ff7a80;
+    --ok:#a3a3a3; --warn:#ededed;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:15px/1.7 var(--mono);-webkit-font-smoothing:antialiased}
+  ::selection{background:var(--blood);color:#0a0a0a}
+  a{color:var(--blood-bright);text-underline-offset:3px}
+  a:hover{color:var(--text)}
+  :focus-visible{outline:2px solid var(--blood-bright);outline-offset:3px}
+  .skip{position:absolute;left:-9999px;top:0;background:var(--text);color:#0a0a0a;padding:10px 16px;z-index:10}
+  .skip:focus{left:12px;top:12px}
+  .wrap{max-width:960px;margin:0 auto;padding:0 24px}
+
+  header{border-bottom:1px solid var(--line)}
+  .nav{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:16px 0}
+  .brandmark{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;
+             color:var(--text);text-decoration:none;letter-spacing:-.5px}
+  .brandmark span{color:var(--blood)}
+  .brandmark svg{flex:none}
+  nav{margin-left:auto;display:flex;gap:2px;flex-wrap:wrap}
+  nav a{color:var(--muted);text-decoration:none;padding:6px 10px;font-size:13px;
+        letter-spacing:.08em;text-transform:uppercase}
+  nav a:hover{color:var(--text)}
+
+  main{padding-bottom:24px}
+  section{padding:48px 0 8px;border-top:1px solid var(--line-soft)}
+  section.hero{border-top:none}
+  h1,h2,h3{line-height:1.2;margin:0;font-weight:700}
+  h2{font-size:22px;letter-spacing:-.5px;margin-bottom:12px}
+  h2 .tick{color:var(--blood);font-weight:400}
+  .lede{color:var(--muted);max-width:72ch;margin:0 0 24px}
+  .lede strong,.note b,.scope b{color:var(--text)}
+  .eyebrow{font-size:12px;letter-spacing:.22em;text-transform:uppercase;color:var(--faint);margin:0 0 20px}
+  .eyebrow::before{content:"● ";color:var(--blood);letter-spacing:0}
+
+  /* Hero — left-aligned, flat, hairlines (Banner A) */
+  .hero{padding:72px 0 48px}
+  .hero h1{font-size:clamp(52px,11vw,96px);line-height:1;letter-spacing:-3px}
+  .hero h1 span{color:var(--blood)}
+  .hero .subtitle{font-size:clamp(17px,3vw,21px);color:var(--muted);margin:22px 0 8px;max-width:60ch}
+  .hero .tagline{font-size:12px;letter-spacing:.22em;text-transform:uppercase;color:var(--faint);margin:0 0 24px}
+  .hero p.body{color:var(--muted);max-width:64ch;margin:0 0 30px}
+  .hero p.body strong{color:var(--text)}
+  .cta{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:36px}
+  .btn{display:inline-block;background:var(--text);color:#0a0a0a;text-decoration:none;
+       padding:11px 20px;font-weight:700;border:1px solid var(--text);font-size:14px}
+  .btn:hover{background:var(--bg);color:var(--text)}
+  .btn.ghost{background:transparent;border-color:var(--line);color:var(--text);font-weight:400}
+  .btn.ghost:hover{border-color:var(--faint)}
+  .pills{list-style:none;margin:0 0 28px;padding:0;border-top:1px solid var(--line)}
+  .pills li{color:var(--muted);font-size:13px;letter-spacing:.06em;
+            padding:9px 0;border-bottom:1px solid var(--line-soft)}
+  .pills li b{color:var(--blood-bright);font-weight:700;text-transform:uppercase;letter-spacing:.14em}
+  .hero-visual{border-top:1px solid var(--line);padding-top:8px;max-width:720px}
+  .hero-visual svg{display:block;margin:12px 0 4px}
+  .approval{margin:0;padding:0;list-style:none;counter-reset:step}
+  .approval li{counter-increment:step;display:flex;gap:16px;padding:14px 0;
+               border-top:1px solid var(--line-soft);color:var(--muted)}
+  .approval li::before{content:"0" counter(step);flex:none;color:var(--blood);font-size:13px;padding-top:3px}
+  .approval b{color:var(--text)}
+
+  /* Cards, tables, code — flat, hairline only */
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0 32px}
+  .card{border-top:1px solid var(--line);padding:20px 0 24px}
+  .card h3{font-size:15px;margin-bottom:10px}
+  .card h3::before{content:"● ";color:var(--blood);font-size:10px;vertical-align:2px}
+  .card p{margin:0;color:var(--muted)}
+  .card p + p{margin-top:10px}
+  .scope{margin:8px 0 0;color:var(--muted);max-width:78ch}
+  .table-scroll{overflow-x:auto;border-top:1px solid var(--line)}
+  table{border-collapse:collapse;width:100%;min-width:520px}
+  caption{text-align:left;font-size:12px;letter-spacing:.18em;text-transform:uppercase;
+          color:var(--faint);padding:16px 0 8px}
+  th,td{text-align:left;padding:11px 16px 11px 0;border-top:1px solid var(--line-soft);vertical-align:top}
+  thead th{border-top:none;color:var(--faint);font-size:12px;font-weight:400;
+           letter-spacing:.18em;text-transform:uppercase}
+  td{color:var(--muted)} td:first-child{color:var(--text)}
+  .state{font-size:13px}
+  .state.done{color:var(--muted)} .state.building{color:var(--blood-bright)} .state.later{color:var(--faint)}
+  .note{color:var(--muted);margin:18px 0 0;max-width:78ch}
+  pre{border:1px solid var(--line);padding:18px;overflow-x:auto;margin:0;background:var(--bg)}
+  code{font:13.5px/1.7 var(--mono);color:var(--text)}
+  p code,li code,td code{border:1px solid var(--line-soft);padding:0 5px;font-size:.92em}
+  .cmt{color:var(--faint)}
+  .placeholder{border:1px dashed var(--line);padding:24px}
+  .placeholder h3{font-size:15px;margin-bottom:10px}
+  .placeholder p{color:var(--muted);margin:0 0 18px;max-width:72ch}
+  .roadmap{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 32px}
+  .roadmap ul{margin:0;padding-left:18px;color:var(--muted)}
+  footer{border-top:1px solid var(--line);margin-top:64px;padding:32px 0 48px;color:var(--muted);font-size:13.5px}
+  footer .brandline{color:var(--text);font-weight:700;margin:0 0 12px}
+  footer .brandline::after{content:"";display:block;border-top:1px solid var(--line-soft);margin-top:16px}
+  footer p{max-width:80ch;margin:0 0 10px}
+  footer ul{list-style:none;display:flex;gap:20px;flex-wrap:wrap;margin:20px 0 0;padding:0}
+  footer ul a{font-size:12px;letter-spacing:.14em;text-transform:uppercase;text-decoration:none;color:var(--muted)}
+  footer ul a:hover{color:var(--text)}
+
+  @media (max-width:640px){
+    .wrap{padding:0 18px}
+    nav{margin-left:0}
+    .hero{padding:48px 0 36px}
+    .hero h1{letter-spacing:-2px}
+    section{padding:36px 0 8px}
+    table{min-width:440px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  }
 </style>
 </head>
-<body><main>
-  <div class="drop">🩸</div>
-  <div class="brand">vein<span>.code</span></div>
-  <p class="tag">Vein — the lightweight agentic IDE written in <b>Blood</b>.<br>
-  Code flows. Agents assist. Nothing ships without your say-so.</p>
-  <svg viewBox="0 0 520 120" fill="none" stroke="#e11d2e" stroke-width="3" stroke-linecap="round" aria-hidden="true">
-    <path d="M260 10 V60 M260 60 C200 60 170 80 120 105 M260 60 C320 60 350 80 400 105 M260 60 V110 M200 62 C180 50 150 45 110 40 M320 62 C340 50 370 45 410 40"/>
-    <circle cx="260" cy="60" r="7" fill="#e11d2e" stroke="none"/>
-  </svg>
-  <div class="cta">
-    <a class="btn" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
-    <a class="btn ghost" href="https://www.youtube.com/@ShipOrSlopAI">Building in public</a>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header>
+  <div class="wrap nav">
+    <a class="brandmark" href="./" aria-label="vein.code home">
+      <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="#8a8a8a" stroke-width="3"><path d="M32 54V18M32 34c0-9 7-13 14-19M32 40c0-8-6-11-12-16"/></g><circle cx="32" cy="54" r="4" fill="#e5484d"/></svg>
+      vein<span>.code</span>
+    </a>
+    <nav aria-label="Site">
+      <a href="#what">What it is</a>
+      <a href="#status">Status</a>
+      <a href="#build">Build</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="https://github.com/californiaAlmonds/vein-code">GitHub</a>
+    </nav>
   </div>
-  <div class="grid">
-    <div class="card"><h3>Native, no Electron</h3><p>A GPU-drawn native window written in Blood. One small binary for Windows, Linux and macOS.</p></div>
-    <div class="card"><h3>Agent with approval</h3><p>Bring your own key. The agent proposes diffs; you apply or reject. It never silently writes or runs anything.</p></div>
-    <div class="card"><h3>Keyboard-first editor</h3><p>File tree, tabs, syntax highlighting, find, command palette, run panel and git — the essentials, fast.</p></div>
+</header>
+
+<main id="main" class="wrap">
+
+  <section class="hero" aria-labelledby="hero-title">
+    <div>
+      <p class="eyebrow">v0.1 in development · not released</p>
+      <h1 id="hero-title">vein<span>.code</span></h1>
+      <p class="subtitle">Vein — the lightweight agentic IDE being built in Blood.</p>
+      <p class="tagline">Code flows. Agents assist. Nothing ships without your say-so.</p>
+      <p class="body">
+        A lightweight code editor with an agentic AI panel, in the spirit of Zed
+        and VS Code — but written in <a href="https://github.com/anomalyco/blood">Blood</a>,
+        the pre-alpha systems language, designed to render as a native GPU
+        window. The agent is being built to see the file you are editing and
+        propose changes as a diff;
+        <strong>nothing will be written or run until you approve it.</strong>
+      </p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
+        <a class="btn ghost" href="#build">Build from source</a>
+        <a class="btn ghost" href="https://www.youtube.com/@ShipOrSlopAI">Building in public</a>
+      </div>
+      <ul class="pills" aria-label="Project facts">
+        <li><b>Not released</b> — no downloads yet</li>
+        <li>Blood 0.0.23 · pre-alpha</li>
+        <li>Windows · Linux · macOS targets</li>
+        <li>MIT licensed</li>
+      </ul>
+      <p class="note" role="note"><b>v0.1 in development — not ready yet.</b>
+      Core and agent code is written locally; QA fixes and integration are in
+      progress, and the app shell is still being built. Windows is
+      experimental upstream in Blood, and v0.1 builds will be unsigned.</p>
+    </div>
+    <div class="hero-visual">
+      <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="#3d3d3d" stroke-width="2"><path d="M32 54V14M32 32c0-10 8-14 16-20M32 40c0-9-7-12-14-17"/></g><circle cx="32" cy="54" r="3.5" fill="#e5484d"/><circle cx="48" cy="12" r="3" fill="#3d3d3d"/><circle cx="18" cy="23" r="3" fill="#3d3d3d"/><circle cx="32" cy="14" r="3" fill="#3d3d3d"/></svg>
+      <ol class="approval" aria-label="How agent approval works">
+        <li><span><b>The agent will propose.</b> A diff for your current file, or a command shown verbatim.</span></li>
+        <li><span><b>You review.</b> Read exactly what would change before anything happens.</span></li>
+        <li><span><b>You decide.</b> Apply or reject. By design, it never silently writes or runs anything.</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="what" aria-labelledby="what-title">
+    <h2 id="what-title"><span class="tick" aria-hidden="true">01 ·</span> What it is</h2>
+    <p class="lede">
+      An editor designed to stay out of your way, and an agent on a short
+      leash. Your code, your keys, your call.
+    </p>
+    <div class="grid">
+      <article class="card">
+        <h3>Native GPU window, no Electron</h3>
+        <p>Vein is being written in Blood, designed to draw as a native GPU
+        window. No Electron, no web wrapper — the editor surface, file tree,
+        tabs and panels are all being built as native UI.</p>
+      </article>
+      <article class="card">
+        <h3>Agent proposes, human approves</h3>
+        <p>Proposed edits will arrive as a diff you apply or reject.
+        Agent-proposed commands will be shown verbatim and run only on
+        explicit approval. Approval is not a sandbox: an approved command
+        starts in your workspace but runs with your privileges, so read it
+        first. There is no auto-apply mode, by design.</p>
+      </article>
+      <article class="card">
+        <h3>Bring your own key (BYOK)</h3>
+        <p>Vein never ships with anyone's API key. Point it at any
+        OpenAI-compatible endpoint with your own key, kept in your environment
+        or local config outside the repo — never passed in argv, and Vein
+        doesn't log it.</p>
+      </article>
+    </div>
+    <p class="scope">
+      <b>v0.1 scope (in development):</b> open a workspace folder, file tree, tabs,
+      multiline editing with dirty indicators and save, find in file, syntax
+      highlighting, quick file switch, a keyboard-first command palette, the agent
+      panel, a run panel (stdout / stderr / exit code), and a git panel
+      (branch, changed files, diff view).
+    </p>
+  </section>
+
+  <section id="status" aria-labelledby="status-title">
+    <h2 id="status-title"><span class="tick" aria-hidden="true">02 ·</span> Status — honestly</h2>
+    <p class="lede">
+      Vein v0.1 is in active development and Blood itself is pre-alpha
+      (0.0.23, no backward compatibility promised before 1.0). Expect sharp
+      edges, and do not use Vein in production yet.
+      <strong>There is no release and there are no downloads yet</strong> —
+      the code is landing via pull request and a fresh clone is not runnable
+      yet.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <caption>v0.1 progress, as tracked in the repo</caption>
+        <thead>
+          <tr><th scope="col">Piece</th><th scope="col">State</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Workspace scaffold, architecture, API contract</td><td class="state done">✓ done</td></tr>
+          <tr><td>Blood <code>ui</code> spike (typecheck + headless test)</td><td class="state done">✓ verified</td></tr>
+          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state building">written locally; QA fixes + integration in progress</td></tr>
+          <tr><td>Native shell: tabs, editor surface, command palette</td><td class="state building">building</td></tr>
+          <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state building">written locally; QA fixes + integration in progress</td></tr>
+          <tr><td>Run panel + git panel</td><td class="state building">building</td></tr>
+          <tr><td>CI: Windows / Linux / macOS</td><td class="state building">workflow written; first run pending</td></tr>
+          <tr><td>First release</td><td class="state later">after v0.1 verification</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">
+      In short: core and agent code is written locally, with QA fixes and
+      integration in progress; the CI workflow is written with its first run
+      still pending, and the native shell is still being built. Independent
+      QA found v0.1 not ready yet.
+      Follow along in the
+      <a href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>.
+    </p>
+  </section>
+
+  <section id="screenshots" aria-labelledby="screenshots-title">
+    <h2 id="screenshots-title"><span class="tick" aria-hidden="true">03 ·</span> Screenshots</h2>
+    <div class="placeholder">
+      <h3>No screenshots yet — on purpose.</h3>
+      <p>
+        Real screenshots of the actual v0.1 window land here with v0.1
+        verification, captioned with the OS and build state. Until then there
+        is no mockup dressed up as product. What you can inspect today is the
+        public repo and docs; the v0.1 source is landing via pull request.
+      </p>
+      <pre><code><span class="cmt"># Your endpoint, your key — stays on your machine</span>
+export VEIN_AGENT_BASE_URL="https://api.openai.com/v1"  <span class="cmt"># any OpenAI-compatible API</span>
+export VEIN_AGENT_MODEL="your-model"
+export VEIN_AGENT_API_KEY="…"                           <span class="cmt"># yours, never committed</span></code></pre>
+    </div>
+  </section>
+
+  <section id="platforms" aria-labelledby="platforms-title">
+    <h2 id="platforms-title"><span class="tick" aria-hidden="true">04 ·</span> Platforms</h2>
+    <p class="lede">
+      Windows, Linux and macOS are the targets — with the caveats stated plainly.
+      v0.1 binaries will be <strong>unsigned / unnotarized</strong>; we will say
+      exactly what CI proves per platform, nothing more.
+    </p>
+    <div class="table-scroll">
+      <table>
+        <caption>Platform targets and their current caveats</caption>
+        <thead>
+          <tr><th scope="col">Platform</th><th scope="col">Notes</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Linux</strong> x86-64</td>
+            <td>Native window needs Clang ≥ 19, a Vulkan driver, <code>wgpu-native</code> v29,
+            and Wayland/XCB dev packages.</td>
+          </tr>
+          <tr>
+            <td><strong>macOS</strong> Apple Silicon</td>
+            <td>Xcode Command Line Tools ≥ 16.3.</td>
+          </tr>
+          <tr>
+            <td><strong>Windows</strong></td>
+            <td><strong>Experimental upstream</strong> in Blood (Win32 / Direct3D 12 / DirectWrite).
+            The CI workflow is written (first run pending); it will get honest labelling, not parity promises.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="build" aria-labelledby="build-title">
+    <h2 id="build-title"><span class="tick" aria-hidden="true">05 ·</span> Build from source</h2>
+    <p class="lede">
+      <strong>Not runnable from a fresh clone yet</strong> — the v0.1 code is
+      landing via pull request. Once it has landed, you will need the
+      <a href="https://github.com/anomalyco/blood">Blood 0.0.23 toolchain</a>
+      and the platform dependencies above. Then:
+    </p>
+    <pre><code>git clone https://github.com/californiaAlmonds/vein-code.git
+cd vein-code
+
+<span class="cmt"># Linux:</span>
+BLOOD_CC=scripts/blood-cc blood check
+BLOOD_CC=scripts/blood-cc blood test
+
+<span class="cmt"># macOS / Windows:</span>
+blood check
+blood test
+<span class="cmt"># Run/launch instructions land once the app shell is verified.</span></code></pre>
+    <p class="note">
+      On Linux, commands that compile the <code>ui</code> host C need Vein's compiler
+      wrapper (<code>BLOOD_CC=scripts/blood-cc</code>). Without the renderer pieces,
+      headless tests still run; opening a native window does not.
+    </p>
+  </section>
+
+  <section id="architecture" aria-labelledby="architecture-title">
+    <h2 id="architecture-title"><span class="tick" aria-hidden="true">06 ·</span> Architecture highlights</h2>
+    <p class="lede">
+      The interesting story first: <strong>Vein owns its buffer because it has to.</strong>
+      Blood's <code>ui</code> editor widget (<code>v.editor</code>, over
+      <code>ui.SharedDocument</code>) cannot yet expose the edited text back to the app —
+      verified in 0.0.23, the document is private and there is no public accessor.
+      An IDE that can't read its own buffer can't save files. So Vein keeps its own
+      buffer and renders the visible lines itself, which also gives real per-span
+      syntax highlighting.
+    </p>
+    <div class="grid">
+      <article class="card">
+        <h3>Pure core, native shell</h3>
+        <p><code>core/</code> is designed as pure logic with no host capabilities — buffer
+        and undo, file-tree model, search, syntax lexer, diff generation and patch
+        apply/reject, the path-traversal guard — all headless-testable.
+        <code>app/</code> is the native shell being built around it, where every host
+        effect will live.</p>
+      </article>
+      <article class="card">
+        <h3>Vein's own writes, workspace-guarded</h3>
+        <p>Vein's own file writes are designed to be confined to the opened
+        workspace; <code>..</code>, absolute escapes and symlink escapes are
+        rejected where detectable.
+        Approved agent commands are not sandboxed, though — they run with
+        your privileges, which is why you read them before approving.</p>
+      </article>
+      <article class="card">
+        <h3>Honest transport</h3>
+        <p>Agent transport uses the system <code>curl</code> in v0.1, because Blood's
+        TLS is unaudited upstream. The request body and a curl config file
+        carrying the <code>Authorization</code> header are written to OS temp files
+        created exclusively (O_EXCL) with mode 0600 and deleted after the
+        call — stdin config is not used, the key is never in argv, and Vein
+        doesn't log it. HTTPS is enforced; plain HTTP is accepted only for
+        127.0.0.1/localhost (local model servers). Residual risk: the temp
+        config briefly exists on disk (owner-only 0600 on POSIX; temp-dir
+        ACLs on Windows), so a sufficiently privileged or same-user local
+        process could still read it in that window. Streaming waits for an
+        auditable stack.</p>
+      </article>
+    </div>
+    <p class="note">
+      Verified toolchain facts and the full editor decision:
+      <a href="https://github.com/californiaAlmonds/vein-code/blob/main/docs/architecture.md">docs/architecture.md</a>.
+    </p>
+  </section>
+
+  <section id="roadmap" aria-labelledby="roadmap-title">
+    <h2 id="roadmap-title"><span class="tick" aria-hidden="true">07 ·</span> Roadmap teaser</h2>
+    <p class="lede">Intent, not a promise — upstream Blood capabilities decide several of these.</p>
+    <div class="roadmap">
+      <article class="card">
+        <h3>v0.1</h3>
+        <ul>
+          <li>Editor, command palette, agent diffs</li>
+          <li>Run + git panels</li>
+          <li>CI artifacts (unsigned)</li>
+        </ul>
+      </article>
+      <article class="card">
+        <h3>v0.2</h3>
+        <ul>
+          <li>LSP support</li>
+          <li>Real terminal</li>
+          <li>Themes and settings UI</li>
+        </ul>
+      </article>
+      <article class="card">
+        <h3>Later</h3>
+        <ul>
+          <li>Extensions, debugger, multi-root workspaces</li>
+          <li>Streaming agent replies</li>
+          <li>Signed / notarized releases</li>
+        </ul>
+      </article>
+    </div>
+    <p class="note">
+      The roadmap in the
+      <a href="https://github.com/californiaAlmonds/vein-code/blob/main/README.md#roadmap">README</a>
+      covers the same ground.
+    </p>
+  </section>
+
+  <section id="public" aria-labelledby="public-title">
+    <h2 id="public-title"><span class="tick" aria-hidden="true">08 ·</span> Built in public</h2>
+    <p class="lede">
+      Vein is built in public on
+      <a href="https://www.youtube.com/@ShipOrSlopAI">Ship or Slop</a>
+      (<a href="https://www.youtube.com/@ShipOrSlopAI">youtube.com/@ShipOrSlopAI</a>) —
+      signal over hype, including the parts that don't work yet. Issues and
+      feedback are welcome in the
+      <a href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>;
+      a minimal repro that pins down a Blood limitation is gold.
+    </p>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="brandline">vein.code — code flows through it</p>
+    <p>
+      Vein (vein.code) is an <strong>independent project</strong>. It is not affiliated
+      with Anomaly (Blood's authors) or with other projects named “Vein” in the
+      Blood ecosystem. v0.1 is in development and not released; nothing on this
+      page is a download, a benchmark, or a promise.
+    </p>
+    <p>Licensed under the <a href="https://github.com/californiaAlmonds/vein-code/blob/main/LICENSE">MIT License</a> © Deepak Kumar.</p>
+    <ul>
+      <li><a href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a></li>
+      <li><a href="https://github.com/californiaAlmonds/vein-code/blob/main/docs/architecture.md">Architecture</a></li>
+      <li><a href="https://github.com/californiaAlmonds/vein-code/blob/main/README.md#roadmap">Roadmap</a></li>
+      <li><a href="https://www.youtube.com/@ShipOrSlopAI">Ship or Slop</a></li>
+    </ul>
   </div>
-  <div class="status">🩸 <b>v0.1 in development.</b> Blood is pre-alpha and so is Vein — expect sharp edges.
-  Follow the build on Ship or Slop; first release lands after v0.1 verification.</div>
-  <footer>vein.code — code flows through it · MIT · Independent project, not affiliated with Anomaly or other “Vein” projects.</footer>
-</main></body></html>
+</footer>
+</body>
+</html>

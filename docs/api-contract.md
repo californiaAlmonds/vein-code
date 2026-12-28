@@ -9,7 +9,7 @@ possible and flag the deviation in your report.
 - `pub fn name() -> str` → "Vein"
 - `pub fn brand() -> str` → "vein.code"
 - `pub fn tagline() -> str` → "The lightweight agentic IDE written in Blood"
-- `pub fn version() -> str` → "0.1.0"
+- `pub fn version() -> str` → "0.1.0-dev" (unreleased; align at release)
 
 ## buffer.blood (core owner)
 Line-based text buffer with caret/selection in (line, col) byte columns.
@@ -94,6 +94,9 @@ agent owner implements to this contract:
 - `pub fn git_diff(root: str, rel: str) -> str` needs Process
 - `pub fn load_agent_config() -> vein.core.AgentConfig` needs Env+Fs (env overrides config file)
 - `pub fn agent_ask(c: vein.core.AgentConfig, system: str, user: str) -> vein.core.AgentReply`
-  needs Process+Fs — curl with key via stdin config; body via temp file outside repo or stdin.
-  NOTE: check std.sys command struct for stdin support; if none, temp files in OS temp dir,
-  deleted after; key never in argv. Document what you did.
+  needs Process+Fs — system curl; request body and a curl config file carrying the
+  Authorization header are written to OS temp files and deleted after the call.
+  Stdin config is NOT used (Blood 0.0.23 std.sys.Command cannot feed stdin);
+  the key is never in argv and is not logged. HTTPS is enforced
+  (http allowed only for 127.0.0.1/localhost local model servers);
+  newline/control chars in key/URL/model are rejected (config injection).

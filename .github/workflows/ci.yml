@@ -1,0 +1,341 @@
+# Vein CI — Vein, the lightweight agentic IDE written in Blood.
+#
+# Blood install route (verified 2026-12-28 against bloodshot's
+# scripts/install-toolchain.sh + docs/setup.md, which pin Blood 0.0.23):
+#   Official release assets from anomalyco/blood, tag v0.0.23:
+#     blood-0.0.23-linux-x86_64.tar.gz    (archive root: blood + std-store/)
+#     blood-0.0.23-macos-arm64.tar.gz     (archive root: blood + std-store/)
+#     blood-0.0.23-windows-x86_64.zip     (bin/blood.exe + share/blood/std-store/)
+#   SHA-256 values below are copied from install-toolchain.sh and verified
+#   before extraction. Keep compiler + std-store together in that layout;
+#   the toolchain expects std-store next to (Linux/macOS) or under
+#   share/blood (Windows) relative to the binary.
+#
+# Platform needs (pkg/ui README platform table, Blood 0.0.23):
+#   macOS   Xcode Command Line Tools >= 16.3 (Apple Silicon)
+#   Linux   Clang >= 19, Vulkan driver, wgpu-native v29, dev packages for
+#           Wayland / XCB / xkbcommon / FreeType / HarfBuzz / Fontconfig
+#   Windows Experimental upstream (Win32 / D3D12 / DirectWrite).
+#
+# Windows runs the same check + core tests + build, but the job is
+# continue-on-error: upstream Windows `ui` is experimental, so a red
+# Windows job must be visible without pretending Linux/macOS signal is
+# broken. Remove continue-on-error when upstream drops "experimental".
+#
+# Artifacts are UNSIGNED and (macOS) UNNOTARIZED v0.1 development builds.
+# They are CI proof, not releases. Vein v0.1 is in development, not released.
+#
+# TODO-verify items are marked inline: anything not yet proven on a real
+# GitHub runner (first CI run is the verification).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.23"
+  # wgpu-native version required by Blood 0.0.23 ui on Linux/Windows
+  # (bloodshot docs/setup.md pins v29.0.1.1).
+  WGPU_VERSION: "v29.0.1.1"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    # Windows only: experimental upstream ui (see header). Linux/macOS
+    # failures fail the workflow.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux x86_64
+            artifact: vein-linux
+            blood_asset: blood-0.0.23-linux-x86_64.tar.gz
+            blood_sha256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+            experimental: false
+          - os: macos-latest # Apple Silicon runners
+            label: macOS arm64
+            artifact: vein-macos
+            blood_asset: blood-0.0.23-macos-arm64.tar.gz
+            blood_sha256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+            experimental: false
+          - os: windows-latest
+            label: Windows x86_64 (experimental upstream ui)
+            artifact: vein-windows
+            blood_asset: blood-0.0.23-windows-x86_64.zip
+            blood_sha256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+            experimental: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Cache the extracted Blood toolchain (compiler + std-store) and,
+      # on Linux, wgpu-native. Key includes the pinned versions + asset
+      # hash so a toolchain bump never reuses a stale cache.
+      - name: Cache Blood toolchain + wgpu-native
+        uses: actions/cache@v4
+        with:
+          path: |
+            .toolchain
+            .wgpu
+          key: vein-${{ runner.os }}-blood-${{ env.BLOOD_VERSION }}-${{ matrix.blood_sha256 }}-wgpu-${{ env.WGPU_VERSION }}
+
+      # ---- Blood install (Linux / macOS) ----
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x .toolchain/bin/blood ]; then
+            echo "Blood toolchain restored from cache."
+          else
+            mkdir -p .toolchain/bin
+            url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${{ matrix.blood_asset }}"
+            echo "Downloading $url"
+            curl -fsSL --proto '=https' --tlsv1.2 -o "/tmp/${{ matrix.blood_asset }}" "$url"
+            if command -v sha256sum >/dev/null; then SHA=(sha256sum); else SHA=(shasum -a 256); fi
+            echo "${{ matrix.blood_sha256 }}  /tmp/${{ matrix.blood_asset }}" | "${SHA[@]}" -c -
+            # Archive root contains `blood` and `std-store/`; both belong
+            # in .toolchain/bin so the compiler finds its stdlib.
+            tar -xzf "/tmp/${{ matrix.blood_asset }}" -C .toolchain/bin
+            chmod +x .toolchain/bin/blood
+          fi
+          echo "$PWD/.toolchain/bin" >> "$GITHUB_PATH"
+          .toolchain/bin/blood --help >/dev/null && echo "blood OK"
+
+      # ---- Blood install (Windows) ----
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path .toolchain\bin\blood.exe) {
+            Write-Host "Blood toolchain restored from cache."
+          } else {
+            $url = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/${{ matrix.blood_asset }}"
+            Write-Host "Downloading $url"
+            Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\blood.zip"
+            $actual = (Get-FileHash "$env:RUNNER_TEMP\blood.zip" -Algorithm SHA256).Hash.ToLower()
+            if ($actual -ne "${{ matrix.blood_sha256 }}") { throw "SHA-256 mismatch: $actual" }
+            # Windows zip layout: bin\blood.exe + share\blood\std-store\
+            New-Item -ItemType Directory -Force .toolchain | Out-Null
+            Expand-Archive "$env:RUNNER_TEMP\blood.zip" -DestinationPath .toolchain -Force
+          }
+          "$PWD\.toolchain\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & .toolchain\bin\blood.exe --help | Out-Null
+          Write-Host "blood OK"
+
+      # ---- Linux native deps ----
+      # pkg/ui needs Clang >= 19 (C23 #embed), Wayland/XCB/xkbcommon/
+      # FreeType/HarfBuzz/Fontconfig dev packages, a Vulkan driver, and
+      # wgpu-native v29. Headless core tests need none of the renderer
+      # pieces; building the app binary does.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # TODO-verify: whether ubuntu-latest's default repos carry
+          # clang-19. Fall back to the distro `clang` and let the version
+          # check below say so loudly instead of failing obscurely.
+          if ! sudo apt-get install -y clang-19; then
+            echo "::warning::clang-19 not in default repos; installing distro clang (TODO-verify >= 19, may need apt.llvm.org)"
+            sudo apt-get install -y clang
+          fi
+          sudo apt-get install -y \
+            libwayland-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libfreetype-dev \
+            libharfbuzz-dev \
+            libfontconfig1-dev \
+            libvulkan-dev \
+            unzip
+          # TODO-verify: exact XCB component dev packages the ui host links
+          # against; expand this list from linker errors on the first run.
+          CLANG_BIN="$(command -v clang-19 || command -v clang)"
+          echo "VEIN_CLANG=$CLANG_BIN" >> "$GITHUB_ENV"
+          "$CLANG_BIN" --version
+
+      - name: Install wgpu-native ${{ env.WGPU_VERSION }} (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f .wgpu/include/webgpu/webgpu.h ]; then
+            mkdir -p .wgpu
+            # Asset name from bloodshot docs/setup.md (wgpu-linux-x86_64-release.zip).
+            # SHA-256 pinned from the official v29.0.1.1 release asset.
+            curl -fsSL --proto '=https' --tlsv1.2 \
+              -o /tmp/wgpu.zip \
+              "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip"
+            echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  /tmp/wgpu.zip" | sha256sum -c -
+            unzip -q /tmp/wgpu.zip -d .wgpu
+          fi
+          # Stage into /usr/local (real copies, not symlinks): Blood's
+          # native-link sandbox refuses headers outside the fetched `ui`
+          # package root, so a -I into the workspace (.wgpu/include)
+          # makes every app test refuse with "webgpu.h is outside
+          # package root". The ui package's own Linux flags already
+          # carry -I/usr/local/include and -L/usr/local/lib with an
+          # rpath, and __has_include(<webgpu/webgpu.h>) then enables
+          # the renderer — no -DUI_LINUX_HAS_WGPU wrapper needed.
+          # Verified locally 2026-12-28: /usr/local staging gives
+          # app tests 40/40 and a release build linked to
+          # libwgpu_native.so; workspace -I staging refuses 40/40.
+          sudo mkdir -p /usr/local/include/webgpu
+          sudo cp .wgpu/include/webgpu/webgpu.h .wgpu/include/webgpu/wgpu.h /usr/local/include/webgpu/
+          sudo cp .wgpu/lib/libwgpu_native.so .wgpu/lib/libwgpu_native.a /usr/local/lib/
+          sudo ldconfig
+          ls /usr/local/include/webgpu/webgpu.h /usr/local/lib/libwgpu_native.so
+
+      # ---- macOS native deps ----
+      - name: Check Xcode Command Line Tools (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # pkg/ui needs Xcode CLT >= 16.3 on Apple Silicon. Runners ship
+          # Xcode; TODO-verify the CLT version on macos-latest satisfies
+          # >= 16.3 (check `xcodebuild -version` output on first run).
+          xcode-select -p
+          xcodebuild -version || true
+          clang --version
+
+      # ---- Windows native deps (experimental) ----
+      - name: Install Windows build dependencies (experimental)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # Upstream Windows ui needs LLVM 19+ (lld-link, llvm-ar,
+          # llvm-dlltool, compiler-rt), VS C++ Build Tools (x64) and the
+          # Windows 10/11 SDK (bloodshot docs/setup.md). VS + SDK ship on
+          # windows-latest runners. TODO-verify: whether the runner's
+          # preinstalled LLVM is >= 19; install via Chocolatey if absent.
+          $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
+          if (-not $clang) {
+            choco install llvm -y --no-progress
+            $env:Path = "C:\Program Files\LLVM\bin;$env:Path"
+            $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
+          }
+          if ($clang) {
+            & $clang.Source --version
+            "BLOOD_CC=$($clang.Source)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Warning "clang.exe not found; build step will likely fail (experimental job)."
+          }
+          # wgpu-native v29 MSVC x64 release is required by the Windows
+          # ui host. TODO-verify: exact release asset name
+          # (assumed wgpu-windows-x86_64-msvc-release.zip) and how the
+          # ui host locates it (WGPU_HOME assumed) — neither is proven
+          # for a standalone Vein build yet; bloodshot stages it via
+          # its own windows-setup.ps1, which Vein does not vendor.
+          if (-not (Test-Path .wgpu\include\webgpu\webgpu.h)) {
+            try {
+              Invoke-WebRequest -Uri "https://github.com/gfx-rs/wgpu-native/releases/download/$env:WGPU_VERSION/wgpu-windows-x86_64-msvc-release.zip" -OutFile "$env:RUNNER_TEMP\wgpu.zip"
+              New-Item -ItemType Directory -Force .wgpu | Out-Null
+              Expand-Archive "$env:RUNNER_TEMP\wgpu.zip" -DestinationPath .wgpu -Force
+            } catch {
+              Write-Warning "wgpu-native download failed: $_ (TODO-verify asset name)"
+            }
+          }
+          "WGPU_HOME=$PWD\.wgpu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # ---- Check + headless core tests + build ----
+      # `blood check` typechecks the workspace (core + app).
+      # `blood test core/` runs the pure-logic core tests headlessly —
+      # no window, no GPU, no renderer needed on any OS.
+      # Build produces dist/vein[.exe] from the app entry vein.main.
+      - name: Check, test core, build (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          # scripts/blood-cc strips Blood's bare `--` separator and
+          # appends -fgnu-inline-asm (strict C23 otherwise breaks the
+          # ui host's UI_LINUX_DEP_LIB). It execs $VEIN_CLANG, which the
+          # wgpu step pointed at the wgpu-aware clang wrapper.
+          BLOOD_CC: ${{ github.workspace }}/scripts/blood-cc
+        run: |
+          set -euo pipefail
+          chmod +x scripts/blood-cc
+          blood pkg fetch
+          blood check
+          blood test core/
+          blood test app/
+          mkdir -p dist
+          blood build vein.main --release -o dist/vein
+          ./dist/vein --version | grep -F "0.1.0-dev"
+          ls -la dist/
+
+      - name: Check, test core, build (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # TODO-verify: BLOOD_CC unset = Blood finds Apple clang from
+          # Xcode CLT on the runner. Set BLOOD_CC explicitly if not.
+          blood pkg fetch
+          blood check
+          blood test core/
+          blood test app/
+          mkdir -p dist
+          blood build vein.main --release -o dist/vein
+          ./dist/vein --version | grep -F "0.1.0-dev"
+          ls -la dist/
+
+      - name: Check, test core, build (Windows, experimental)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw "blood pkg fetch failed" }
+          blood check
+          if ($LASTEXITCODE -ne 0) { throw "blood check failed" }
+          blood test core/
+          if ($LASTEXITCODE -ne 0) { throw "blood test core/ failed" }
+          blood test app/
+          if ($LASTEXITCODE -ne 0) { throw "blood test app/ failed" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          blood build vein.main --release -o dist/vein.exe
+          if ($LASTEXITCODE -ne 0) { throw "blood build failed" }
+          $versionOutput = & .\dist\vein.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "vein --version failed" }
+          Write-Host $versionOutput
+          if (($versionOutput -join "`n") -notmatch '0\.1\.0-dev') { throw "vein --version output missing 0.1.0-dev: $versionOutput" }
+          Get-ChildItem dist
+
+      - name: Mark artifact unsigned/unnotarized
+        shell: bash
+        run: |
+          mkdir -p dist
+          cat > dist/UNSIGNED.txt <<'EOF'
+          Vein 0.1.0-dev development build from CI — unsigned and unnotarized.
+          Vein (vein.code), the lightweight agentic IDE written in Blood,
+          is in development and not released. Expect OS security prompts.
+          Independent project; not affiliated with Anomaly or other
+          projects named Vein.
+          EOF
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }} # vein-linux / vein-macos / vein-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1040" role="img" aria-label="Vein architecture: pure-logic core, native app shell, bring-your-own-key agent, approval gate" font-family="ui-monospace,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace">
+<rect width="800" height="1040" fill="#0a0a0a"/>
+<rect x="0.5" y="0.5" width="799" height="1039" fill="none" stroke="#262626"/>
+<text x="48" y="64" font-size="24" fill="#a3a3a3" letter-spacing="4">ARCHITECTURE</text>
+<text x="48" y="116" font-size="36" fill="#ededed">Pure logic in the core.</text>
+<text x="48" y="162" font-size="36" fill="#ededed">Host effects in the shell.</text>
+
+<rect x="48" y="204" width="704" height="196" rx="4" fill="#101010" stroke="#333333"/>
+<text x="80" y="268" font-size="44" font-weight="bold" fill="#ededed">vein.core</text>
+<text x="80" y="314" font-size="24" fill="#a3a3a3" letter-spacing="2">PURE LOGIC · NO HOST ACCESS</text>
+<text x="80" y="366" font-size="34" fill="#c9c9c9">buffer · tree · lexer · diff</text>
+
+<path d="M400 400 V436 M388 424 L400 440 L412 424" fill="none" stroke="#e5484d" stroke-width="3"/>
+
+<rect x="48" y="444" width="704" height="196" rx="4" fill="#101010" stroke="#333333"/>
+<text x="80" y="508" font-size="44" font-weight="bold" fill="#ededed">vein app</text>
+<text x="80" y="554" font-size="24" fill="#a3a3a3" letter-spacing="2">NATIVE UI SHELL</text>
+<text x="80" y="606" font-size="34" fill="#c9c9c9">tabs · editor · panels · host</text>
+
+<path d="M400 640 V676 M388 664 L400 680 L412 664" fill="none" stroke="#e5484d" stroke-width="3"/>
+
+<rect x="48" y="684" width="704" height="196" rx="4" fill="#101010" stroke="#333333"/>
+<text x="80" y="748" font-size="44" font-weight="bold" fill="#ededed">agent · BYOK</text>
+<text x="80" y="794" font-size="24" fill="#a3a3a3" letter-spacing="2">YOUR KEY · YOUR ENDPOINT</text>
+<text x="80" y="846" font-size="34" fill="#c9c9c9">file context · diff proposals</text>
+
+<rect x="48" y="904" width="704" height="104" rx="4" fill="#160b0c" stroke="#e5484d"/>
+<circle cx="84" cy="956" r="6" fill="#e5484d"/>
+<text x="112" y="950" font-size="32" font-weight="bold" fill="#ededed" letter-spacing="2">APPROVAL GATE</text>
+<text x="112" y="990" font-size="28" fill="#c9c9c9">Nothing written until you apply it.</text>
+</svg>

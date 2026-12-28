@@ -1,0 +1,391 @@
+/// Vein blood theme: the ONE place the palette lives. main.blood and
+/// agent_panel.blood build every style from here; no hex literals there.
+///
+/// Identity: premium near-black dev tool, blood-red accent family
+/// (#e11d2e / #8b0000, bright #ff4d5e for small highlights), warm
+/// off-white text, muted rose-grey secondary. Matches assets/*.svg
+/// (#e11d2e, #f5e9e9, #c9a3a3, #450a0a). No gore: the motif is a
+/// branching vein line + a simple drop mark, drawn with canvas strokes.
+///
+/// Contrast (WCAG, computed against editor bg #0a0506 / panel #14090b):
+/// plain 17.1, keyword 6.8, string 11.5, number 9.7, type 9.6,
+/// comment 6.4, punct 9.1, gutter 5.1, muted 8.9, add 12.8,
+/// remove 8.1 — all body/syntax >= 4.5:1, comments included.
+/// White on primary #e11d2e = 4.75:1. Selection is translucent blood
+/// (#e11d2e at 0.38 over the editor bg = #5c0e15); plain text on it
+/// is ~11.6:1. Find-match is amber with dark text (8.4:1), clearly
+/// distinct from the red selection.
+///
+/// Glyph policy: only simple geometric / long-standing glyphs that
+/// common UI+mono fonts carry — ● ▸ ▾ × · ↑ ↓ → + − and ▶ for Run.
+/// No ⎇/⌘/emoji (coverage risk); git/agent/palette/help use text
+/// labels, which also read better for screen readers. ui.icon names
+/// exist (folder, terminal, sparkles, ...) but are SF-Symbol based;
+/// canvas + glyphs keep the mark identical on every platform.
+namespace vein
+
+// ---------------------------------------------------------------- palette
+
+pub fn th_editor_bg() -> ui.Color { ui.Color.from_rgb(0x0a0506u32, 1.0) }
+pub fn th_bg() -> ui.Color { ui.Color.from_rgb(0x0c0405u32, 1.0) }
+pub fn th_bar() -> ui.Color { ui.Color.from_rgb(0x0d0608u32, 1.0) }
+pub fn th_sidebar() -> ui.Color { ui.Color.from_rgb(0x100709u32, 1.0) }
+pub fn th_panel() -> ui.Color { ui.Color.from_rgb(0x14090bu32, 1.0) }
+pub fn th_raised() -> ui.Color { ui.Color.from_rgb(0x1e0d10u32, 1.0) }
+pub fn th_active_tab() -> ui.Color { ui.Color.from_rgb(0x2b0e13u32, 1.0) }
+pub fn th_border() -> ui.Color { ui.Color.from_rgb(0x33141au32, 1.0) }
+pub fn th_text() -> ui.Color { ui.Color.from_rgb(0xf5e9e9u32, 1.0) }
+pub fn th_muted() -> ui.Color { ui.Color.from_rgb(0xc9a3a3u32, 1.0) }
+pub fn th_subtle() -> ui.Color { ui.Color.from_rgb(0xa8898eu32, 1.0) }
+pub fn th_accent() -> ui.Color { ui.Color.from_rgb(0xe11d2eu32, 1.0) }
+pub fn th_accent_dark() -> ui.Color { ui.Color.from_rgb(0x8b0000u32, 1.0) }
+pub fn th_accent_bright() -> ui.Color { ui.Color.from_rgb(0xff4d5eu32, 1.0) }
+pub fn th_rose() -> ui.Color { ui.Color.from_rgb(0xff8f98u32, 1.0) }
+pub fn th_white() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
+pub fn th_add() -> ui.Color { ui.Color.from_rgb(0x7ee2a0u32, 1.0) }
+pub fn th_remove() -> ui.Color { ui.Color.from_rgb(0xff7a85u32, 1.0) }
+pub fn th_on_bright() -> ui.Color { ui.Color.from_rgb(0x1a0507u32, 1.0) }
+pub fn th_find_bg() -> ui.Color { ui.Color.from_rgb(0xe8a33du32, 1.0) }
+pub fn th_on_find() -> ui.Color { ui.Color.from_rgb(0x241203u32, 1.0) }
+pub fn th_amber() -> ui.Color { ui.Color.from_rgb(0xf5c04eu32, 1.0) }
+
+// Syntax (harmonised with the palette; ratios in the header).
+pub fn th_syn_plain() -> ui.Color { th_text() }
+pub fn th_syn_keyword() -> ui.Color { ui.Color.from_rgb(0xff5c6eu32, 1.0) }
+pub fn th_syn_string() -> ui.Color { ui.Color.from_rgb(0xf2b879u32, 1.0) }
+pub fn th_syn_number() -> ui.Color { ui.Color.from_rgb(0xff9a5cu32, 1.0) }
+pub fn th_syn_type() -> ui.Color { ui.Color.from_rgb(0xe59ad8u32, 1.0) }
+pub fn th_syn_comment() -> ui.Color { th_subtle() }
+pub fn th_syn_punct() -> ui.Color { ui.Color.from_rgb(0xc2a8abu32, 1.0) }
+pub fn th_gutter() -> ui.Color { ui.Color.from_rgb(0x96787du32, 1.0) }
+
+// ---------------------------------------------------------------- styles
+
+@derive(Copy)
+pub struct VeinStyles {
+    pub root: ui.StyleId
+    pub bar: ui.StyleId
+    pub sidebar: ui.StyleId
+    pub panel: ui.StyleId
+    pub editor: ui.StyleId
+    pub status_bar: ui.StyleId
+    pub brand: ui.StyleId
+    pub brand_dim: ui.StyleId
+    pub label: ui.StyleId
+    pub text: ui.StyleId
+    pub muted: ui.StyleId
+    pub mono: ui.StyleId
+    pub mono_muted: ui.StyleId
+    pub mono_small: ui.StyleId
+    pub primary_btn: ui.StyleId
+    pub secondary_btn: ui.StyleId
+    pub ghost_btn: ui.StyleId
+    pub active_tab: ui.StyleId
+    pub inactive_tab: ui.StyleId
+    pub sel_row: ui.StyleId
+    pub row_btn: ui.StyleId
+    pub overlay: ui.StyleId
+    pub palette_box: ui.StyleId
+    pub card: ui.StyleId
+    pub dirty_dot: ui.StyleId
+    pub add: ui.StyleId
+    pub remove: ui.StyleId
+    pub amber: ui.StyleId
+    pub diff_meta: ui.StyleId
+    pub role_you: ui.StyleId
+    pub role_agent: ui.StyleId
+    pub role_system: ui.StyleId
+    pub dot_blood: ui.StyleId
+    pub dot_doc: ui.StyleId
+    pub dot_config: ui.StyleId
+    pub dot_code: ui.StyleId
+    pub dot_other: ui.StyleId
+    pub dir_marker: ui.StyleId
+    pub tree_row: ui.StyleId
+}
+
+pub fn th_mono_font() -> ui.Font {
+    let f = ui.Font.sized(13.0, ui.FACE_MONO)
+    f.line_height = 18.0
+    f
+}
+
+priv fn th_btn_font() -> ui.Font { ui.Font.sized(12.5, ui.FACE_SEMIBOLD) }
+
+/// Build every shared style for this frame. Cheap: styles are interned
+/// and deduplicated by the ui layer.
+pub fn vein_styles<Msg>(mut v: ui.View<Msg>) -> VeinStyles {
+    let mono = th_mono_font()
+    VeinStyles {
+        root: v.style(ui.Style { bg: .Some(th_bg()), pad: ui.Insets.zero() })
+        bar: v.style(ui.Style {
+            bg: .Some(th_bar()), border_w: 1.0, border: .Some(th_border()),
+            pad: ui.Insets.xy(10.0, 4.0),
+        })
+        sidebar: v.style(ui.Style {
+            bg: .Some(th_sidebar()), border_w: 1.0, border: .Some(th_border()),
+            pad: ui.Insets.all(8.0), clip_children: true,
+        })
+        panel: v.style(ui.Style {
+            bg: .Some(th_panel()), border_w: 1.0, border: .Some(th_border()),
+            pad: ui.Insets.all(8.0), clip_children: true,
+        })
+        editor: v.style(ui.Style {
+            bg: .Some(th_editor_bg()), pad: ui.Insets.zero(), clip_children: true,
+        })
+        status_bar: v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x1a0507u32, 1.0)),
+            border_w: 1.0, border: .Some(th_border()),
+            pad: ui.Insets.xy(10.0, 3.0),
+        })
+        brand: v.style(ui.Style {
+            color: .Some(th_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+            pad: ui.Insets.zero(),
+        })
+        brand_dim: v.style(ui.Style {
+            color: .Some(th_accent_bright()),
+            font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), pad: ui.Insets.zero(),
+        })
+        label: v.style(ui.Style {
+            color: .Some(th_muted()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+            pad: ui.Insets.zero(),
+        })
+        text: v.style(ui.Style {
+            color: .Some(th_text()), font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+            pad: ui.Insets.zero(),
+        })
+        muted: v.style(ui.Style {
+            color: .Some(th_muted()), font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+            pad: ui.Insets.zero(),
+        })
+        mono: v.style(ui.Style { color: .Some(th_text()), font: mono, pad: ui.Insets.zero() })
+        mono_muted: v.style(ui.Style {
+            color: .Some(th_muted()), font: ui.Font.sized(12.0, ui.FACE_MONO),
+            pad: ui.Insets.zero(),
+        })
+        mono_small: v.style(ui.Style {
+            color: .Some(th_muted()), font: ui.Font.sized(11.5, ui.FACE_MONO),
+            pad: ui.Insets.zero(),
+        })
+        primary_btn: v.style(ui.Style {
+            bg: .Some(th_accent()),
+            hover_bg: .Some(ui.Color.from_rgb(0xc9182bu32, 1.0)),
+            pressed_bg: .Some(th_accent_dark()),
+            color: .Some(th_white()), font: th_btn_font(),
+            radius: 6.0, pad: ui.Insets.xy(10.0, 5.0),
+        })
+        secondary_btn: v.style(ui.Style {
+            bg: .Some(th_raised()),
+            hover_bg: .Some(ui.Color.from_rgb(0x2b1216u32, 1.0)),
+            pressed_bg: .Some(th_active_tab()),
+            color: .Some(th_text()), font: th_btn_font(),
+            radius: 6.0, border_w: 1.0, border: .Some(th_border()),
+            pad: ui.Insets.xy(10.0, 5.0),
+        })
+        ghost_btn: v.style(ui.Style {
+            hover_bg: .Some(th_raised()), pressed_bg: .Some(th_active_tab()),
+            color: .Some(th_muted()), font: th_btn_font(),
+            radius: 6.0, pad: ui.Insets.xy(7.0, 4.0),
+        })
+        // Active tab: blood-tinted fill + blood border (the underline
+        // read, on all edges since Style has no per-edge border).
+        active_tab: v.style(ui.Style {
+            bg: .Some(th_active_tab()), color: .Some(th_text()),
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD),
+            radius: 6.0, border_w: 1.0,
+            border: .Some(ui.Color.from_rgb(0x8b1a24u32, 1.0)),
+            pad: ui.Insets.xy(8.0, 4.0),
+        })
+        inactive_tab: v.style(ui.Style {
+            hover_bg: .Some(th_raised()), color: .Some(th_muted()),
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+            radius: 6.0, pad: ui.Insets.xy(8.0, 4.0),
+        })
+        sel_row: v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x3d1016u32, 1.0)),
+            color: .Some(th_text()), font: mono,
+            radius: 6.0, border_w: 1.0,
+            border: .Some(ui.Color.from_rgb(0x8b1a24u32, 1.0)),
+            pad: ui.Insets.xy(8.0, 5.0),
+        })
+        row_btn: v.style(ui.Style {
+            hover_bg: .Some(th_raised()), color: .Some(th_muted()),
+            font: mono, radius: 6.0, pad: ui.Insets.xy(8.0, 5.0),
+        })
+        overlay: v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x050102u32, 0.62)), overlay: true,
+            pad: ui.Insets { left: 0.0, top: 64.0, right: 0.0, bottom: 0.0 },
+        })
+        palette_box: v.style(ui.Style {
+            bg: .Some(th_panel()), radius: 10.0, border_w: 1.0,
+            border: .Some(ui.Color.from_rgb(0x8b1a24u32, 1.0)),
+            pad: ui.Insets.all(12.0),
+        })
+        card: v.style(ui.Style {
+            bg: .Some(th_raised()), radius: 8.0, border_w: 1.0,
+            border: .Some(th_border()), pad: ui.Insets.all(10.0),
+        })
+        dirty_dot: v.style(ui.Style {
+            color: .Some(th_accent_bright()),
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+        add: v.style(ui.Style { color: .Some(th_add()), font: mono, pad: ui.Insets.zero() })
+        remove: v.style(ui.Style { color: .Some(th_remove()), font: mono, pad: ui.Insets.zero() })
+        amber: v.style(ui.Style { color: .Some(th_amber()), font: mono, pad: ui.Insets.zero() })
+        diff_meta: v.style(ui.Style {
+            color: .Some(th_syn_type()), font: mono, pad: ui.Insets.zero(),
+        })
+        role_you: v.style(ui.Style {
+            color: .Some(th_rose()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+            pad: ui.Insets.zero(),
+        })
+        role_agent: v.style(ui.Style {
+            color: .Some(th_accent_bright()),
+            font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), pad: ui.Insets.zero(),
+        })
+        role_system: v.style(ui.Style {
+            color: .Some(th_subtle()), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+            pad: ui.Insets.zero(),
+        })
+        dot_blood: v.style(ui.Style {
+            color: .Some(th_accent_bright()),
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+        dot_doc: v.style(ui.Style {
+            color: .Some(ui.Color.from_rgb(0x9db4c8u32, 1.0)),
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+        dot_config: v.style(ui.Style {
+            color: .Some(th_amber()),
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+        dot_code: v.style(ui.Style {
+            color: .Some(th_syn_type()),
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+        dot_other: v.style(ui.Style {
+            color: .Some(th_subtle()),
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+        tree_row: v.style(ui.Style {
+            hover_bg: .Some(th_raised()), radius: 4.0,
+            pad: ui.Insets.xy(4.0, 1.0),
+        })
+        dir_marker: v.style(ui.Style {
+            color: .Some(th_rose()),
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR), pad: ui.Insets.zero(),
+        })
+    }
+}
+
+/// File-type dot style by extension family (tree + tabs).
+pub fn th_dot_style(th: VeinStyles, name: str) -> ui.StyleId {
+    let ext = vein.core.ext_of(name)
+    if ext == "blood" {
+        th.dot_blood
+    } else if ext == "md" || ext == "txt" || ext == "rst" {
+        th.dot_doc
+    } else if ext == "toml" || ext == "json" || ext == "yaml" || ext == "yml"
+        || ext == "lock" || ext == "ini" {
+        th.dot_config
+    } else if ext == "rs" || ext == "py" || ext == "js" || ext == "ts"
+        || ext == "go" || ext == "c" || ext == "h" || ext == "cpp"
+        || ext == "html" || ext == "css" || ext == "sh" || ext == "svg" {
+        th.dot_code
+    } else {
+        th.dot_other
+    }
+}
+
+/// Diff line style: colour AND the +/- sign already in the text, so
+/// add/remove never relies on colour alone. `@@`/`---`/`+++` headers
+/// get the violet meta colour.
+pub fn th_diff_style(th: VeinStyles, line: str) -> ui.StyleId {
+    if line.starts_with("@@") || line.starts_with("---") || line.starts_with("+++")
+        || line.starts_with("diff ") || line.starts_with("index ") {
+        th.diff_meta
+    } else if line.starts_with("+") {
+        th.add
+    } else if line.starts_with("-") {
+        th.remove
+    } else {
+        th.mono_muted
+    }
+}
+
+// ---------------------------------------------------------------- motif
+
+priv fn th_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+}
+
+priv fn th_pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// The drop mark: a filled disc (thick arc) + a triangle tip, with a
+/// small rose highlight. Static canvas, 3 strokes + 1 triangle.
+pub fn vein_drop<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| {
+        let cx = w * 0.5
+        let cy = h * 0.62
+        let r = w * 0.34
+        c.tri_solid(th_pt(cx, h * 0.04), th_pt(cx - r * 0.92, cy),
+            th_pt(cx + r * 0.92, cy), th_accent(), 0u32)
+        c.arc(th_pt(cx, cy), r * 0.55, 0.0, 6.2832,
+            th_stroke(th_accent(), r * 1.1))
+        c.arc(th_pt(cx - r * 0.34, cy - r * 0.3), r * 0.16, 0.0, 6.2832,
+            th_stroke(th_rose(), r * 0.34))
+    })
+    v.decorative()
+}
+
+/// Branching-vein motif: one trunk splitting into tapering branches
+/// with node dots. ~16 static strokes, deep reds at low alpha so it
+/// sits behind text. Coordinates are fractions of (w, h).
+pub fn vein_branches<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    v.canvas_static(key, ui.Size { w, h }, |mut c| {
+        let deep = ui.Color.from_rgb(0x8b0000u32, 0.55)
+        let mid = ui.Color.from_rgb(0xb91c1cu32, 0.5)
+        let lite = ui.Color.from_rgb(0xe11d2eu32, 0.45)
+        // Trunk, bottom-centre rising and splitting.
+        c.quad_bezier(th_pt(w * 0.50, h * 1.0), th_pt(w * 0.48, h * 0.72),
+            th_pt(w * 0.50, h * 0.52), th_stroke(deep, 3.2))
+        c.quad_bezier(th_pt(w * 0.50, h * 0.52), th_pt(w * 0.42, h * 0.36),
+            th_pt(w * 0.30, h * 0.26), th_stroke(mid, 2.4))
+        c.quad_bezier(th_pt(w * 0.50, h * 0.52), th_pt(w * 0.60, h * 0.38),
+            th_pt(w * 0.72, h * 0.28), th_stroke(mid, 2.4))
+        c.quad_bezier(th_pt(w * 0.50, h * 0.52), th_pt(w * 0.51, h * 0.34),
+            th_pt(w * 0.52, h * 0.14), th_stroke(mid, 2.0))
+        // Second-order branches.
+        c.quad_bezier(th_pt(w * 0.30, h * 0.26), th_pt(w * 0.22, h * 0.18),
+            th_pt(w * 0.13, h * 0.15), th_stroke(lite, 1.6))
+        c.quad_bezier(th_pt(w * 0.30, h * 0.26), th_pt(w * 0.30, h * 0.15),
+            th_pt(w * 0.33, h * 0.05), th_stroke(lite, 1.4))
+        c.quad_bezier(th_pt(w * 0.72, h * 0.28), th_pt(w * 0.81, h * 0.20),
+            th_pt(w * 0.89, h * 0.16), th_stroke(lite, 1.6))
+        c.quad_bezier(th_pt(w * 0.72, h * 0.28), th_pt(w * 0.70, h * 0.16),
+            th_pt(w * 0.67, h * 0.06), th_stroke(lite, 1.4))
+        c.quad_bezier(th_pt(w * 0.42, h * 0.40), th_pt(w * 0.32, h * 0.44),
+            th_pt(w * 0.20, h * 0.46), th_stroke(lite, 1.3))
+        c.quad_bezier(th_pt(w * 0.60, h * 0.42), th_pt(w * 0.70, h * 0.46),
+            th_pt(w * 0.82, h * 0.48), th_stroke(lite, 1.3))
+        c.quad_bezier(th_pt(w * 0.49, h * 0.72), th_pt(w * 0.38, h * 0.78),
+            th_pt(w * 0.26, h * 0.82), th_stroke(mid, 1.5))
+        c.quad_bezier(th_pt(w * 0.49, h * 0.72), th_pt(w * 0.60, h * 0.79),
+            th_pt(w * 0.74, h * 0.84), th_stroke(mid, 1.5))
+        // Node dots at the junctions.
+        c.arc(th_pt(w * 0.50, h * 0.52), 2.2, 0.0, 6.2832, th_stroke(lite, 4.4))
+        c.arc(th_pt(w * 0.30, h * 0.26), 1.6, 0.0, 6.2832, th_stroke(lite, 3.2))
+        c.arc(th_pt(w * 0.72, h * 0.28), 1.6, 0.0, 6.2832, th_stroke(lite, 3.2))
+        c.arc(th_pt(w * 0.52, h * 0.14), 1.3, 0.0, 6.2832, th_stroke(lite, 2.6))
+    })
+    v.decorative()
+}
+
+/// Logo lockup: drop mark + "vein" (warm white) ".code" (bright red).
+pub fn vein_logo<Msg>(mut v: ui.View<Msg>, th: VeinStyles) {
+    v.row("logo", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        vein_drop(mut v, "drop", 16.0, 20.0)
+        v.text("brand", "vein", th.brand)
+        v.text("brand2", ".code", th.brand_dim)
+    }
+}

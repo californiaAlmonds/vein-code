@@ -1,0 +1,357 @@
+/// Agent panel: self-contained state, messages, and drawing for the
+/// chat / proposal-approval UI. Written so main.blood can embed it
+/// without the panel knowing about the editor State:
+///
+/// Integration points for main.blood:
+///   1. State gains `agent: AgentPanel` (init AgentPanel.new()) and Msg
+///      gains a wrapper variant, e.g. `Agent(AgentMsg)`.
+///   2. In draw, call agent_panel_draw(s.agent, mut v) with a
+///      ui.View<AgentMsg> — or, if the shell's View is View<Msg>, wrap:
+///      the panel only emits AgentMsg, so main maps them into Msg.Agent.
+///      (If ui.View cannot be re-typed, main can instead copy this draw
+///      body and change the emitted messages to Msg.Agent(...); the
+///      state/message handling below is the part worth keeping shared.)
+///   3. In on, forward Msg.Agent(m) to agent_panel_handle(mut s.agent,
+///      move m) and act on the returned AgentAction:
+///        .Send { ask }   -> build prompts via vein.core.system_prompt /
+///                           user_prompt(open path, buffer text, selection,
+///                           ask), call agent_ask(load_agent_config(), ..)
+///                           (synchronous in v0.1 — busy flag is already
+///                           set; expect the UI to block for the call),
+///                           then agent_panel_on_reply(mut s.agent, reply)
+///                           and, if a proposal arrived, set
+///                           s.agent.diff_text = vein.core.unified_diff(
+///                           current file text, proposal.new_text, path)
+///                           and s.agent.sensitive =
+///                           vein.core.is_sensitive_path(proposal.path).
+///                           (Invalid proposals — proposal.valid == false —
+///                           show an in-card warning with invalid_reason
+///                           and no Apply/Approve button; the panel also
+///                           refuses to emit those actions for them.)
+///        .ApplyEdit      -> read s.agent.proposal, verify with
+///                           vein.core.apply_proposed(current, new_text),
+///                           write via write_file(root, path, text) only
+///                           on ok, reload the buffer, then
+///                           agent_panel_clear_proposal + a status note.
+///        .ApproveCommand -> run_command(root, s.agent.proposal.command),
+///                           show output in the run panel / as a turn via
+///                           agent_panel_note, then clear the command.
+///      Reject/Clear/input edits are fully handled inside the panel.
+///
+/// Security: this file never writes a file or runs a command. Apply and
+/// Approve only *report* the user's explicit click to main; the diff
+/// preview and the verbatim command are shown before either button.
+namespace vein
+
+pub struct AgentTurn {
+    pub role: str = ""
+    pub text: str = ""
+}
+
+pub struct AgentPanel {
+    pub turns: Vec<AgentTurn> = []
+    pub input: str = ""
+    pub busy: bool = false
+    pub has_proposal: bool = false
+    pub proposal: vein.core.Proposal = vein.core.Proposal {}
+    /// True when proposal.path is a sensitive path (vcs/CI/env/keys/...).
+    /// Main should set this right after agent_panel_on_reply, alongside
+    /// diff_text: `s.agent.sensitive =
+    /// vein.core.is_sensitive_path(s.agent.proposal.path)`. The panel
+    /// resets it on reply/clear/reject, and draw ALSO derives it from
+    /// the path, so the in-card warning shows even before main wires it.
+    pub sensitive: bool = false
+    /// Unified diff of proposal.new_text vs the current file, computed
+    /// by main (the panel does not know the buffer). "" = not computed.
+    pub diff_text: str = ""
+    pub status: str = ""
+}
+
+pub fn AgentPanel.new() -> AgentPanel {
+    AgentPanel {}
+}
+
+pub enum AgentMsg {
+    InputChanged { text: str }
+    Send
+    ApplyEdit
+    RejectEdit
+    ApproveCommand
+    RejectCommand
+    Clear
+}
+
+/// What main must do after handling an AgentMsg. Everything else
+/// (typing, rejecting, clearing) is already done inside the panel.
+pub enum AgentAction {
+    None
+    Send { ask: str }
+    ApplyEdit
+    ApproveCommand
+}
+
+pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction {
+    match msg {
+        .InputChanged { text } => {
+            p.input = text
+            .None
+        }
+        .Send => {
+            let ask = p.input.trim()
+            if p.busy || ask.is_empty() { return .None }
+            agent_panel_push(mut p, "you", ask.clone())
+            p.input = ""
+            p.busy = true
+            p.status = "Asking the agent..."
+            .Send { ask }
+        }
+        .ApplyEdit => {
+            // Invalid proposals never reach main, even if a stale
+            // button event arrives; draw hides the button too.
+            if p.has_proposal && p.proposal.has_edit && p.proposal.valid { .ApplyEdit } else { .None }
+        }
+        .RejectEdit => {
+            if p.has_proposal && p.proposal.has_edit {
+                p.proposal.has_edit = false
+                p.sensitive = false
+                p.diff_text = ""
+                if !p.proposal.has_command { p.has_proposal = false }
+                p.status = "Edit rejected. Nothing was written."
+                agent_panel_push(mut p, "system", "Proposed edit rejected; nothing was written.")
+            }
+            .None
+        }
+        .ApproveCommand => {
+            if p.has_proposal && p.proposal.has_command && p.proposal.valid { .ApproveCommand } else { .None }
+        }
+        .RejectCommand => {
+            if p.has_proposal && p.proposal.has_command {
+                p.proposal.has_command = false
+                if !p.proposal.has_edit { p.has_proposal = false }
+                p.status = "Command rejected. Nothing was run."
+                agent_panel_push(mut p, "system", "Proposed command rejected; nothing was run.")
+            }
+            .None
+        }
+        .Clear => {
+            p.turns.clear()
+            p.input = ""
+            p.has_proposal = false
+            p.proposal = vein.core.Proposal {}
+            p.sensitive = false
+            p.diff_text = ""
+            p.status = ""
+            .None
+        }
+    }
+}
+
+/// Record the endpoint's reply: prose becomes a chat turn, any proposal
+/// is stored for the Apply/Approve UI, errors become a system turn.
+/// Main should set p.diff_text afterwards if proposal.has_edit.
+pub fn agent_panel_on_reply(mut p: AgentPanel, reply: vein.core.AgentReply) {
+    p.busy = false
+    if !reply.ok {
+        p.status = "Agent error."
+        agent_panel_push(mut p, "system", reply.error.clone())
+        return
+    }
+    let proposal = vein.core.parse_proposal(reply.content)
+    if !proposal.prose.is_empty() {
+        agent_panel_push(mut p, "agent", proposal.prose.clone())
+    } else if proposal.has_edit || proposal.has_command {
+        agent_panel_push(mut p, "agent", "Proposal below — review it before applying or approving.")
+    } else {
+        agent_panel_push(mut p, "agent", "(empty reply)")
+    }
+    p.has_proposal = proposal.has_edit || proposal.has_command
+    p.proposal = move proposal
+    // Main sets p.sensitive (and p.diff_text) after this returns.
+    p.sensitive = false
+    p.diff_text = ""
+    p.status = if p.has_proposal && !p.proposal.valid {
+        "Proposal invalid — Apply/Approve disabled. Reject it and ask the agent to re-send."
+    } else if p.has_proposal {
+        "Review the proposal below. Nothing has been written or run."
+    } else {
+        ""
+    }
+}
+
+pub fn agent_panel_push(mut p: AgentPanel, role: str, text: str) {
+    p.turns.push(AgentTurn { role: role.clone(), text: text.clone() })
+}
+
+/// Append a system note (e.g. command output, "applied to src/x") and
+/// set the status line.
+pub fn agent_panel_note(mut p: AgentPanel, text: str) {
+    p.status = text.clone()
+    agent_panel_push(mut p, "system", text)
+}
+
+/// Clear the stored proposal after main has applied/approved it.
+pub fn agent_panel_clear_proposal(mut p: AgentPanel) {
+    p.has_proposal = false
+    p.proposal = vein.core.Proposal {}
+    p.sensitive = false
+    p.diff_text = ""
+}
+
+/// Draw the panel: transcript, proposal diff preview with Apply/Reject,
+/// proposed command with Approve/Reject, status, and the ask field.
+/// Visuals come from theme.blood (vein_styles); behaviour unchanged.
+pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
+    let th = vein_styles(mut v)
+    v.col("agent-panel", ui.Box { h: .Fill, gap: 8.0, style: th.panel }) { mut v =>
+        v.row("agent-header", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            vein_drop(mut v, "agent-drop", 13.0, 16.0)
+            v.text("agent-title", "AGENT", th.label)
+            v.text("agent-sub", "proposes, you approve", th.muted)
+            v.space()
+            v.button_styled("agent-clear", "Clear", th.ghost_btn, .Clear)
+        }
+        v.scroll("agent-transcript", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if p.turns.len() == 0 {
+                vein_branches(mut v, "agent-veins", 260.0, 110.0)
+                v.text("empty1", "Ask about the open file. The agent proposes edits and", th.muted)
+                v.text("empty2", "commands; nothing is written or run without your click.", th.muted)
+            }
+            for i in 0..p.turns.len() {
+                v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("role", agent_role_label(p.turns[i].role),
+                        agent_role_style(th, p.turns[i].role))
+                    agent_panel_text_lines(mut v, th, p.turns[i].text)
+                }
+            }
+        }
+        if p.has_proposal && p.proposal.has_edit {
+            v.col("agent-edit", ui.Box { gap: 6.0, style: th.card }) { mut v =>
+                v.text("edit-title", "PROPOSED EDIT", th.label)
+                v.text("edit-path", p.proposal.path, th.mono)
+                if !p.proposal.valid {
+                    agent_panel_warning(mut v, th.remove, "edit-invalid",
+                        "⚠ Invalid proposal — Apply disabled: ${p.proposal.invalid_reason}")
+                }
+                if p.sensitive || vein.core.is_sensitive_path(p.proposal.path) {
+                    agent_panel_warning(mut v, th.amber, "edit-sensitive",
+                        "⚠ Sensitive path — Apply will ask for a second click to confirm. Check exactly what this changes before applying.")
+                }
+                v.scroll("agent-diff", ui.Box { gap: 1.0 }) { mut v =>
+                    if p.diff_text.is_empty() {
+                        v.text("nodiff", "(diff preview not computed)", th.muted)
+                    } else {
+                        agent_panel_diff_lines(mut v, th, p.diff_text, 200,
+                            agent_panel_line_count(p.proposal.new_text))
+                    }
+                }
+                v.row("agent-edit-buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    if p.proposal.valid {
+                        v.button_styled("agent-apply", "Apply edit", th.primary_btn, .ApplyEdit)
+                    }
+                    v.button_styled("agent-reject-edit", "Reject", th.secondary_btn, .RejectEdit)
+                }
+            }
+        }
+        if p.has_proposal && p.proposal.has_command {
+            v.col("agent-command", ui.Box { gap: 6.0, style: th.card }) { mut v =>
+                v.text("cmd-title", "PROPOSED COMMAND", th.label)
+                if !p.proposal.valid {
+                    agent_panel_warning(mut v, th.remove, "cmd-invalid",
+                        "⚠ Invalid proposal — Approve disabled: ${p.proposal.invalid_reason}")
+                }
+                v.text("cmd-sub", "Runs via shell from the workspace root (not sandboxed), exactly as shown:", th.muted)
+                agent_panel_text_lines(mut v, th, p.proposal.command)
+                v.row("agent-command-buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    if p.proposal.valid {
+                        v.button_styled("agent-approve", "▶ Approve and run", th.primary_btn, .ApproveCommand)
+                    }
+                    v.button_styled("agent-reject-command", "Reject", th.secondary_btn, .RejectCommand)
+                }
+            }
+        }
+        if !p.status.is_empty() {
+            v.row("agent-status-row", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                v.text("status-dot", "●", th.dirty_dot)
+                v.text("status", p.status, th.muted)
+            }
+        }
+        v.row("agent-input-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field(
+                "agent-input",
+                "Ask the agent",
+                p.input,
+                ui.FieldSpec {},
+                { move text => AgentMsg.InputChanged { text } },
+            )
+            v.button_styled("agent-send",
+                if p.busy { "Working..." } else { "Send →" }, th.primary_btn, .Send)
+        }
+    }
+}
+
+// --- private helpers (agent_panel_ prefix for the shared vein namespace) ---
+
+priv fn agent_role_label(role: str) -> str {
+    if role == "you" { "YOU" }
+    else if role == "agent" { "AGENT" }
+    else { "VEIN" }
+}
+
+priv fn agent_role_style(th: VeinStyles, role: str) -> ui.StyleId {
+    if role == "you" { th.role_you }
+    else if role == "agent" { th.role_agent }
+    else { th.role_system }
+}
+
+/// Render multi-line text as one styled label per line (labels are
+/// single-line in the v0.1 shell; empty lines keep height via a space).
+priv fn agent_panel_text_lines(mut v: ui.View<AgentMsg>, th: VeinStyles, text: str) {
+    let n: u64 = 0
+    for line in text.lines() {
+        v.text("l${n}", if line.is_empty() { " " } else { line }, th.text)
+        n += 1
+    }
+}
+
+/// In-card warning, word-wrapped (labels are single-line). Sign + text,
+/// never colour alone. `key` prefixes the per-line widget keys.
+priv fn agent_panel_warning(mut v: ui.View<AgentMsg>, style: ui.StyleId, key: str, text: str) {
+    let line = ""
+    let n: u64 = 0
+    for word in text.split(" ") {
+        if !line.is_empty() && line.len() + 1 + word.len() > 68 {
+            v.text("${key}${n}", line, style)
+            n += 1
+            line = ""
+        }
+        if !line.is_empty() { line.push(" ") }
+        line.push(word)
+    }
+    if !line.is_empty() {
+        v.text("${key}${n}", line, style)
+    }
+}
+
+priv fn agent_panel_line_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _line in text.lines() { n += 1 }
+    n
+}
+
+/// Diff preview: green + / red - (sign + colour, never colour alone),
+/// violet @@ headers, muted context. Capped at `cap` lines; when the
+/// cap bites, say plainly that Apply writes the full proposed text
+/// (`proposed_lines` lines), not just what is shown.
+priv fn agent_panel_diff_lines(mut v: ui.View<AgentMsg>, th: VeinStyles, text: str, cap: u64, proposed_lines: u64) {
+    let shown: u64 = 0
+    for line in text.lines() {
+        if shown >= cap {
+            v.text("trunc1", "Preview truncated — Apply writes the FULL proposed text (${proposed_lines} lines).", th.amber)
+            v.text("trunc2", "Review via Reject + re-ask in parts if unsure.", th.amber)
+            return
+        }
+        v.text("d${shown}", if line.is_empty() { " " } else { line },
+            th_diff_style(th, line))
+        shown += 1
+    }
+}

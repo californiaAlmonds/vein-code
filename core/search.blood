@@ -1,0 +1,499 @@
+/// Workspace-wide find-in-files core: search and replace over in-memory
+/// (path, content) pairs. Pure logic; the app layer walks the tree, reads
+/// files (skipping ignored directories itself — `search_files` only drops
+/// ignored basenames as a backstop) and renders the hits.
+///
+/// Semantics:
+/// - Matching is literal (no regex), non-overlapping, left to right:
+///   "aa" in "aaa" matches once. A query may contain "\n" and then matches
+///   across lines; the hit reports the starting line/column and that
+///   line's text.
+/// - Case-insensitive matching folds ASCII and Latin-1 supplement letters
+///   (À-Þ except ×, to à-þ). Everything else — Greek, Cyrillic, ß, Ÿ,
+///   Turkish İ, … — compares exactly. Folding never changes byte length,
+///   so a match always spans exactly `query.len` bytes.
+/// - Whole-word boundaries are ASCII word bytes [A-Za-z0-9_] only: a match
+///   flanked by a non-ASCII letter (é, CJK, …) still counts as whole-word.
+/// - `col` is the byte offset of the match start within its line (0-based
+///   line), always on a char boundary; matches never split a character.
+/// - Text containing a NUL byte is treated as binary and skipped.
+/// - Caps are literal: max_hits / max_per_file of 0 allows no hits.
+///   `search_text` applies min(max_hits, max_per_file); `search_files`
+///   additionally stops once max_hits hits are collected overall.
+/// - `line_text` is the hit's line (terminator and trailing "\r" stripped),
+///   windowed to ~200 bytes around the hit when longer, with "…" marking
+///   each truncated side. The window is byte-budgeted, so a line of
+///   multi-byte characters shows fewer than 200 characters.
+/// - Scanning is a naive O(text × query) walk, fine for panel-sized
+///   queries over editor-sized files; it is not a regex engine.
+///
+/// Replace: `replace_in_text` only computes the new text — it writes
+/// nothing. The caller MUST show the diff and get the user's approval
+/// before writing the result to disk (same approval model as agent
+/// proposals). Caps are ignored for replace: a partial replace would be
+/// silent data corruption, so every match is replaced or none is.
+namespace vein.core
+
+/// One find-in-files hit. `line` is 0-based, `col` a byte offset in line.
+pub struct SearchHit {
+    path: str
+    line: u64
+    col: u64
+    line_text: str
+}
+
+/// Search knobs. Defaults: case-insensitive substring, 500 hits overall,
+/// 50 per file. Construct with `SearchOptions {}` or override fields.
+pub struct SearchOptions {
+    case_sensitive: bool = false
+    whole_word: bool = false
+    max_hits: u64 = 500
+    max_per_file: u64 = 50
+}
+
+/// True when `text` contains a NUL byte (binary-ish; never searched).
+priv fn search_has_nul(text: str) -> bool {
+    for i in 0..text.len {
+        if text.byte(i).to_u64() == 0 { return true }
+    }
+    false
+}
+
+/// Decode the char starting at byte `i` (valid UTF-8, `i` on a boundary):
+/// returns (codepoint, byte length).
+priv fn search_decode(s: str, i: u64) -> (u64, u64) {
+    let b0: u64 = s.byte(i).to_u64()
+    if b0 < 128 { return (b0, 1) }
+    if b0 < 224 {
+        return ((b0 - 192) * 64 + (s.byte(i + 1).to_u64() - 128), 2)
+    }
+    if b0 < 240 {
+        return ((b0 - 224) * 4096 + (s.byte(i + 1).to_u64() - 128) * 64
+            + (s.byte(i + 2).to_u64() - 128), 3)
+    }
+    ((b0 - 240) * 262144 + (s.byte(i + 1).to_u64() - 128) * 4096
+        + (s.byte(i + 2).to_u64() - 128) * 64 + (s.byte(i + 3).to_u64() - 128), 4)
+}
+
+/// Case-fold one codepoint: ASCII A-Z and Latin-1 À-Þ (except ×) to lower.
+priv fn search_fold(cp: u64) -> u64 {
+    if cp >= 65 && cp <= 90 { return cp + 32 }
+    if cp >= 192 && cp <= 222 && cp != 215 { return cp + 32 }
+    cp
+}
+
+/// If `query` matches `text` at byte `pos` (a char boundary), the byte
+/// offset just past the match; `.None` otherwise.
+priv fn search_match_at(text: str, pos: u64, query: str, case_sensitive: bool) -> Option<u64> {
+    let ti: u64 = pos
+    let qi: u64 = 0
+    while qi < query.len {
+        if ti >= text.len { return .None }
+        let t = search_decode(text, ti)
+        let q = search_decode(query, qi)
+        let same: bool = if case_sensitive {
+            t.0 == q.0
+        } else {
+            search_fold(t.0) == search_fold(q.0)
+        }
+        if !same { return .None }
+        ti += t.1
+        qi += q.1
+    }
+    .Some(ti)
+}
+
+/// ASCII word byte [A-Za-z0-9_] for whole-word boundaries.
+priv fn search_is_word_byte(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+        || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Whole-word check for a match spanning [start, end) in `text`.
+priv fn search_whole_word_ok(text: str, start: u64, end: u64) -> bool {
+    if start > 0 && search_is_word_byte(text.byte(start - 1)) { return false }
+    if end < text.len && search_is_word_byte(text.byte(end)) { return false }
+    true
+}
+
+/// Byte offset of the char boundary after `pos` (pos itself is a boundary).
+priv fn search_next_char(text: str, pos: u64) -> u64 {
+    let next: u64 = pos + 1
+    while next < text.len && !text.is_char_boundary(next) { next += 1 }
+    next
+}
+
+/// Display text for the line starting at `line_start` that contains the
+/// hit at `hit_start`: whole line when short, else a ~200-byte window
+/// around the hit with "…" on truncated sides. Never splits a character.
+priv fn search_line_text(text: str, line_start: u64, hit_start: u64) -> str {
+    let start: u64 = if hit_start > line_start + 80 { hit_start - 80 } else { line_start }
+    let end: u64 = start + 200
+    // Bounded scan: does the line end inside the window?
+    let k: u64 = start
+    while k < text.len && k < end && text.byte(k) != '\n' { k += 1 }
+    if k < end {
+        // Line ends at k (EOF or "\n"); strip a trailing "\r".
+        let line_end: u64 = if k > line_start && text.byte(k - 1) == '\r' { k - 1 } else { k }
+        if line_end - line_start <= 200 {
+            return text[line_start..line_end].clone()
+        }
+        end = line_end
+        if end - start < 200 {
+            start = if end > line_start + 200 { end - 200 } else { line_start }
+        }
+    }
+    let win_start: u64 = text.floor_char_boundary(start)
+    let win_end: u64 = text.floor_char_boundary(if end > text.len { text.len } else { end })
+    let out: str = ""
+    if win_start > line_start { out.push("…") }
+    if win_end > win_start { out.push(text[win_start..win_end]) }
+    // Suffix marker unless the window already reaches the line's end
+    // (EOF, "\n", or the stripped "\r" of a CRLF terminator).
+    let more: bool = if win_end >= text.len {
+        false
+    } else if text.byte(win_end) == '\n' {
+        false
+    } else if text.byte(win_end) == '\r'
+        && (win_end + 1 >= text.len || text.byte(win_end + 1) == '\n') {
+        false
+    } else {
+        true
+    }
+    if more { out.push("…") }
+    out
+}
+
+/// Basename of a relative path ("/" or "\" separators).
+priv fn search_basename(path: str) -> str {
+    let start: u64 = 0
+    for i in 0..path.len {
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' { start = i + 1 }
+    }
+    path[start..path.len].clone()
+}
+
+/// All non-overlapping hits of `query` in one file's `text`, in order.
+/// Empty query, binary-ish text, or a zero cap yields no hits.
+pub fn search_text(path: str, text: str, query: str, opts: SearchOptions) -> Vec<SearchHit> {
+    let hits: Vec<SearchHit> = []
+    if query.len == 0 { return hits }
+    let cap: u64 = if opts.max_hits < opts.max_per_file { opts.max_hits } else { opts.max_per_file }
+    if cap == 0 { return hits }
+    if search_has_nul(text) { return hits }
+    let case_sensitive: bool = opts.case_sensitive
+    let whole_word: bool = opts.whole_word
+    let pos: u64 = 0
+    let line: u64 = 0
+    let line_start: u64 = 0
+    while pos < text.len && hits.len() < cap {
+        let matched = search_match_at(text, pos, query, case_sensitive)
+        if matched is .Some(end) {
+            if !whole_word || search_whole_word_ok(text, pos, end) {
+                hits.push(SearchHit {
+                    path: path.clone(),
+                    line: line,
+                    col: pos - line_start,
+                    line_text: search_line_text(text, line_start, pos),
+                })
+                // Jump past the match, tracking lines it may span.
+                let k: u64 = pos
+                while k < end {
+                    if text.byte(k) == '\n' {
+                        line += 1
+                        line_start = k + 1
+                    }
+                    k += 1
+                }
+                pos = end
+            } else {
+                // Rejected by whole-word: step one char so a later,
+                // overlapping candidate can still match.
+                if text.byte(pos) == '\n' {
+                    line += 1
+                    line_start = pos + 1
+                }
+                pos = search_next_char(text, pos)
+            }
+        } else {
+            if text.byte(pos) == '\n' {
+                line += 1
+                line_start = pos + 1
+            }
+            pos = search_next_char(text, pos)
+        }
+    }
+    hits
+}
+
+/// Search many files: `files` is (relative path, content) pairs, hits in
+/// file order. Files whose basename `is_ignored` are skipped; collection
+/// stops at `opts.max_hits` hits overall (per-file cap still applies).
+pub fn search_files(files: Vec<(str, str)>, query: str, opts: SearchOptions) -> Vec<SearchHit> {
+    let out: Vec<SearchHit> = []
+    if query.len == 0 { return out }
+    let case_sensitive: bool = opts.case_sensitive
+    let whole_word: bool = opts.whole_word
+    let max_hits: u64 = opts.max_hits
+    let max_per_file: u64 = opts.max_per_file
+    for i in 0..files.len() {
+        if out.len() >= max_hits { break }
+        if is_ignored(search_basename(files[i].0)) { continue }
+        let per_file: SearchOptions = SearchOptions {
+            case_sensitive: case_sensitive,
+            whole_word: whole_word,
+            max_hits: max_hits - out.len(),
+            max_per_file: max_per_file,
+        }
+        let hits: Vec<SearchHit> = search_text(files[i].0, files[i].1, query, per_file)
+        for j in 0..hits.len() { out.push(hits[j].clone()) }
+    }
+    out
+}
+
+/// Replace every non-overlapping match of `query` in `text` with `repl`,
+/// returning (new text, count). Case/whole-word options are honored;
+/// caps are ignored (see header). Empty query or binary-ish text returns
+/// the text unchanged with count 0. The replacement is never rescanned,
+/// so `repl` may itself contain `query`. Caller shows the diff and gets
+/// approval before writing — this function writes nothing.
+pub fn replace_in_text(text: str, query: str, repl: str, opts: SearchOptions) -> (str, u64) {
+    if query.len == 0 { return (text.clone(), 0) }
+    if search_has_nul(text) { return (text.clone(), 0) }
+    let case_sensitive: bool = opts.case_sensitive
+    let whole_word: bool = opts.whole_word
+    let out: str = ""
+    let copied: u64 = 0
+    let pos: u64 = 0
+    let count: u64 = 0
+    while pos < text.len {
+        let matched = search_match_at(text, pos, query, case_sensitive)
+        if matched is .Some(end) && (!whole_word || search_whole_word_ok(text, pos, end)) {
+            out.push(text[copied..pos])
+            out.push(repl)
+            count += 1
+            pos = end
+            copied = end
+        } else {
+            pos = search_next_char(text, pos)
+        }
+    }
+    out.push(text[copied..text.len])
+    (out, count)
+}
+
+test "search: defaults and basic hits with line/col/line_text" {
+    let opts: SearchOptions = SearchOptions {}
+    assert !opts.case_sensitive
+    assert !opts.whole_word
+    assert opts.max_hits == 500
+    assert opts.max_per_file == 50
+    let hits: Vec<SearchHit> = search_text("src/main.blood", "one\ntwo foo\nthree foo", "foo", opts)
+    assert hits.len() == 2
+    assert hits[0].path == "src/main.blood"
+    assert hits[0].line == 1 && hits[0].col == 4
+    assert hits[0].line_text == "two foo"
+    assert hits[1].line == 2 && hits[1].col == 6
+    assert hits[1].line_text == "three foo"
+}
+
+test "search: case-insensitive by default, sensitive on request" {
+    let text: str = "Foo fOO foo"
+    assert search_text("a.txt", text, "foo", SearchOptions {}).len() == 3
+    let sensitive: SearchOptions = SearchOptions { case_sensitive: true }
+    let hits: Vec<SearchHit> = search_text("a.txt", text, "Foo", sensitive)
+    assert hits.len() == 1
+    assert hits[0].col == 0
+    assert search_text("a.txt", text, "FOO", sensitive).len() == 0
+}
+
+test "search: whole word rejects substrings and underscore joins" {
+    let text: str = "cat scatter cat. cat_cat cat"
+    assert search_text("a.txt", text, "cat", SearchOptions {}).len() == 6
+    let whole: SearchOptions = SearchOptions { whole_word: true }
+    let hits: Vec<SearchHit> = search_text("a.txt", text, "cat", whole)
+    assert hits.len() == 3
+    assert hits[0].col == 0
+    assert hits[1].col == 12
+    assert hits[2].col == 25
+}
+
+test "search: overlapping matches are non-overlapping" {
+    let hits: Vec<SearchHit> = search_text("a.txt", "aaa", "aa", SearchOptions {})
+    assert hits.len() == 1
+    assert hits[0].col == 0
+    assert search_text("a.txt", "aaaa", "aa", SearchOptions {}).len() == 2
+    let whole: SearchOptions = SearchOptions { whole_word: true }
+    assert search_text("a.txt", "aaa", "aa", whole).len() == 0
+}
+
+test "search: unicode text, byte columns, Latin-1 folding" {
+    // "héllo " is 7 bytes; "Éclair" is 7 bytes, so hits sit at 7 and 15.
+    let hits: Vec<SearchHit> = search_text("a.txt", "héllo Éclair éclair", "éclair", SearchOptions {})
+    assert hits.len() == 2
+    assert hits[0].col == 7
+    assert hits[1].col == 15
+    let sensitive: SearchOptions = SearchOptions { case_sensitive: true }
+    assert search_text("a.txt", "héllo Éclair éclair", "éclair", sensitive).len() == 1
+    let latin: Vec<SearchHit> = search_text("a.txt", "ÀÉ àé", "àé", SearchOptions {})
+    assert latin.len() == 2
+    assert latin[0].col == 0
+    assert latin[1].col == 5
+    let emoji: Vec<SearchHit> = search_text("a.txt", "😀foo foo", "foo", SearchOptions {})
+    assert emoji.len() == 2
+    assert emoji[0].col == 4
+    assert emoji[1].col == 8
+}
+
+test "search: empty query, empty text, query longer than text" {
+    assert search_text("a.txt", "foo", "", SearchOptions {}).len() == 0
+    assert search_text("a.txt", "", "foo", SearchOptions {}).len() == 0
+    assert search_text("a.txt", "fo", "foo", SearchOptions {}).len() == 0
+    assert search_files([("a.txt", "foo")], "", SearchOptions {}).len() == 0
+}
+
+test "search: per-file and global caps" {
+    let text: str = "a a a a"
+    let per_file: SearchOptions = SearchOptions { max_per_file: 2 }
+    assert search_text("a.txt", text, "a", per_file).len() == 2
+    let global: SearchOptions = SearchOptions { max_hits: 1 }
+    assert search_text("a.txt", text, "a", global).len() == 1
+    let zero: SearchOptions = SearchOptions { max_hits: 0 }
+    assert search_text("a.txt", text, "a", zero).len() == 0
+    let files: Vec<(str, str)> = [("a.txt", "x x"), ("b.txt", "x x"), ("c.txt", "x x")]
+    let capped: SearchOptions = SearchOptions { max_hits: 4 }
+    let hits: Vec<SearchHit> = search_files(files, "x", capped)
+    assert hits.len() == 4
+    assert hits[0].path == "a.txt"
+    assert hits[3].path == "b.txt"
+    let per_file_files: SearchOptions = SearchOptions { max_per_file: 1 }
+    assert search_files(files, "x", per_file_files).len() == 3
+}
+
+test "search: binary-ish text with NUL is skipped" {
+    assert search_text("a.bin", "foo\0foo", "foo", SearchOptions {}).len() == 0
+    let files: Vec<(str, str)> = [("a.bin", "foo\0foo"), ("b.txt", "foo")]
+    let hits: Vec<SearchHit> = search_files(files, "foo", SearchOptions {})
+    assert hits.len() == 1
+    assert hits[0].path == "b.txt"
+}
+
+test "search: search_files skips ignored basenames, keeps order" {
+    let files: Vec<(str, str)> = [
+        ("node_modules", "foo"),
+        ("src/.DS_Store", "foo"),
+        ("src/main.blood", "foo foo"),
+        ("mod.pyc", "foo"),
+        ("README.md", "foo"),
+    ]
+    let hits: Vec<SearchHit> = search_files(files, "foo", SearchOptions {})
+    assert hits.len() == 3
+    assert hits[0].path == "src/main.blood"
+    assert hits[1].path == "src/main.blood"
+    assert hits[2].path == "README.md"
+}
+
+test "search: CRLF line_text has no carriage return" {
+    let hits: Vec<SearchHit> = search_text("a.txt", "foo\r\nbar foo\r\n", "foo", SearchOptions {})
+    assert hits.len() == 2
+    assert hits[0].line == 0 && hits[0].col == 0
+    assert hits[0].line_text == "foo"
+    assert hits[1].line == 1 && hits[1].col == 4
+    assert hits[1].line_text == "bar foo"
+}
+
+test "search: query spanning lines reports its starting line" {
+    let hits: Vec<SearchHit> = search_text("a.txt", "ab\ncd ab\ncd", "b\nc", SearchOptions {})
+    assert hits.len() == 2
+    assert hits[0].line == 0 && hits[0].col == 1
+    assert hits[0].line_text == "ab"
+    assert hits[1].line == 1 && hits[1].col == 4
+    assert hits[1].line_text == "cd ab"
+}
+
+test "search: long lines are windowed around the hit" {
+    let pad: str = ""
+    for i in 0..300 { pad.push("x") }
+    let middle: str = ""
+    middle.push(pad)
+    middle.push(" needle ")
+    middle.push(pad)
+    let hits: Vec<SearchHit> = search_text("a.txt", middle, "needle", SearchOptions {})
+    assert hits.len() == 1
+    assert hits[0].col == 301
+    assert hits[0].line_text.contains("needle")
+    assert hits[0].line_text.starts_with("…")
+    assert hits[0].line_text.ends_with("…")
+    assert hits[0].line_text.len <= 206
+    let tail: str = ""
+    tail.push(pad)
+    tail.push(" needle")
+    let tail_hits: Vec<SearchHit> = search_text("a.txt", tail, "needle", SearchOptions {})
+    assert tail_hits.len() == 1
+    assert tail_hits[0].line_text.starts_with("…")
+    assert tail_hits[0].line_text.ends_with("needle")
+    assert tail_hits[0].line_text.len <= 206
+    let head: str = "needle "
+    head.push(pad)
+    let head_hits: Vec<SearchHit> = search_text("a.txt", head, "needle", SearchOptions {})
+    assert head_hits.len() == 1
+    assert head_hits[0].line_text.starts_with("needle")
+    assert head_hits[0].line_text.ends_with("…")
+    // Multi-byte padding: the byte window must snap to char boundaries.
+    let upad: str = ""
+    for i in 0..200 { upad.push("é") }
+    let uline: str = ""
+    uline.push(upad)
+    uline.push(" needle ")
+    uline.push(upad)
+    let uhits: Vec<SearchHit> = search_text("a.txt", uline, "needle", SearchOptions {})
+    assert uhits.len() == 1
+    assert uhits[0].col == 401
+    assert uhits[0].line_text.contains("needle")
+    assert uhits[0].line_text.starts_with("…")
+    assert uhits[0].line_text.ends_with("…")
+    assert uhits[0].line_text.len <= 206
+}
+
+test "search: replace counts and text, case and whole-word honored" {
+    let whole: SearchOptions = SearchOptions { whole_word: true }
+    let r = replace_in_text("Cat cat CAT scatter", "cat", "dog", whole)
+    assert r.0 == "dog dog dog scatter"
+    assert r.1 == 3
+    let sensitive: SearchOptions = SearchOptions { case_sensitive: true }
+    let s = replace_in_text("Cat cat CAT", "cat", "dog", sensitive)
+    assert s.0 == "Cat dog CAT"
+    assert s.1 == 1
+    let none = replace_in_text("nothing here", "zzz", "dog", SearchOptions {})
+    assert none.0 == "nothing here"
+    assert none.1 == 0
+}
+
+test "search: replace is non-overlapping and never rescans replacement" {
+    let r = replace_in_text("aaa", "aa", "b", SearchOptions {})
+    assert r.0 == "ba"
+    assert r.1 == 1
+    let grows = replace_in_text("a a", "a", "aa", SearchOptions {})
+    assert grows.0 == "aa aa"
+    assert grows.1 == 2
+    let deletes = replace_in_text("foo bar foo", "foo ", "", SearchOptions {})
+    assert deletes.0 == "bar foo"
+    assert deletes.1 == 1
+}
+
+test "search: replace ignores caps, empty query and binary are no-ops" {
+    let capped: SearchOptions = SearchOptions { max_hits: 1, max_per_file: 1 }
+    let r = replace_in_text("a a a", "a", "b", capped)
+    assert r.0 == "b b b"
+    assert r.1 == 3
+    let empty = replace_in_text("foo", "", "bar", SearchOptions {})
+    assert empty.0 == "foo"
+    assert empty.1 == 0
+    let binary = replace_in_text("foo\0foo", "foo", "bar", SearchOptions {})
+    assert binary.0 == "foo\0foo"
+    assert binary.1 == 0
+    let multi = replace_in_text("ab\ncd", "b\nc", "X", SearchOptions {})
+    assert multi.0 == "aXd"
+    assert multi.1 == 1
+}

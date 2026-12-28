@@ -1,0 +1,500 @@
+/// Agent core: config parsing, OpenAI-compatible request building, reply
+/// parsing, and proposal (vein-edit / vein-run fence) parsing.
+///
+/// Pure logic only (package caps: []): no fs, process, env, or network here.
+/// Host effects (curl transport, env/config loading, applying an approved
+/// edit, running an approved command) live in app/host.blood.
+///
+/// Security model: this file only *parses* what the model proposed. Nothing
+/// here writes a file or runs a command, and a Proposal is inert data until
+/// the user explicitly clicks Apply / Approve in the shell.
+namespace vein.core
+
+pub struct AgentConfig {
+    pub base_url: str = ""
+    pub model: str = ""
+    pub api_key: str = ""
+}
+
+/// Parse key=value config text (the local ~/.config/vein/config file).
+/// Recognised keys: base_url, model, api_key. Blank lines and `#` comment
+/// lines are ignored, unknown keys are ignored, `[section]` headers are
+/// ignored, and values may be wrapped in single or double quotes.
+/// Later lines win over earlier ones.
+pub fn parse_config(text: str) -> AgentConfig {
+    let cfg = AgentConfig {}
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with("[") {
+            continue
+        }
+        let eq = line.find("=") ?? line.len()
+        if eq >= line.len() { continue }
+        let key = line[0..eq].trim()
+        let value = agent_unquote(line[(eq + 1)..line.len()].trim())
+        if key == "base_url" {
+            cfg.base_url = value
+        } else if key == "model" {
+            cfg.model = value
+        } else if key == "api_key" {
+            cfg.api_key = value
+        }
+    }
+    cfg
+}
+
+/// True when base URL, model, and API key are all present (non-blank).
+pub fn config_ready(c: AgentConfig) -> bool {
+    !c.base_url.trim().is_empty() && !c.model.trim().is_empty() && !c.api_key.trim().is_empty()
+}
+
+/// JSON body for POST {base_url}/chat/completions (OpenAI-compatible),
+/// stream:false. Every interpolated string goes through std.json.encode,
+/// so quotes, backslashes, newlines, tabs, and control characters in the
+/// model name or prompts are escaped correctly. The API key is NOT part
+/// of the body; the host sends it in the Authorization header via an
+/// OS temp curl config file (deleted after the call), never in argv.
+/// Stdin config is not used: Blood 0.0.23 Command cannot feed stdin.
+pub fn build_request(c: AgentConfig, system: str, user: str) -> str {
+    let out = "{\"model\":"
+    out.push(std.json.encode(c.model))
+    out.push(",\"stream\":false,\"messages\":[{\"role\":\"system\",\"content\":")
+    out.push(std.json.encode(system))
+    out.push("},{\"role\":\"user\",\"content\":")
+    out.push(std.json.encode(user))
+    out.push("}]}")
+    out
+}
+
+pub struct AgentReply {
+    pub ok: bool = false
+    pub content: str = ""
+    pub error: str = ""
+}
+
+/// Parse a chat-completions response body. On success returns
+/// choices[0].message.content. On an API error object returns its message
+/// (error.message, or error itself when it is a plain string). Malformed
+/// JSON or a body with no choices yields ok=false with a plain-language
+/// error; this function never fails/panics on bad input.
+pub fn parse_reply(json: str) -> AgentReply {
+    let root = try { std.json.decode<std.json.Value>(json)? } catch {
+        _ => return AgentReply { ok: false, content: "", error: "agent endpoint returned invalid JSON" }
+    }
+    if agent_json_get(root, "error") is .Some(err) {
+        if err is std.json.Value.Str { value } {
+            if !value.trim().is_empty() {
+                return AgentReply { ok: false, content: "", error: value.clone() }
+            }
+        }
+        if agent_json_get(err, "message") is .Some(std.json.Value.Str { value }) {
+            if !value.trim().is_empty() {
+                return AgentReply { ok: false, content: "", error: value.clone() }
+            }
+        }
+        return AgentReply { ok: false, content: "", error: "agent endpoint returned an error" }
+    }
+    match agent_json_get(root, "choices") {
+        .Some(std.json.Value.List { items }) => {
+            if items.len() == 0 {
+                return AgentReply { ok: false, content: "", error: "agent reply contained no choices" }
+            }
+            match agent_json_get(items[0].clone(), "message") {
+                .Some(message) => match agent_json_get(message, "content") {
+                    .Some(std.json.Value.Str { value }) => {
+                        return AgentReply { ok: true, content: value.clone(), error: "" }
+                    }
+                    _ => ()
+                }
+                .None => ()
+            }
+            AgentReply { ok: false, content: "", error: "agent reply contained no message content" }
+        }
+        _ => AgentReply { ok: false, content: "", error: "agent reply contained no choices" }
+    }
+}
+
+pub struct Proposal {
+    pub has_edit: bool = false
+    pub path: str = ""
+    pub new_text: str = ""
+    pub has_command: bool = false
+    pub command: str = ""
+    pub prose: str = ""
+    /// False when the reply's fences are malformed or ambiguous in a way
+    /// that could mean `new_text`/`command` is truncated or not the only
+    /// proposal (see parse_proposal). The shell MUST refuse Apply/Approve
+    /// when valid is false and show `invalid_reason` instead. Parsed
+    /// fields are still populated for display/diagnosis only.
+    pub valid: bool = true
+    /// Plain-language reason the proposal is invalid; "" when valid.
+    pub invalid_reason: str = ""
+}
+
+/// Parse the model's reply into prose plus at most one proposed edit and
+/// one proposed command. Fence format v2 (what system_prompt teaches):
+///
+/// ````vein-edit path=relative/path
+/// <full new file text>
+/// ````
+/// ````vein-run
+/// <command>
+/// ````
+///
+/// The opening fence is a run of N backticks (N >= 4 in v2; the parser
+/// also accepts legacy N == 3) immediately followed by the tag. A block
+/// ends only at a line that is nothing but backticks, at least N of them.
+/// That is the whole point of v2: file content containing ``` lines
+/// (Markdown, code samples) stays inside a 4+-backtick edit block instead
+/// of silently truncating the proposed file at the first inner fence.
+/// If the content itself contains a line of 4+ backticks, the model must
+/// open with an even longer run than any backtick run in the content.
+///
+/// Everything outside those fences is prose (trimmed). Only the first
+/// vein-edit and first vein-run fence are treated as proposals; any later
+/// ones remain in the prose so the user still sees them.
+///
+/// The proposal is marked invalid (valid=false, invalid_reason set; the
+/// shell must refuse Apply/Approve) when the fences are ambiguous enough
+/// that the captured text might not be the complete proposal:
+/// - a second vein-edit or vein-run block appears;
+/// - a vein-edit/vein-run fence is never closed (truncated reply =
+///   partial file/command; content is still captured for display);
+/// - ANY other fenced block appears anywhere in a reply that contains a
+///   proposal, before or after it, closed or unclosed — backtick fences
+///   and tilde fences alike (a prose line starting with ~~~, three or
+///   more tildes plus an optional info string, opens an other-fence
+///   that only a bare tilde line of at least that length closes; tilde
+///   lines *inside* a vein-edit block are file content, unaffected).
+///   Rationale
+///   (fail-safe simplicity): system_prompt already forbids other fences,
+///   and an other-fence after a proposal is exactly how an early-closed
+///   edit block hides its remainder — e.g. a ```` edit closed early,
+///   then a ```python block absorbing the rest of the file, then the
+///   real closing fence. Distinguishing a harmless prose example from
+///   that truncation signature is not reliably possible, so both are
+///   refused and the model is told to re-send with a longer fence and
+///   no other fences. A reply with NO proposal may still contain other
+///   fences; they stay in the prose verbatim.
+/// - a stray bare fence line appears in prose after a proposal block has
+///   closed — the signature of an inner ``` having closed the block
+///   early, leaving the real closing fence dangling after the remainder
+///   of the file (legacy 3-backtick truncation);
+/// - the vein-edit fence carries no path;
+/// - the vein-run command is empty or whitespace only (nothing to
+///   approve; never approve `sh -c ""`).
+/// An empty new_text is NOT invalid here: creating an empty file is
+/// legitimate, and emptying an existing file is guarded at Apply time
+/// (vein.core.apply_proposed). The path is taken verbatim (relative, "/"
+/// separators; quote it if it contains spaces); confining it to the
+/// workspace is the host's job at Apply time (vein.core.join_rel).
+pub fn parse_proposal(content: str) -> Proposal {
+    let p = Proposal {}
+    let prose = ""
+    // state: 0 = prose, 1 = inside vein-edit, 2 = inside vein-run,
+    //        3 = inside some other backtick fence (kept as prose),
+    //        4 = inside some other tilde fence (kept as prose)
+    let state: u64 = 0
+    // Fence-run length of the fence that opened the current block;
+    // only a bare line of at least that many of the same fence
+    // character (backticks, or tildes in state 4) closes it.
+    let edit_fence: u64 = 0
+    let run_fence: u64 = 0
+    let other_fence: u64 = 0
+    let edit_closed = false
+    let run_closed = false
+    // Any other-fence seen in prose. If a proposal appears anywhere in
+    // the same reply (before or after it), the proposal is invalid:
+    // see the doc comment above.
+    let saw_other_fence = false
+    for raw in content.lines() {
+        let line = raw.clone()
+        let trimmed = line.trim()
+        let fence = agent_fence_len(trimmed, '`')
+        let tilde_fence = agent_fence_len(trimmed, '~')
+        if state == 0 {
+            if fence >= 3 && agent_fence_tag(trimmed, fence, "vein-edit") {
+                if p.has_edit {
+                    agent_invalidate(mut p, "reply contains more than one vein-edit block; ask the agent to propose one edit at a time")
+                    state = 3
+                    other_fence = fence
+                    prose.push(line)
+                    prose.push("\n")
+                } else {
+                    p.has_edit = true
+                    edit_fence = fence
+                    p.path = agent_edit_path(trimmed, fence)
+                    if p.path.is_empty() {
+                        agent_invalidate(mut p, "vein-edit block has no path")
+                    }
+                    if saw_other_fence {
+                        agent_invalidate(mut p, "extra fenced block in the same reply as the proposal; the proposed text may be truncated — ask the agent to re-send with a longer fence and no other fences")
+                    }
+                    state = 1
+                }
+            } else if fence >= 3 && agent_fence_tag(trimmed, fence, "vein-run") {
+                if p.has_command {
+                    agent_invalidate(mut p, "reply contains more than one vein-run block; ask the agent to propose one command at a time")
+                    state = 3
+                    other_fence = fence
+                    prose.push(line)
+                    prose.push("\n")
+                } else {
+                    p.has_command = true
+                    run_fence = fence
+                    if saw_other_fence {
+                        agent_invalidate(mut p, "extra fenced block in the same reply as the proposal; the proposed text may be truncated — ask the agent to re-send with a longer fence and no other fences")
+                    }
+                    state = 2
+                }
+            } else if fence >= 3 {
+                if agent_is_bare_fence(trimmed, fence) && (edit_closed || run_closed) {
+                    // A bare fence dangling in prose after a proposal
+                    // block closed: an inner ``` probably closed the
+                    // block early and this is the real closing fence,
+                    // with the rest of the file stranded in the prose.
+                    // Refuse rather than apply a truncated file.
+                    agent_invalidate(mut p, "stray closing fence after the proposal block; the proposed text may be truncated at an inner ``` — ask the agent to re-emit it with a longer fence")
+                    prose.push(line)
+                    prose.push("\n")
+                } else {
+                    // An other-fence opening. If a proposal block has
+                    // already appeared, this is the early-close +
+                    // absorb-the-remainder truncation signature: refuse.
+                    // If none has appeared yet, remember it — a proposal
+                    // later in the reply is refused at its opening fence.
+                    // (No proposal at all: plain prose, stays valid.)
+                    saw_other_fence = true
+                    if p.has_edit || p.has_command {
+                        agent_invalidate(mut p, "extra fenced block after proposal — possible truncation; ask the agent to re-send with a longer fence and no other fences")
+                    }
+                    state = 3
+                    other_fence = fence
+                    prose.push(line)
+                    prose.push("\n")
+                }
+            } else if tilde_fence >= 3 {
+                // A tilde fence (~~~ plus optional info string) is an
+                // other-fence exactly like a backtick one: an
+                // early-closed edit followed by ~~~python absorbing
+                // the remainder is the same truncation signature, so
+                // the same rule applies — invalid if a proposal is
+                // already present, remembered if one comes later,
+                // plain prose if there is no proposal at all. Only a
+                // bare tilde line closes it (state 4); backtick lines
+                // inside it are absorbed as prose, not stray fences.
+                saw_other_fence = true
+                if p.has_edit || p.has_command {
+                    agent_invalidate(mut p, "extra fenced block after proposal — possible truncation; ask the agent to re-send with a longer fence and no other fences")
+                }
+                state = 4
+                other_fence = tilde_fence
+                prose.push(line)
+                prose.push("\n")
+            } else {
+                prose.push(line)
+                prose.push("\n")
+            }
+        } else if state == 1 {
+            if agent_is_closing_fence(trimmed, edit_fence) {
+                state = 0
+                edit_closed = true
+            } else {
+                p.new_text.push(line)
+                p.new_text.push("\n")
+            }
+        } else if state == 2 {
+            if agent_is_closing_fence(trimmed, run_fence) {
+                state = 0
+                run_closed = true
+            } else {
+                p.command.push(line)
+                p.command.push("\n")
+            }
+        } else if state == 3 {
+            prose.push(line)
+            prose.push("\n")
+            if agent_is_closing_fence(trimmed, other_fence) { state = 0 }
+        } else {
+            // Inside a tilde other-fence: only a bare tilde line of at
+            // least the opening length closes it.
+            prose.push(line)
+            prose.push("\n")
+            if agent_is_closing_tilde_fence(trimmed, other_fence) { state = 0 }
+        }
+    }
+    if state == 1 {
+        agent_invalidate(mut p, "vein-edit block is unclosed; the reply may be truncated, so the proposed file text is incomplete")
+    } else if state == 2 {
+        agent_invalidate(mut p, "vein-run block is unclosed; the reply may be truncated, so the proposed command is incomplete")
+    } else if (state == 3 || state == 4) && (p.has_edit || p.has_command) {
+        agent_invalidate(mut p, "extra fenced block after proposal is unclosed — possible truncation; ask the agent to re-send with a longer fence and no other fences")
+    }
+    p.command = p.command.trim()
+    if p.has_command && p.command.is_empty() {
+        agent_invalidate(mut p, "vein-run block has an empty command; nothing to approve")
+    }
+    p.prose = prose.trim()
+    p
+}
+
+/// System prompt: teaches the model the two fence formats and the
+/// approval-first model, so it never claims an edit was applied or a
+/// command was run.
+pub fn system_prompt() -> str {
+    let out = "You are the coding agent inside Vein (vein.code), a lightweight IDE. "
+    out.push("You help the user with the file they have open. Be concise and concrete.\n\n")
+    out.push("Approval model (important): you cannot write files or run commands yourself. ")
+    out.push("You only propose. The user sees a diff preview and must click Apply before any ")
+    out.push("edit is written, and must click Approve before any command runs. ")
+    out.push("Never claim you applied an edit or ran a command.\n\n")
+    out.push("To propose a file edit, emit exactly one fenced block in this form, with the ")
+    out.push("complete new contents of the file (full-file replacement, not a diff or snippet):\n")
+    out.push("````vein-edit path=relative/path/to/file\n<full new file text>\n````\n")
+    out.push("Fence format (exact): the opening line is at least FOUR backticks immediately ")
+    out.push("followed by vein-edit and the path; the closing line is backticks alone, at ")
+    out.push("least as many as the opening. Never use a three-backtick fence for a proposal: ")
+    out.push("file content containing ``` lines would end the block early and silently ")
+    out.push("truncate the file. If the file content itself contains a line of four or more ")
+    out.push("backticks, open and close with an even longer run of backticks than any ")
+    out.push("backtick run in the content (five, six, ...). ")
+    out.push("Always emit the full file text. Never truncate, abbreviate, or use ellipses ")
+    out.push("or placeholder comments for omitted parts; if the file is too long to emit ")
+    out.push("in full, say so in prose and emit no vein-edit block instead. ")
+    out.push("The path must be relative to the workspace root and use / separators; quote ")
+    out.push("it (path=\"dir/my file.txt\") if it contains spaces. ")
+    out.push("Sensitive paths need extra justification: before proposing an edit under ")
+    out.push(".git/hooks or .github/workflows, or to a .env file, explain in the prose why ")
+    out.push("the change is necessary and exactly what it does, and expect extra scrutiny ")
+    out.push("before it is applied. ")
+    out.push("Do not emit a vein-edit block unless you are proposing a change to that file.\n\n")
+    out.push("To propose a shell command, emit exactly one fenced block in this form ")
+    out.push("(same four-backtick fence):\n")
+    out.push("````vein-run\n<single command line>\n````\n")
+    out.push("The command runs via shell starting in the workspace root (cwd only, not sandboxed) only after the user approves it verbatim. ")
+    out.push("Propose at most one edit and at most one command per reply, and emit no other ")
+    out.push("fenced blocks: any other fenced block in the reply, before or after a proposal, ")
+    out.push("invalidates the proposal. The vein-run command must be non-empty. ")
+    out.push("Put explanation in plain prose outside the fences, and keep it brief.")
+    out
+}
+
+/// User prompt: the open file (and selection, if any) as context plus the
+/// user's ask. File text is capped at 60,000 bytes (on a char boundary)
+/// so a huge buffer cannot blow up the request; truncation is noted.
+/// Context uses a four-backtick fence so file content containing ```
+/// does not break out of it.
+pub fn user_prompt(path: str, file_text: str, selection: str, ask: str) -> str {
+    let out = ""
+    if !path.is_empty() {
+        out.push("Open file: $path\n\n")
+        let capped = agent_cap_text(file_text, 60000)
+        out.push("````\n")
+        out.push(capped)
+        if !capped.ends_with("\n") { out.push("\n") }
+        out.push("````\n")
+        if capped.len() < file_text.len() {
+            out.push("(file truncated for context)\n")
+        }
+    }
+    if !selection.trim().is_empty() {
+        out.push("\nSelected text:\n````\n")
+        out.push(agent_cap_text(selection, 10000))
+        out.push("\n````\n")
+    }
+    out.push("\nRequest: ")
+    out.push(ask)
+    out
+}
+
+// --- private helpers (agent_ prefix: priv names are visible across the
+// --- vein.core namespace, so keep them collision-free) ---
+
+priv fn agent_unquote(value: str) -> str {
+    let v = value.trim()
+    if v.len() >= 2 {
+        let first = v.byte(0)
+        let last = v.byte(v.len() - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return v[1..(v.len() - 1)].clone()
+        }
+    }
+    v.clone()
+}
+
+/// Length of the run of `ch` (backtick or tilde) at the start of a
+/// trimmed line (0 if the line does not start with `ch`).
+priv fn agent_fence_len(trimmed: str, ch: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == ch { n += 1 } else { break }
+    }
+    n
+}
+
+/// True when a trimmed line is exactly `fence` backticks and nothing else.
+priv fn agent_is_bare_fence(trimmed: str, fence: u64) -> bool {
+    fence >= 3 && fence == trimmed.len()
+}
+
+/// True when a trimmed line closes a block opened with `open_fence`
+/// backticks: backticks alone, at least as many as the opening run.
+/// Shorter inner fences (e.g. ``` inside a ```` block) do not close it.
+priv fn agent_is_closing_fence(trimmed: str, open_fence: u64) -> bool {
+    let fence = agent_fence_len(trimmed, '`')
+    fence >= open_fence && fence == trimmed.len()
+}
+
+/// Tilde counterpart: a trimmed line closes a tilde other-fence opened
+/// with `open_fence` tildes only when it is tildes alone, at least as
+/// many as the opening run.
+priv fn agent_is_closing_tilde_fence(trimmed: str, open_fence: u64) -> bool {
+    let fence = agent_fence_len(trimmed, '~')
+    fence >= open_fence && fence == trimmed.len()
+}
+
+/// True when a trimmed line is a fence of `fence` backticks immediately
+/// followed by `tag` as a whole word (end of line, space, or tab after
+/// it), e.g. ````vein-edit path=x. Rejects lookalikes like vein-editor.
+priv fn agent_fence_tag(trimmed: str, fence: u64, tag: str) -> bool {
+    let rest = trimmed[fence..trimmed.len()]
+    if !rest.starts_with(tag) { return false }
+    if rest.len() == tag.len() { return true }
+    let next = rest.byte(tag.len())
+    next == ' ' || next == '\t'
+}
+
+/// Mark a proposal invalid, keeping the first (most specific) reason.
+priv fn agent_invalidate(mut p: Proposal, reason: str) {
+    if p.valid {
+        p.valid = false
+        p.invalid_reason = reason.clone()
+    }
+}
+
+/// Extract the path from a vein-edit fence line opened with `fence`
+/// backticks. Accepts `path=relative/path`, `path="dir/my file.txt"`
+/// (quoted, for spaces), or a bare path.
+priv fn agent_edit_path(fence_line: str, fence: u64) -> str {
+    // Skip the backtick run plus the "vein-edit" tag (9 bytes).
+    let rest = fence_line[(fence + 9)..fence_line.len()].trim()
+    if rest.starts_with("path=") {
+        return agent_unquote(rest[5..rest.len()].trim())
+    }
+    agent_unquote(rest)
+}
+
+priv fn agent_cap_text(text: str, cap: u64) -> str {
+    if text.len() <= cap { return text.clone() }
+    let end = text.floor_char_boundary(cap)
+    text[0..end].clone()
+}
+
+priv fn agent_json_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v is std.json.Value.Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key { return .Some(values[i].clone()) }
+        }
+    }
+    .None
+}

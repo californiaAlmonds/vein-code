@@ -1,0 +1,2003 @@
+/// Vein (vein.code) app shell: native `ui` window, file tree, tabs, own-buffer
+/// editor surface, command palette / quick-open, find bar, run + git bottom
+/// panel, and the agent panel (agent_panel.blood, embedded via
+/// View.scope message mapping). Host effects go through host.blood only;
+/// pure logic lives in vein.core. See docs/architecture.md for why the
+/// editor renders vein.core.Buffer itself instead of using `v.editor`
+/// (upstream SharedDocument cannot expose its text in Blood 0.0.23).
+///
+/// IO in callbacks: `ui.run`'s `on` callback type cannot declare `needs`,
+/// so main passes an inline closure (created inside
+/// `provide { std.sys.Host, ui.WindowHost }`) that forwards to `handle`,
+/// which declares the host services it uses. That is the documented
+/// mechanism (blood guide ui: "use an inline closure when calling a
+/// `needs` function, as callback types cannot write `needs`").
+namespace vein
+
+// ---------------------------------------------------------------- state
+
+pub struct Tab {
+    path: str
+    buf: vein.core.Buffer
+    scroll: u64 = 0
+}
+
+pub struct State {
+    root: str = "."
+    tree: Vec<vein.core.Entry> = []
+    tabs: Vec<Tab> = []
+    active: u64 = 0
+    show_tree: bool = true
+    show_bottom: bool = false
+    show_agent: bool = false
+    show_help: bool = false
+    bottom_tab: u64 = 0
+    workspace_input: str = "."
+    run_input: str = ""
+    run_output: str = ""
+    git_output: str = ""
+    git_is_diff: bool = false
+    branch: str = ""
+    status: str = "Ready"
+    palette_open: bool = false
+    palette_commands: bool = false
+    palette_query: str = ""
+    palette_files: Vec<str> = []
+    palette_sel: u64 = 0
+    find_open: bool = false
+    find_query: str = ""
+    find_ix: u64 = 0
+    agent: AgentPanel = AgentPanel {}
+    confirm_close: i64 = -1
+    visible_lines: u64 = 40
+    wheel_acc: f32 = 0.0
+    replace_query: str = ""
+    // Agent-apply safety (captured when a proposal arrives; see
+    // capture_proposal_base / agent_apply_flow). base = buffer text if
+    // the target tab was open, else disk text ("" for a new file);
+    // disk_base = disk text at capture ("" if missing). *_known=false
+    // means the file existed but was unreadable/binary/over 2 MiB.
+    proposal_base: str = ""
+    proposal_disk_base: str = ""
+    proposal_base_path: str = ""
+    proposal_base_known: bool = false
+    proposal_disk_known: bool = false
+    proposal_sensitive_armed: bool = false
+}
+
+pub enum Msg {
+    TreeClick { ix: u64 }
+    RefreshTree
+    WorkspaceInput { text: str }
+    OpenWorkspace
+    TabClick { ix: u64 }
+    TabClose { ix: u64 }
+    ConfirmClose
+    SaveAndClose
+    CancelClose
+    EditorText { text: str }
+    EditorKey { key: ui.KeyIn, shift: bool, cmd: bool, rect_h: f32 }
+    EditorClick { x: f32, y: f32, shift: bool, char_w: f32, rect_h: f32 }
+    EditorWheel { dy: f32, rect_h: f32 }
+    Save
+    CloseActive
+    ToggleTree
+    ToggleBottom
+    ToggleAgent
+    ToggleHelp
+    OpenPalette
+    OpenCommands
+    ClosePalette
+    PaletteQuery { text: str }
+    PaletteMove { delta: i64 }
+    PaletteEnter
+    PalettePickPath { path: str }
+    PalettePickCmd { name: str }
+    OpenFind
+    FindQuery { text: str }
+    FindNext
+    FindPrev
+    CloseFind
+    ReplaceInput { text: str }
+    ReplaceAll
+    EscapeGlobal
+    BottomTab { ix: u64 }
+    RunInput { text: str }
+    RunCmd
+    GitRefresh
+    GitDiffPath { path: str }
+    GitDiffActive
+    Agent(AgentMsg)
+}
+
+// ---------------------------------------------------------------- ids
+
+priv fn editor_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("center").child("editor")
+}
+priv fn palette_field_id() -> ui.Id {
+    ui.key("root").child("palette").child("box").child("query")
+}
+priv fn find_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("center").child("find").child("query")
+}
+priv fn workspace_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("tree").child("wsrow").child("ws")
+}
+priv fn run_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("center").child("bottom")
+        .child("runrow").child("cmd")
+}
+priv fn agent_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("agent").child("panel")
+        .child("agent-panel").child("agent-input-row").child("agent-input")
+}
+
+// ---------------------------------------------------------------- helpers
+
+priv fn has_tab(s: State) -> bool { s.tabs.len() > 0 && s.active < s.tabs.len() }
+
+priv fn ensure_visible(mut s: State) {
+    if !has_tab(s) { return }
+    let (line, _col) = s.tabs[s.active].buf.caret()
+    let vis = if s.visible_lines > 2 { s.visible_lines } else { 40 }
+    if line < s.tabs[s.active].scroll {
+        s.tabs[s.active].scroll = line
+    } else if line >= s.tabs[s.active].scroll + vis {
+        s.tabs[s.active].scroll = line - vis + 1
+    }
+}
+
+priv fn note_rect(mut s: State, rect_h: f32) {
+    if rect_h > 36.0 {
+        let n = (rect_h / 18.0).to_u64()
+        if n >= 5 && n <= 400 { s.visible_lines = n }
+    }
+}
+
+priv fn visible_entries(move entries: Vec<vein.core.Entry>) -> Vec<vein.core.Entry> {
+    let out: Vec<vein.core.Entry> = []
+    for e in move entries {
+        if !vein.core.is_ignored(e.name) { out.push(move e) }
+    }
+    out
+}
+
+priv fn refresh_tree(mut s: State) needs { std.sys.Fs } {
+    let entries = visible_entries(list_dir(s.root, ""))
+    vein.core.sort_entries(mut entries)
+    for e in mut entries { e.depth = 0; e.expanded = false }
+    s.tree = move entries
+}
+
+priv fn collect_files(mut s: State) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let dirs: Vec<str> = [""]
+    let di = 0
+    loop {
+        if di >= dirs.len() || files.len() >= 2000 { break }
+        let rel = dirs[di].clone()
+        di += 1
+        let entries = visible_entries(list_dir(s.root, rel))
+        for e in move entries {
+            if e.is_dir {
+                if dirs.len() < 500 { dirs.push(e.path.clone()) }
+            } else if files.len() < 2000 {
+                files.push(e.path.clone())
+            }
+        }
+    }
+    s.palette_files = move files
+}
+
+priv fn open_path(mut s: State, path: str) -> bool needs { std.sys.Fs } {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].path == path {
+            s.active = i
+            s.status = path.clone()
+            return true
+        }
+    }
+    match read_file(s.root, path) {
+        .Some(text) => {
+            s.tabs.push(Tab { path: path.clone(), buf: vein.core.Buffer.from_text(move text) })
+            s.active = s.tabs.len() - 1
+            s.status = path.clone()
+            true
+        }
+        .None => {
+            s.status = "Could not open ${path} (missing, binary, or over 2 MB)"
+            false
+        }
+    }
+}
+
+priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
+    if ix >= s.tabs.len() { return false }
+    let path = s.tabs[ix].path.clone()
+    let text = s.tabs[ix].buf.text()
+    if write_file(s.root, path, text) {
+        s.tabs[ix].buf.mark_saved()
+        s.status = "Saved ${path}"
+        true
+    } else {
+        s.status = "Save failed: ${path}"
+        false
+    }
+}
+
+priv fn do_close_tab(mut s: State, ix: u64) {
+    let old = std.mem.replace(mut s.tabs, [])
+    let kept: Vec<Tab> = []
+    let i = 0
+    for tab in move old {
+        if i != ix { kept.push(move tab) }
+        i += 1
+    }
+    s.tabs = move kept
+    if s.active >= s.tabs.len() && s.tabs.len() > 0 { s.active = s.tabs.len() - 1 }
+    s.confirm_close = -1
+}
+
+priv fn request_close(mut s: State, ix: u64) {
+    if ix >= s.tabs.len() { return }
+    if s.tabs[ix].buf.dirty() {
+        s.confirm_close = ix.to_i64()
+        s.status = "Unsaved changes in ${s.tabs[ix].path}"
+    } else {
+        do_close_tab(mut s, ix)
+    }
+}
+
+priv fn branch_of(git_text: str) -> str {
+    let lines = git_text.split("\n")
+    if lines.len() == 0 { return "" }
+    let first = lines[0].trim()
+    if first.starts_with("## ") {
+        let rest = first[3..first.len()].trim()
+        let parts = rest.split("...")
+        let head = parts[0].trim()
+        let words = head.split(" ")
+        return words[0].clone()
+    }
+    ""
+}
+
+priv fn palette_commands_list() -> Vec<str> {
+    [
+        "Save file", "Close tab", "Find in file", "Toggle file tree",
+        "Toggle bottom panel", "Toggle agent panel", "Run command",
+        "Git status", "Open workspace folder", "Keyboard shortcuts",
+    ]
+}
+
+priv fn palette_results(s: State) -> Vec<str> {
+    if s.palette_commands {
+        vein.core.fuzzy_filter(s.palette_query, palette_commands_list(), 30)
+    } else {
+        vein.core.fuzzy_filter(s.palette_query, s.palette_files, 30)
+    }
+}
+
+priv fn jump_to_match(mut s: State, forward: bool) {
+    if !has_tab(s) || s.find_query.is_empty() { return }
+    let matches = s.tabs[s.active].buf.find_all(s.find_query)
+    if matches.len() == 0 {
+        s.status = "No matches for ${s.find_query}"
+        return
+    }
+    if forward {
+        s.find_ix = (s.find_ix + 1) % matches.len()
+    } else {
+        s.find_ix = if s.find_ix == 0 { matches.len() - 1 } else { s.find_ix - 1 }
+    }
+    let (line, col) = matches[s.find_ix]
+    s.tabs[s.active].buf.set_caret(line, col, false)
+    s.tabs[s.active].buf.set_caret(line, col + s.find_query.len(), true)
+    ensure_visible(mut s)
+    s.status = "Match ${s.find_ix + 1} of ${matches.len()}"
+}
+
+priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process } {
+    let (code, out) = run_command(s.root, cmdline)
+    s.run_output = "$ ${cmdline}\n[exit ${code}]\n${out}"
+    s.show_bottom = true
+    s.bottom_tab = 0
+    s.status = "Exited ${code}: ${cmdline}"
+}
+
+priv fn refresh_git(mut s: State) needs { std.sys.Process } {
+    s.git_output = git_status(s.root)
+    s.git_is_diff = false
+    s.branch = branch_of(s.git_output)
+    if s.git_output.is_empty() {
+        s.status = "Not a git repository (or git unavailable)"
+    } else {
+        s.status = "Git status refreshed"
+    }
+}
+
+// ---------------------------------------------------------------- update
+
+priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
+    match move msg {
+        .TreeClick { ix } => {
+            if ix < s.tree.len() {
+                if s.tree[ix].is_dir {
+                    let path = s.tree[ix].path.clone()
+                    let depth = s.tree[ix].depth
+                    if s.tree[ix].expanded {
+                        let old = std.mem.replace(mut s.tree, [])
+                        let kept: Vec<vein.core.Entry> = []
+                        let i = 0
+                        let skipping = false
+                        for e in move old {
+                            if i == ix {
+                                e.expanded = false
+                                kept.push(move e)
+                            } else if i > ix && e.depth > depth {
+                                skipping = true
+                            } else {
+                                kept.push(move e)
+                            }
+                            i += 1
+                        }
+                        let _ = skipping
+                        s.tree = move kept
+                    } else {
+                        let children = visible_entries(list_dir(s.root, path))
+                        vein.core.sort_entries(mut children)
+                        for e in mut children { e.depth = depth + 1; e.expanded = false }
+                        let old = std.mem.replace(mut s.tree, [])
+                        let kept: Vec<vein.core.Entry> = []
+                        let i = 0
+                        for e in move old {
+                            if i == ix {
+                                e.expanded = true
+                                kept.push(move e)
+                                for c in move children { kept.push(move c) }
+                                children = []
+                            } else {
+                                kept.push(move e)
+                            }
+                            i += 1
+                        }
+                        s.tree = move kept
+                    }
+                } else {
+                    let path = s.tree[ix].path.clone()
+                    if open_path(mut s, path) { cmds.focus(editor_id()) }
+                }
+            }
+        }
+        .RefreshTree => {
+            refresh_tree(mut s)
+            s.status = "Tree refreshed"
+        }
+        .WorkspaceInput { text } => s.workspace_input = move text
+        .OpenWorkspace => {
+            let path = s.workspace_input.trim()
+            if path.is_empty() {
+                s.status = "Enter a folder path to open"
+            } else {
+                let any_dirty = false
+                for i in 0..s.tabs.len() {
+                    if s.tabs[i].buf.dirty() { any_dirty = true }
+                }
+                if any_dirty {
+                    s.status = "Save or close dirty tabs before switching workspace"
+                } else {
+                    s.root = move path
+                    s.tabs = []
+                    s.active = 0
+                    s.git_output = ""
+                    s.branch = ""
+                    refresh_tree(mut s)
+                    refresh_git(mut s)
+                    s.status = "Workspace: ${s.root}"
+                }
+            }
+        }
+        .TabClick { ix } => {
+            if ix < s.tabs.len() {
+                s.active = ix
+                cmds.focus(editor_id())
+            }
+        }
+        .TabClose { ix } => request_close(mut s, ix)
+        .ConfirmClose => {
+            if s.confirm_close >= 0 { do_close_tab(mut s, s.confirm_close.to_u64()) }
+        }
+        .SaveAndClose => {
+            if s.confirm_close >= 0 {
+                let ix = s.confirm_close.to_u64()
+                if save_tab(mut s, ix) { do_close_tab(mut s, ix) }
+            }
+        }
+        .CancelClose => s.confirm_close = -1
+        .EditorText { text } => {
+            if has_tab(s) && !s.palette_open {
+                s.tabs[s.active].buf.insert(move text)
+                ensure_visible(mut s)
+            }
+        }
+        .EditorClick { x, y, shift, char_w, rect_h } => {
+            note_rect(mut s, rect_h)
+            if has_tab(s) {
+                let line_off = if y > 0.0 { (y / 18.0).to_u64() } else { 0 }
+                let line = s.tabs[s.active].scroll + line_off
+                let text_x = x - 60.0
+                let col = if text_x <= 0.0 || char_w <= 0.0 {
+                    0
+                } else {
+                    ((text_x / char_w) + 0.5).to_u64()
+                }
+                s.tabs[s.active].buf.set_caret(line, col, shift)
+            }
+        }
+        .EditorWheel { dy, rect_h } => {
+            note_rect(mut s, rect_h)
+            if has_tab(s) {
+                s.wheel_acc = s.wheel_acc + dy
+                let lines = (s.wheel_acc / 18.0).to_i64()
+                if lines != 0 {
+                    s.wheel_acc = s.wheel_acc - lines.to_f32() * 18.0
+                    let max_scroll = s.tabs[s.active].buf.line_count()
+                    if lines > 0 {
+                        let next = s.tabs[s.active].scroll + lines.to_u64()
+                        s.tabs[s.active].scroll = if next < max_scroll { next } else { max_scroll - 1 }
+                    } else {
+                        let up = (-lines).to_u64()
+                        let cur = s.tabs[s.active].scroll
+                        s.tabs[s.active].scroll = if up >= cur { 0 } else { cur - up }
+                    }
+                }
+            }
+        }
+        .EditorKey { key, shift, cmd, rect_h } => {
+            note_rect(mut s, rect_h)
+            handle_editor_key(mut s, key, shift, cmd, mut cmds)
+        }
+        .Save => {
+            if has_tab(s) { let _ = save_tab(mut s, s.active) }
+        }
+        .CloseActive => {
+            if has_tab(s) { request_close(mut s, s.active) }
+        }
+        .ToggleTree => s.show_tree = !s.show_tree
+        .ToggleBottom => {
+            s.show_bottom = !s.show_bottom
+            if s.show_bottom && s.bottom_tab == 0 { cmds.focus(run_field_id()) }
+        }
+        .ToggleAgent => {
+            s.show_agent = !s.show_agent
+            if s.show_agent { cmds.focus(agent_field_id()) }
+        }
+        .ToggleHelp => s.show_help = !s.show_help
+        .OpenPalette => {
+            collect_files(mut s)
+            s.palette_open = true
+            s.palette_commands = false
+            s.palette_query = ""
+            s.palette_sel = 0
+            cmds.focus(palette_field_id())
+        }
+        .OpenCommands => {
+            s.palette_open = true
+            s.palette_commands = true
+            s.palette_query = ""
+            s.palette_sel = 0
+            cmds.focus(palette_field_id())
+        }
+        .ClosePalette => {
+            s.palette_open = false
+            cmds.focus(editor_id())
+        }
+        .PaletteQuery { text } => {
+            s.palette_query = move text
+            s.palette_sel = 0
+        }
+        .PaletteMove { delta } => {
+            let results = palette_results(s)
+            if results.len() > 0 {
+                let cur = s.palette_sel.to_i64() + delta
+                s.palette_sel = if cur < 0 {
+                    0
+                } else if cur.to_u64() >= results.len() {
+                    results.len() - 1
+                } else {
+                    cur.to_u64()
+                }
+            }
+        }
+        .PaletteEnter => {
+            let results = palette_results(s)
+            if s.palette_sel < results.len() {
+                let picked = results[s.palette_sel].clone()
+                s.palette_open = false
+                if s.palette_commands {
+                    run_palette_command(mut s, picked, mut cmds)
+                } else if open_path(mut s, picked) {
+                    cmds.focus(editor_id())
+                }
+            } else if !s.palette_commands && !s.palette_query.trim().is_empty() {
+                // No file matched: treat the query as a workspace folder path.
+                s.workspace_input = s.palette_query.trim()
+                s.palette_open = false
+                cmds.send(.OpenWorkspace)
+            }
+        }
+        .PalettePickPath { path } => {
+            s.palette_open = false
+            if open_path(mut s, path) { cmds.focus(editor_id()) }
+        }
+        .PalettePickCmd { name } => {
+            s.palette_open = false
+            run_palette_command(mut s, name, mut cmds)
+        }
+        .OpenFind => {
+            s.find_open = true
+            cmds.focus(find_field_id())
+        }
+        .FindQuery { text } => {
+            s.find_query = move text
+            s.find_ix = 0
+            if has_tab(s) && !s.find_query.is_empty() {
+                let matches = s.tabs[s.active].buf.find_all(s.find_query)
+                if matches.len() > 0 {
+                    let (line, col) = matches[0]
+                    s.tabs[s.active].buf.set_caret(line, col, false)
+                    s.tabs[s.active].buf.set_caret(line, col + s.find_query.len(), true)
+                    ensure_visible(mut s)
+                }
+            }
+        }
+        .FindNext => jump_to_match(mut s, true)
+        .FindPrev => jump_to_match(mut s, false)
+        .CloseFind => {
+            s.find_open = false
+            cmds.focus(editor_id())
+        }
+        .ReplaceInput { text } => s.replace_query = move text
+        .ReplaceAll => {
+            if has_tab(s) && !s.find_query.is_empty() {
+                let n = s.tabs[s.active].buf.replace_all(s.find_query, s.replace_query.clone())
+                s.status = "Replaced ${n} occurrence(s)"
+                ensure_visible(mut s)
+            }
+        }
+        .EscapeGlobal => {
+            if s.show_help {
+                s.show_help = false
+            } else if s.palette_open {
+                s.palette_open = false
+                cmds.focus(editor_id())
+            } else if s.find_open {
+                s.find_open = false
+                cmds.focus(editor_id())
+            }
+        }
+        .BottomTab { ix } => {
+            s.bottom_tab = ix
+            s.show_bottom = true
+            if ix == 1 { refresh_git(mut s) }
+        }
+        .RunInput { text } => s.run_input = move text
+        .RunCmd => {
+            let cmdline = s.run_input.trim()
+            if !cmdline.is_empty() { run_into_panel(mut s, cmdline) }
+        }
+        .GitRefresh => refresh_git(mut s)
+        .GitDiffPath { path } => {
+            s.git_output = git_diff(s.root, path)
+            s.git_is_diff = true
+            s.show_bottom = true
+            s.bottom_tab = 1
+            if s.git_output.is_empty() { s.git_output = "(no diff for ${path})" }
+            s.status = "Diff: ${path}"
+        }
+        .GitDiffActive => {
+            if has_tab(s) {
+                let path = s.tabs[s.active].path.clone()
+                cmds.send(.GitDiffPath { path })
+            }
+        }
+        .Agent(m) => {
+            let action = agent_panel_handle(mut s.agent, move m)
+            match move action {
+                .None => {}
+                .Send { ask } => agent_send_flow(mut s, ask)
+                .ApplyEdit => agent_apply_flow(mut s)
+                .ApproveCommand => {
+                    if !s.agent.proposal.valid {
+                        s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
+                        agent_panel_note(mut s.agent, s.status.clone())
+                        return move cmds
+                    }
+                    let cmdline = s.agent.proposal.command.clone()
+                    s.agent.proposal.has_command = false
+                    if !s.agent.proposal.has_edit { s.agent.has_proposal = false }
+                    agent_panel_note(mut s.agent, "Approved command: ${cmdline}")
+                    run_into_panel(mut s, cmdline)
+                }
+            }
+        }
+    }
+    move cmds
+}
+
+/// ASCII-lowercase copy (non-ASCII bytes pass through unchanged).
+priv fn proposal_lower(s: str) -> str {
+    let out: str = ""
+    let lower: str = "abcdefghijklmnopqrstuvwxyz"
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let k = (b - 'A').to_u64()
+            out.push(lower[k..k + 1])
+            i += 1
+        } else if b < 128 {
+            out.push(s[i..i + 1])
+            i += 1
+        } else {
+            let j: u64 = i + 1
+            while j < s.len() && !s.is_char_boundary(j) { j += 1 }
+            out.push(s[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+/// Proposal-path verification bounds (fail-closed). A canonical
+/// proposal path may have at most MAX_PROPOSAL_PATH_SEGMENTS
+/// segments, and one capture (or one Apply re-derivation) may spend
+/// at most MAX_PATH_PREFIX_LISTINGS directory listings across ALL
+/// its on-disk prefix searches combined (canonicalization plus the
+/// existence check), threaded through the recursion as a
+/// PathPrefixBudget. Depth alone does NOT bound that search:
+/// case-variant siblings branch it, and self-symlinks make the
+/// branches re-enter the same directory — with `a -> .` and
+/// `A -> .` in the workspace, a proposed a/a/a/.../x path matches
+/// two candidates at every segment, so an unbounded search does
+/// ~2^segments list_dir calls before the user ever sees Apply.
+/// Exhausting either bound marks the proposal invalid with a
+/// reason; it is never read as "missing" / known-empty.
+priv const MAX_PROPOSAL_PATH_SEGMENTS: u64 = 32
+priv const MAX_PATH_PREFIX_LISTINGS: u64 = 200
+
+priv struct PathPrefixBudget {
+    remaining: u64 = MAX_PATH_PREFIX_LISTINGS
+    /// Set when a search needed more than the budget (or a path
+    /// exceeded the segment cap): every result produced under this
+    /// budget is then meaningless and the caller must fail closed.
+    exceeded: bool = false
+}
+
+priv fn path_budget_reason(raw: str) -> str {
+    "path '${raw}' is too complex to verify safely (case-variant / symlink search budget exhausted)"
+}
+
+/// Lexically canonical workspace-relative form of an agent-proposed
+/// path as (path, ""), or (None, reason) when join_rel rejects it
+/// (absolute, escaping via "..", trailing separator, Windows/NTFS
+/// aliasing segment), it names the workspace root itself
+/// ("" / "." / "a/.."), or its canonical form exceeds
+/// MAX_PROPOSAL_PATH_SEGMENTS segments. Backslashes become "/",
+/// "./" and internal ".." resolve lexically. At capture this is
+/// further canonicalized to the on-disk / open-tab segment case
+/// (proposal_canonical_path) and stored back on the proposal; that
+/// stored form is then used for tab lookup, the
+/// existence/sensitive checks, the diff label, and the write, so the
+/// checked target and the written target are the same path.
+/// Residual: only ASCII case is folded. Unicode normalization
+/// (NFC vs NFD) and non-ASCII case folding are NOT canonicalized, so
+/// on a normalization-insensitive filesystem such a variant could
+/// still alias a file this code treats as distinct.
+priv fn canonical_proposal_path(root: str, raw: str) -> (Option<str>, str) {
+    let unsafe_reason = "path '${raw}' is not a safe workspace-relative path"
+    if raw.is_empty() { return (.None, unsafe_reason) }
+    if vein.core.join_rel(root, raw) is .None { return (.None, unsafe_reason) }
+    let canon = vein.core.normalize_path(raw)
+    if canon == "." || canon == ".." || canon.starts_with("../") {
+        return (.None, unsafe_reason)
+    }
+    if canon.split("/").len() > MAX_PROPOSAL_PATH_SEGMENTS {
+        return (.None,
+            "path '${raw}' has more than ${MAX_PROPOSAL_PATH_SEGMENTS} segments and is too deep to verify safely")
+    }
+    (.Some(canon), "")
+}
+
+/// On-disk paths of the entries in `dir` matching segment `seg`:
+/// the exact-case match first, then every ASCII case-insensitive
+/// match in listing order. Trying ALL of them matters when
+/// case-variant siblings coexist (empty "Src/" next to
+/// "src/bin.dat"): taking the first insensitive match can descend
+/// the wrong sibling, miss the real file, and report a binary as
+/// missing — a blind overwrite. Exact-first also keeps the common
+/// case ("src/bin.dat" proposed, "src" on disk) on the exact dir.
+priv fn path_candidates(s: State, dir: str, seg: str) -> Vec<str>
+    needs { std.sys.Fs }
+{
+    let exact: Vec<str> = []
+    let folded: Vec<str> = []
+    let want = proposal_lower(seg)
+    for e in list_dir(s.root, dir) {
+        if e.name == seg {
+            exact.push(e.path.clone())
+        } else if proposal_lower(e.name) == want {
+            folded.push(e.path.clone())
+        }
+    }
+    for i in 0..folded.len() { exact.push(folded[i].clone()) }
+    exact
+}
+
+/// Deepest on-disk prefix matching `parts` from segment `ix` under
+/// actual directory `dir` ("" = root), as (segments matched, actual
+/// path of that prefix). Every candidate at each segment is tried
+/// (exact first); the branch matching the most segments wins, ties
+/// keep the earlier (exact-preferred) candidate. A candidate that
+/// cannot be descended (a regular file shadowing a directory
+/// segment, say) simply matches no deeper segment, so the next
+/// sibling still gets its chance.
+///
+/// Total work is bounded by `budget`, NOT by depth: case-variant
+/// siblings branch the search and self-symlinks (`a -> .`, `A -> .`)
+/// make every branch re-enter the same directory, so depth alone
+/// still allows ~2^segments expansions. Each node expansion here
+/// spends one budget unit for its one list_dir call; every
+/// non-final candidate leads to a child expansion that spends a
+/// unit or trips the budget, and a final-segment candidate returns
+/// immediately, so candidate iterations are bounded by the same
+/// budget. When the budget runs out, `budget.exceeded` is set and
+/// the search unwinds at once; the returned pair is then
+/// meaningless and the caller must fail closed (proposal invalid),
+/// never treat it as "no match" / missing.
+priv fn path_actual_prefix(
+    s: State, move dir: str, parts: Vec<str>, ix: u64,
+    mut budget: PathPrefixBudget,
+) -> (u64, str) needs { std.sys.Fs }
+{
+    if ix >= parts.len() { return (ix, move dir) }
+    if budget.exceeded { return (ix, move dir) }
+    if budget.remaining == 0 {
+        budget.exceeded = true
+        return (ix, move dir)
+    }
+    budget.remaining -= 1
+    let best_depth = ix
+    let best_path = dir.clone()
+    let candidates = path_candidates(s, dir, parts[ix])
+    for i in 0..candidates.len() {
+        let cand = candidates[i].clone()
+        if ix + 1 == parts.len() { return (parts.len(), move cand) }
+        let (depth, actual) =
+            path_actual_prefix(s, cand, parts, ix + 1, mut budget)
+        if budget.exceeded { return (best_depth, best_path.clone()) }
+        if depth > best_depth {
+            best_depth = depth
+            best_path = move actual
+            if depth == parts.len() { return (depth, best_path.clone()) }
+        }
+    }
+    (best_depth, best_path.clone())
+}
+
+/// Actual on-disk workspace-relative path for canonical `path` when
+/// it exists under ASCII case-insensitive segment matching, else
+/// None. Any match at the final segment counts as existing. None
+/// means "missing" ONLY when `budget.exceeded` is still false;
+/// when the budget tripped, None means "unverified" and the caller
+/// must fail closed. A path over the segment cap trips the budget
+/// flag the same way (defense in depth: canonical_proposal_path
+/// already rejects those before any search).
+priv fn path_actual(s: State, path: str, mut budget: PathPrefixBudget)
+    -> Option<str> needs { std.sys.Fs }
+{
+    let parts = path.split("/")
+    if parts.len() > MAX_PROPOSAL_PATH_SEGMENTS {
+        budget.exceeded = true
+        return .None
+    }
+    let (depth, actual) = path_actual_prefix(s, "", parts, 0, mut budget)
+    if budget.exceeded { return .None }
+    if depth == parts.len() { .Some(move actual) } else { .None }
+}
+
+/// True when canonical `path` (workspace-relative) exists, matching
+/// EVERY segment case-insensitively (ASCII) against directory
+/// listings, trying every case-variant sibling (see
+/// path_candidates). Distinguishes "missing" (safe to create) from
+/// "exists but read_file refused it" (binary / over 2 MiB /
+/// unreadable: never overwrite blind) — including a case-variant
+/// target ("BIN.DAT" proposed, "bin.dat" on disk) that read_file
+/// misses on a case-sensitive filesystem but a case-insensitive one
+/// would happily overwrite. Host has no exists API; list_dir is it.
+/// False means "missing" ONLY when `budget.exceeded` is still
+/// false; on budget exhaustion the caller must fail closed, never
+/// treat the target as known-missing.
+priv fn path_exists(s: State, path: str, mut budget: PathPrefixBudget)
+    -> bool needs { std.sys.Fs }
+{
+    path_actual(s, path, mut budget).is_some()
+}
+
+/// `path` with each segment that exists on disk (ASCII
+/// case-insensitive match, deepest/exact-preferred branch — see
+/// path_actual_prefix) replaced by its actual on-disk name; the
+/// not-yet-existing tail keeps the proposed case. So "SRC/BIN.DAT"
+/// with only "src/bin.dat" on disk canonicalizes to "src/bin.dat",
+/// and "Src/new.txt" with both "Src/" and "src/" on disk stays
+/// "Src/new.txt" (exact segment wins the tie over the folded
+/// sibling). None when the search budget was exceeded (or the
+/// segment cap tripped): the path is then unverified and the
+/// caller must mark the proposal invalid, not fall back to the
+/// proposed spelling.
+priv fn disk_canonical_path(s: State, path: str, mut budget: PathPrefixBudget)
+    -> Option<str> needs { std.sys.Fs }
+{
+    let parts = path.split("/")
+    if parts.len() > MAX_PROPOSAL_PATH_SEGMENTS {
+        budget.exceeded = true
+        return .None
+    }
+    let (depth, actual) = path_actual_prefix(s, "", parts, 0, mut budget)
+    if budget.exceeded { return .None }
+    let out = move actual
+    for i in depth..parts.len() {
+        if !out.is_empty() { out.push("/") }
+        out.push(parts[i])
+    }
+    .Some(out)
+}
+
+/// (text, known) for the target on disk: known=false iff the file
+/// exists but read_file refused it, or the existence search
+/// exhausted its budget (unverified — never known-empty). Missing
+/// file, verified within budget, => ("", true).
+priv fn disk_text_of(s: State, path: str, mut budget: PathPrefixBudget)
+    -> (str, bool) needs { std.sys.Fs }
+{
+    match read_file(s.root, path) {
+        .Some(text) => (text, true)
+        .None => {
+            let exists = path_exists(s, path, mut budget)
+            if budget.exceeded || exists { ("", false) } else { ("", true) }
+        }
+    }
+}
+
+priv fn tab_index(s: State, path: str) -> i64 {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].path == path { return i.to_i64() }
+    }
+    -1
+}
+
+/// Full proposal canonicalization of a lexically canonical `path`:
+/// on-disk segment case (disk_canonical_path), then an open tab
+/// whose path differs only in ASCII case wins over the result, so a
+/// proposal for "A.TXT" against an unsaved "a.txt" tab — including a
+/// tab whose file is not on disk yet — captures its base from that
+/// buffer (the stale guard sees the unsaved text) and Apply updates
+/// that same tab instead of opening a case-variant duplicate.
+/// None when the on-disk search exhausted its budget: unverified,
+/// so the caller marks the proposal invalid (fail closed).
+priv fn proposal_canonical_path(
+    s: State, path: str, mut budget: PathPrefixBudget,
+) -> Option<str> needs { std.sys.Fs } {
+    let disk = match disk_canonical_path(s, path, mut budget) {
+        .Some(d) => d
+        .None => return .None
+    }
+    if tab_index(s, disk) >= 0 { return .Some(disk) }
+    let want = proposal_lower(disk)
+    for i in 0..s.tabs.len() {
+        if proposal_lower(s.tabs[i].path) == want {
+            return .Some(s.tabs[i].path.clone())
+        }
+    }
+    .Some(disk)
+}
+
+/// Mark the proposal invalid and clear its base snapshot, so Apply
+/// refuses it. An already-invalid proposal keeps its original
+/// reason (e.g. a malformed fence) instead of being re-labelled by
+/// a later capture/apply check.
+priv fn invalidate_proposal(mut s: State, reason: str) {
+    if s.agent.proposal.valid || s.agent.proposal.invalid_reason.is_empty() {
+        s.agent.proposal.invalid_reason = reason.clone()
+    }
+    s.agent.proposal.valid = false
+    s.proposal_base_path = ""
+    s.proposal_base = ""
+    s.proposal_disk_base = ""
+    s.proposal_base_known = false
+    s.proposal_disk_known = false
+    s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
+}
+
+/// Snapshot what the proposal was made against, so Apply can refuse
+/// if the file moved underneath it. Called when a proposal arrives.
+/// The proposal path is canonicalized HERE, once — lexically, then
+/// to on-disk / open-tab segment case — and stored back on the
+/// proposal, so every later step (tab lookup, existence and
+/// sensitive checks, diff label, write) sees the same form. A path
+/// join_rel rejects, a path over the segment cap, or a path whose
+/// on-disk verification exhausts the shared listing budget marks
+/// the proposal invalid at capture with a clear reason; Apply then
+/// refuses it like any invalid proposal. Budget exhaustion is
+/// never captured as a missing / known-empty base.
+priv fn capture_proposal_base(mut s: State) needs { std.sys.Fs } {
+    s.proposal_sensitive_armed = false
+    let raw = s.agent.proposal.path.clone()
+    let (lexical_opt, reject_reason) = canonical_proposal_path(s.root, raw)
+    let lexical = match lexical_opt {
+        .Some(canon) => canon
+        .None => {
+            invalidate_proposal(mut s, reject_reason)
+            return
+        }
+    }
+    // One budget for the whole capture: canonicalization and the
+    // existence check below share it, so their combined list_dir
+    // work is bounded, not each search separately.
+    let budget = PathPrefixBudget {}
+    let path = match proposal_canonical_path(s, lexical, mut budget) {
+        .Some(p) => p
+        .None => {
+            invalidate_proposal(mut s, path_budget_reason(raw))
+            return
+        }
+    }
+    s.agent.proposal.path = path.clone()
+    s.proposal_base_path = path.clone()
+    let (disk, disk_known) = disk_text_of(s, path, mut budget)
+    if budget.exceeded {
+        invalidate_proposal(mut s, path_budget_reason(raw))
+        return
+    }
+    s.proposal_disk_base = move disk
+    s.proposal_disk_known = disk_known
+    let ix = tab_index(s, path)
+    if ix >= 0 {
+        s.proposal_base = s.tabs[ix.to_u64()].buf.text()
+        s.proposal_base_known = true
+    } else {
+        s.proposal_base = s.proposal_disk_base.clone()
+        s.proposal_base_known = disk_known
+    }
+}
+
+/// Sensitive for the Apply confirm gate: lexical classification of
+/// the canonical path OR the symlink-resolved target (host), so
+/// "link/hooks/pre-commit" with link -> .git still confirms.
+priv fn proposal_is_sensitive(s: State, path: str) -> bool needs { std.sys.Fs } {
+    vein.core.is_sensitive_path(path) || resolved_is_sensitive(s.root, path)
+}
+
+/// Pure Apply gate, extracted for headless tests. `current` is the
+/// text now (buffer if tab open, else disk); *_known=false means
+/// exists-but-unreadable. Order: invalid > unreadable > stale >
+/// sensitive-confirm > proceed.
+@derive(Copy, Eq)
+pub enum ApplyDecision {
+    Proceed
+    Invalid
+    Unreadable
+    Stale
+    SensitiveConfirm
+}
+
+pub fn apply_decision(
+    valid: bool,
+    base_known: bool,
+    base: str,
+    current_known: bool,
+    current: str,
+    sensitive: bool,
+    armed: bool,
+) -> ApplyDecision {
+    if !valid { return .Invalid }
+    if !base_known || !current_known { return .Unreadable }
+    if current != base { return .Stale }
+    if sensitive && !armed { return .SensitiveConfirm }
+    .Proceed
+}
+
+/// Replace a buffer's whole text as ONE undo step (select_all pushes
+/// no undo entry; insert pushes exactly one), caret restored clamped.
+/// Caller marks saved after the write succeeds.
+pub fn apply_text_to_buffer(mut buf: vein.core.Buffer, text: str) {
+    let (line, col) = buf.caret()
+    buf.select_all()
+    buf.insert(text.clone())
+    buf.set_caret(line, col, false)
+}
+
+priv fn agent_send_flow(mut s: State, ask: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+{
+    let cfg = load_agent_config()
+    if !vein.core.config_ready(cfg) {
+        s.agent.busy = false
+        agent_panel_note(mut s.agent,
+            "Agent not configured. Set VEIN_AGENT_BASE_URL, VEIN_AGENT_MODEL and VEIN_AGENT_API_KEY, or ~/.config/vein/config (base_url/model/api_key).")
+        s.status = "Agent not configured"
+        return
+    }
+    let path = if has_tab(s) { s.tabs[s.active].path.clone() } else { "" }
+    let file_text = if has_tab(s) { s.tabs[s.active].buf.text() } else { "" }
+    let selection = if has_tab(s) { s.tabs[s.active].buf.selected_text() } else { "" }
+    // v0.1 is synchronous: the UI freezes during the request (the panel's
+    // busy flag is set, but no frame renders until the reply lands).
+    // ui.inbox / a worker thread is the planned fix.
+    let reply = agent_ask(cfg, vein.core.system_prompt(),
+        vein.core.user_prompt(path, file_text, selection, ask))
+    agent_panel_on_reply(mut s.agent, reply)
+    if s.agent.has_proposal && s.agent.proposal.has_edit {
+        capture_proposal_base(mut s)
+        s.agent.diff_text = vein.core.unified_diff(
+            s.proposal_base, s.agent.proposal.new_text, s.agent.proposal.path)
+        if !s.agent.proposal.valid {
+            s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
+            agent_panel_note(mut s.agent, s.status.clone())
+            return
+        }
+        s.agent.sensitive = proposal_is_sensitive(s, s.agent.proposal.path)
+        if s.agent.sensitive {
+            agent_panel_note(mut s.agent,
+                "Sensitive path ${s.agent.proposal.path} — Apply will ask for a second click to confirm.")
+        }
+    }
+    s.status = s.agent.status.clone()
+}
+
+priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
+    if !s.agent.has_proposal || !s.agent.proposal.has_edit { return }
+    // Canonicalized once at capture; re-deriving here (lexical, then
+    // on-disk / open-tab case) is a guard against a proposal that
+    // never went through capture, and against a case-variant tab or
+    // file appearing since capture: either way the re-derived path
+    // then differs from the captured base path, so Apply refuses
+    // below instead of writing an alias of the checked target. The
+    // re-derivation runs under the same segment cap and one shared
+    // listing budget as capture (canonicalization + existence
+    // checks combined); exhausting it — e.g. self-symlinks planted
+    // since capture — marks the proposal invalid and refuses here,
+    // never treating the target as missing/known-empty.
+    let raw = s.agent.proposal.path.clone()
+    let (lexical_opt, reject_reason) = canonical_proposal_path(s.root, raw)
+    let lexical = match lexical_opt {
+        .Some(canon) => canon
+        .None => {
+            s.proposal_sensitive_armed = false
+            invalidate_proposal(mut s, reject_reason)
+            agent_panel_note(mut s.agent, s.status.clone())
+            return
+        }
+    }
+    let budget = PathPrefixBudget {}
+    let path = match proposal_canonical_path(s, lexical, mut budget) {
+        .Some(p) => p
+        .None => {
+            s.proposal_sensitive_armed = false
+            invalidate_proposal(mut s, path_budget_reason(raw))
+            agent_panel_note(mut s.agent, s.status.clone())
+            return
+        }
+    }
+    let sensitive = proposal_is_sensitive(s, path)
+    let ix = tab_index(s, path)
+    // Current buffer-or-disk text, plus current disk text (an external
+    // edit under an open tab must also block the overwrite).
+    let (disk_now, disk_known) = disk_text_of(s, path, mut budget)
+    if budget.exceeded {
+        s.proposal_sensitive_armed = false
+        invalidate_proposal(mut s, path_budget_reason(raw))
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    let current = if ix >= 0 { s.tabs[ix.to_u64()].buf.text() } else { disk_now.clone() }
+    let current_known = if ix >= 0 { true } else { disk_known }
+    let base_matches_path = s.proposal_base_path == path
+    let decision = apply_decision(
+        s.agent.proposal.valid,
+        base_matches_path && s.proposal_base_known,
+        s.proposal_base, current_known, current,
+        sensitive, s.proposal_sensitive_armed)
+    let disk_decision = apply_decision(
+        s.agent.proposal.valid,
+        base_matches_path && s.proposal_disk_known,
+        s.proposal_disk_base, disk_known, disk_now,
+        false, true)
+    let refuse = ""
+    if decision is .Invalid || disk_decision is .Invalid {
+        refuse = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
+    } else if decision is .Unreadable || disk_decision is .Unreadable {
+        refuse = "Refused: ${path} exists but is unreadable, binary, or over 2 MB — not overwriting it. Re-ask the agent."
+    } else if decision is .Stale || disk_decision is .Stale {
+        refuse = "Refused: ${path} changed since the proposal — re-ask the agent."
+    }
+    if !refuse.is_empty() {
+        s.proposal_sensitive_armed = false
+        s.status = move refuse
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    if decision is .SensitiveConfirm {
+        s.proposal_sensitive_armed = true
+        s.status = "Sensitive path ${path} — click Apply again to confirm"
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    let result = vein.core.apply_proposed(current, s.agent.proposal.new_text)
+    if !result.ok {
+        s.status = "Proposal rejected by guard: ${result.error}"
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    // Pre-apply state for the non-open-tab undo below: only a file
+    // that already existed with known text gets an undo step back to
+    // that text. A brand-new file plain-opens (undoing to "" would
+    // not un-create it, so offering that undo would mislead). This
+    // existence check shares the Apply budget; if it exhausts the
+    // budget the target is unverified, so refuse before writing
+    // rather than treating it as brand-new.
+    let existed_before = ix < 0 && path_exists(s, path, mut budget)
+    if budget.exceeded {
+        s.proposal_sensitive_armed = false
+        invalidate_proposal(mut s, path_budget_reason(raw))
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    let pre_apply = disk_now.clone()
+    // Write first: on failure the buffer is untouched.
+    if !write_file(s.root, path, result.text) {
+        s.status = "Could not write ${path}"
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    if ix >= 0 {
+        apply_text_to_buffer(mut s.tabs[ix.to_u64()].buf, result.text)
+        s.tabs[ix.to_u64()].buf.mark_saved()
+        s.active = ix.to_u64()
+        ensure_visible(mut s)
+    } else if existed_before && disk_known {
+        // Open with the apply as ONE undo step: buffer starts at the
+        // pre-apply text, select_all+insert replaces it, mark_saved
+        // records the written text as the saved state.
+        let buf = vein.core.Buffer.from_text(pre_apply)
+        apply_text_to_buffer(mut buf, result.text)
+        buf.mark_saved()
+        s.tabs.push(Tab { path: path.clone(), buf: move buf })
+        s.active = s.tabs.len() - 1
+        ensure_visible(mut s)
+    } else if !open_path(mut s, path) {
+        s.status = "Applied edit to ${path}, but could not open it (binary or over 2 MB?)"
+        agent_panel_note(mut s.agent, s.status.clone())
+    }
+    s.agent.proposal.has_edit = false
+    s.agent.diff_text = ""
+    s.proposal_sensitive_armed = false
+    s.proposal_base_path = ""
+    if !s.agent.proposal.has_command { s.agent.has_proposal = false }
+    agent_panel_note(mut s.agent, "Applied edit to ${path}")
+    if s.status.starts_with("Applied edit to") == false {
+        s.status = "Applied agent edit: ${path}"
+    }
+}
+
+priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
+    if name == "Save file" {
+        cmds.send(.Save)
+    } else if name == "Close tab" {
+        cmds.send(.CloseActive)
+    } else if name == "Find in file" {
+        cmds.send(.OpenFind)
+    } else if name == "Toggle file tree" {
+        s.show_tree = !s.show_tree
+    } else if name == "Toggle bottom panel" {
+        cmds.send(.ToggleBottom)
+    } else if name == "Toggle agent panel" {
+        cmds.send(.ToggleAgent)
+    } else if name == "Run command" {
+        s.show_bottom = true
+        s.bottom_tab = 0
+        cmds.focus(run_field_id())
+    } else if name == "Git status" {
+        s.show_bottom = true
+        s.bottom_tab = 1
+        refresh_git(mut s)
+    } else if name == "Open workspace folder" {
+        s.show_tree = true
+        cmds.focus(workspace_field_id())
+    } else if name == "Keyboard shortcuts" {
+        s.show_help = true
+    }
+}
+
+priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, mut cmds: ui.Cmds<Msg>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
+    if cmd {
+        match key {
+            .Char { ch } => {
+                if ch == 115 { cmds.send(.Save) }
+                else if ch == 119 { cmds.send(.CloseActive) }
+                else if ch == 112 && shift { cmds.send(.OpenCommands) }
+                else if ch == 112 { cmds.send(.OpenPalette) }
+                else if ch == 102 { cmds.send(.OpenFind) }
+                else if ch == 98 { s.show_tree = !s.show_tree }
+                else if ch == 106 { cmds.send(.ToggleBottom) }
+                else if ch == 108 { cmds.send(.ToggleAgent) }
+                else if ch == 47 { s.show_help = !s.show_help }
+                else if has_tab(s) && ch == 97 { s.tabs[s.active].buf.select_all() }
+                // Editor clipboard (Cmd/Ctrl+C/X/V) BLOCKED upstream,
+                // not faked: ui.Effect (pkg/ui/app.blood) has no
+                // clipboard variant and ui.run's on/draw callbacks get
+                // no ui.Window handle, while the only clipboard API is
+                // Window.clipboard_read/write (pkg/ui/window/core.blood,
+                // needs WindowHost + handle). Text fields get system
+                // clipboard via the engine's field sync; the editor
+                // surface cannot until ui exposes an Effect or passes
+                // the Window to callbacks. Same for dirty-quit: ui.run
+                // / Window.run_with (pkg/ui/window/run.blood) have no
+                // close-request/on_quit hook — EV_QUIT ends the loop
+                // and state is moved in, so unsaved tabs cannot veto
+                // or even be inspected on window close. Run-command
+                // timeout likewise lives in host.blood's run_command
+                // (std.sys.Process.run_status takes no timeout).
+                else if has_tab(s) && ch == 122 && shift { let _ = s.tabs[s.active].buf.redo() }
+                else if has_tab(s) && ch == 122 { let _ = s.tabs[s.active].buf.undo() }
+                else if has_tab(s) && ch == 121 { let _ = s.tabs[s.active].buf.redo() }
+            }
+            .Home => if has_tab(s) { s.tabs[s.active].buf.set_caret(0, 0, shift) }
+            .End => if has_tab(s) {
+                let last = s.tabs[s.active].buf.line_count() - 1
+                s.tabs[s.active].buf.set_caret(last, s.tabs[s.active].buf.line(last).len(), shift)
+            }
+            .Left => if has_tab(s) { s.tabs[s.active].buf.home(shift) }
+            .Right => if has_tab(s) { s.tabs[s.active].buf.end_key(shift) }
+            _ => {}
+        }
+        ensure_visible(mut s)
+        return
+    }
+    match key {
+        .Enter => if has_tab(s) { s.tabs[s.active].buf.newline() }
+        .Backspace => if has_tab(s) { s.tabs[s.active].buf.backspace() }
+        .Delete => if has_tab(s) { s.tabs[s.active].buf.delete_forward() }
+        .Tab => if has_tab(s) && !shift { s.tabs[s.active].buf.insert("    ") }
+        .Space => if has_tab(s) { s.tabs[s.active].buf.insert(" ") }
+        .Left => if has_tab(s) { s.tabs[s.active].buf.move_left(shift) }
+        .Right => if has_tab(s) { s.tabs[s.active].buf.move_right(shift) }
+        .Up => if has_tab(s) { s.tabs[s.active].buf.move_up(shift) }
+        .Down => if has_tab(s) { s.tabs[s.active].buf.move_down(shift) }
+        .Home => if has_tab(s) { s.tabs[s.active].buf.home(shift) }
+        .End => if has_tab(s) { s.tabs[s.active].buf.end_key(shift) }
+        .PageUp => if has_tab(s) {
+            let (line, col) = s.tabs[s.active].buf.caret()
+            let page = if s.visible_lines > 2 { s.visible_lines - 2 } else { 10 }
+            s.tabs[s.active].buf.set_caret(if line >= page { line - page } else { 0 }, col, shift)
+        }
+        .PageDown => if has_tab(s) {
+            let (line, col) = s.tabs[s.active].buf.caret()
+            let page = if s.visible_lines > 2 { s.visible_lines - 2 } else { 10 }
+            s.tabs[s.active].buf.set_caret(line + page, col, shift)
+        }
+        .Escape => {
+            if s.show_help { s.show_help = false }
+            else if s.find_open { s.find_open = false }
+            else if has_tab(s) {
+                let (line, col) = s.tabs[s.active].buf.caret()
+                s.tabs[s.active].buf.set_caret(line, col, false)
+            }
+        }
+        _ => {}
+    }
+    ensure_visible(mut s)
+}
+
+// ---------------------------------------------------------------- draw
+
+@derive(Copy)
+priv struct Styles {
+    plain: ui.StyleId
+    keyword: ui.StyleId
+    str_: ui.StyleId
+    comment: ui.StyleId
+    number: ui.StyleId
+    type_: ui.StyleId
+    punct: ui.StyleId
+    caret: ui.StyleId
+    selection: ui.StyleId
+    find: ui.StyleId
+    gutter: ui.StyleId
+}
+
+// Palette + shared styles + motif live in theme.blood (vein_styles).
+
+priv fn kind_style(st: Styles, kind: vein.core.SpanKind) -> ui.StyleId {
+    match kind {
+        .Plain => st.plain
+        .Keyword => st.keyword
+        .Str => st.str_
+        .Comment => st.comment
+        .Number => st.number
+        .Type => st.type_
+        .Punct => st.punct
+    }
+}
+
+/// Smallest char boundary >= col (clamped to len). Every cut fed to
+/// line slicing in draw_line goes through this: caret+1, selection,
+/// find and span edges must never split a multi-byte char
+/// (utf8_boundary trap).
+pub fn ceil_char_boundary(text: str, col: u64) -> u64 {
+    let c = if col > text.len() { text.len() } else { col }
+    while c < text.len() && !text.is_char_boundary(c) { c += 1 }
+    c
+}
+
+priv fn draw_line(
+    s: State,
+    mut v: ui.View<Msg>,
+    line_ix: u64,
+    vis_ix: u64,
+    st: Styles,
+    matches: Vec<(u64, u64)>,
+) {
+    let tab = s.active
+    let text = s.tabs[tab].buf.line(line_ix)
+    let ext = vein.core.ext_of(s.tabs[tab].path)
+    let spans = vein.core.highlight_line(text, ext)
+    let (caret_line, caret_col) = s.tabs[tab].buf.caret()
+    let sel = s.tabs[tab].buf.selection()
+    v.row_at("line", vis_ix, ui.Box { h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: 52.0 }, .Fixed { pt: 18.0 }, st.gutter)
+        // Boundary-split rendering: span edges + caret + selection + find
+        // edges on this line, so each segment has exactly one style.
+        let cuts: Vec<u64> = [0, text.len()]
+        for sp in spans {
+            cuts.push(sp.start)
+            cuts.push(sp.end)
+        }
+        if caret_line == line_ix {
+            cuts.push(caret_col)
+            if caret_col < text.len() { cuts.push(caret_col + 1) }
+        }
+        let sel_lo = text.len()
+        let sel_hi = 0
+        let has_sel = false
+        if sel is .Some(((sl, sc), (el, ec))) {
+            if line_ix >= sl && line_ix <= el {
+                has_sel = true
+                sel_lo = if line_ix == sl { sc } else { 0 }
+                sel_hi = if line_ix == el { ec } else { text.len() }
+                cuts.push(sel_lo)
+                cuts.push(sel_hi)
+            }
+        }
+        for m in matches {
+            if m.0 == line_ix {
+                cuts.push(m.1)
+                let end = m.1 + s.find_query.len()
+                cuts.push(if end <= text.len() { end } else { text.len() })
+            }
+        }
+        for i in 0..cuts.len() { cuts[i] = ceil_char_boundary(text, cuts[i]) }
+        cuts.sort()
+        let seg: u64 = 0
+        let prev = 0
+        let first = true
+        for cut in cuts {
+            if first {
+                first = false
+                prev = cut
+                continue
+            }
+            if cut == prev { continue }
+            let a = prev
+            let b = cut
+            prev = cut
+            if a >= b || a >= text.len() { continue }
+            let bb = if b <= text.len() { b } else { text.len() }
+            let piece = text[a..bb].clone().replace("\t", "    ")
+            let style = segment_style(st, spans, a, line_ix, caret_line, caret_col,
+                has_sel, sel_lo, sel_hi, matches, s.find_query.len())
+            v.text("s${seg}", piece, style)
+            seg += 1
+        }
+        if caret_line == line_ix && caret_col >= text.len() {
+            v.text("caret-eol", " ", st.caret)
+        } else if text.is_empty() {
+            v.text("empty", " ", st.plain)
+        }
+    }
+}
+
+priv fn segment_style(
+    st: Styles,
+    spans: Vec<vein.core.Span>,
+    at: u64,
+    line_ix: u64,
+    caret_line: u64,
+    caret_col: u64,
+    has_sel: bool,
+    sel_lo: u64,
+    sel_hi: u64,
+    matches: Vec<(u64, u64)>,
+    find_len: u64,
+) -> ui.StyleId {
+    if line_ix == caret_line && at == caret_col { return st.caret }
+    if has_sel && at >= sel_lo && at < sel_hi { return st.selection }
+    if find_len > 0 {
+        for m in matches {
+            if m.0 == line_ix && at >= m.1 && at < m.1 + find_len { return st.find }
+        }
+    }
+    for sp in spans {
+        if at >= sp.start && at < sp.end { return kind_style(st, sp.kind) }
+    }
+    st.plain
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let th = vein_styles(mut v)
+    let mono = th_mono_font()
+    let measured = v.measure_text("MMMMMMMMMM", mono)
+    let char_w = if measured > 10.0 { measured / 10.0 } else { 7.8 }
+    let win_h = v.height()
+
+    let gutter_font = ui.Font.aligned(12.0, ui.FACE_MONO, .Right)
+    let st = Styles {
+        plain: v.style(ui.Style { color: .Some(th_syn_plain()), font: mono, pad: ui.Insets.zero() })
+        keyword: v.style(ui.Style {
+            color: .Some(th_syn_keyword()), font: mono, pad: ui.Insets.zero(),
+        })
+        str_: v.style(ui.Style {
+            color: .Some(th_syn_string()), font: mono, pad: ui.Insets.zero(),
+        })
+        comment: v.style(ui.Style {
+            color: .Some(th_syn_comment()), font: mono, pad: ui.Insets.zero(),
+        })
+        number: v.style(ui.Style {
+            color: .Some(th_syn_number()), font: mono, pad: ui.Insets.zero(),
+        })
+        type_: v.style(ui.Style {
+            color: .Some(th_syn_type()), font: mono, pad: ui.Insets.zero(),
+        })
+        punct: v.style(ui.Style {
+            color: .Some(th_syn_punct()), font: mono, pad: ui.Insets.zero(),
+        })
+        // Caret: bright blood block, near-black glyph (6.1:1).
+        caret: v.style(ui.Style {
+            bg: .Some(th_accent_bright()),
+            color: .Some(th_on_bright()),
+            font: mono, pad: ui.Insets.zero(),
+        })
+        // Selection: translucent blood red over the editor bg.
+        selection: v.style(ui.Style {
+            bg: .Some(th_accent().with_alpha(0.38)),
+            color: .Some(th_text()), font: mono, pad: ui.Insets.zero(),
+        })
+        // Find match: amber with dark text — never confused with the
+        // red selection (8.4:1).
+        find: v.style(ui.Style {
+            bg: .Some(th_find_bg()),
+            color: .Some(th_on_find()),
+            font: mono, pad: ui.Insets.zero(),
+        })
+        gutter: v.style(ui.Style {
+            color: .Some(th_gutter()), font: gutter_font, pad: ui.Insets.zero(),
+        })
+    }
+
+    // Global shortcuts (editor on_input sees chords first when focused;
+    // these cover fields/buttons). Ctrl maps to cmd on Linux/Windows.
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
+    v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseActive)
+    v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true }, .OpenPalette)
+    v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, .OpenCommands)
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind)
+    v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
+    v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
+    v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
+    v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleHelp)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeGlobal)
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: th.root }) { mut v =>
+        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            // ---- top bar
+            v.row("topbar", ui.Box {
+                h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center, style: th.bar,
+            }) { mut v =>
+                vein_logo(mut v, th)
+                v.text("rootpath", s.root, th.mono_muted)
+                v.space()
+                v.button_styled("btn-tree", "Tree", th.ghost_btn, .ToggleTree)
+                v.button_styled("btn-pal", "Open…", th.secondary_btn, .OpenPalette)
+                v.button_styled("btn-save", "Save", th.primary_btn, .Save)
+                v.button_styled("btn-bottom", "Panel", th.ghost_btn, .ToggleBottom)
+                v.button_styled("btn-agent", "● Agent", th.secondary_btn, .ToggleAgent)
+                v.button_styled("btn-help", "?", th.ghost_btn, .ToggleHelp)
+            }
+            // ---- body
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                if s.show_tree {
+                    draw_tree(s, mut v, th)
+                }
+                v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    draw_tabs(s, mut v, th)
+                    if s.confirm_close >= 0 && s.confirm_close.to_u64() < s.tabs.len() {
+                        let ix = s.confirm_close.to_u64()
+                        v.row("confirm", ui.Box {
+                            h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, style: th.panel,
+                        }) { mut v =>
+                            v.text("qdot", "●", th.dirty_dot)
+                            v.text("q", "Unsaved changes in ${s.tabs[ix].path} — close anyway?", th.text)
+                            v.button_styled("saveclose", "Save & close", th.primary_btn, .SaveAndClose)
+                            v.button_styled("discard", "Discard", th.secondary_btn, .ConfirmClose)
+                            v.button_styled("keep", "Keep editing", th.ghost_btn, .CancelClose)
+                        }
+                    }
+                    if s.find_open {
+                        draw_find(s, mut v, th)
+                    }
+                    draw_editor(s, mut v, th, st, char_w, win_h)
+                    if s.show_bottom {
+                        draw_bottom(s, mut v, th)
+                    }
+                }
+                if s.show_agent {
+                    v.col("agent", ui.Box { w: .Fixed { pt: 330.0 }, h: .Fill }) { mut v =>
+                        v.scope("panel", { move m => .Agent(m) }, { mut v =>
+                            agent_panel_draw(s.agent, mut v)
+                        })
+                    }
+                }
+            }
+            // ---- status bar
+            v.row("statusbar", ui.Box {
+                h: .Fixed { pt: 26.0 }, gap: 12.0, align: .Center, style: th.status_bar,
+            }) { mut v =>
+                if has_tab(s) {
+                    let (line, col) = s.tabs[s.active].buf.caret()
+                    v.text("pos", "${s.tabs[s.active].path}  Ln ${line + 1}, Col ${col + 1}", th.mono_small)
+                    if s.tabs[s.active].buf.dirty() {
+                        v.text("dirty", "● unsaved", th.dirty_dot)
+                    }
+                } else {
+                    v.text("pos", "No file open — Ctrl/Cmd+P to quick-open", th.mono_small)
+                }
+                if !s.branch.is_empty() {
+                    v.text("branch", "branch: ${s.branch}", th.mono_small)
+                }
+                v.space()
+                v.text("status", s.status, th.mono_small)
+                v.text("hint", "Cmd/Ctrl+/ shortcuts", th.mono_small)
+            }
+        }
+        if s.palette_open {
+            draw_palette(s, mut v, th)
+        }
+        if s.show_help {
+            draw_help(mut v, th)
+        }
+    }
+}
+
+priv fn draw_tree(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.col("tree", ui.Box {
+        w: .Fixed { pt: 248.0 }, h: .Fill, gap: 6.0, style: th.sidebar,
+    }) { mut v =>
+        v.row("treehead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text("title", "EXPLORER", th.label)
+            v.space()
+            v.button_styled("refresh", "Refresh", th.ghost_btn, .RefreshTree)
+        }
+        v.row("wsrow", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.field("ws", "Workspace folder", s.workspace_input,
+                ui.FieldSpec { h: .Fixed { pt: 30.0 } }) { move t =>
+                .WorkspaceInput { text: move t }
+            }
+            v.on_key(.Enter, ui.Mods {}, .OpenWorkspace)
+            v.button_styled("openws", "Open", th.secondary_btn, .OpenWorkspace)
+        }
+        v.scroll("treescroll", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            if s.tree.len() == 0 {
+                v.text("empty", "No entries. Check the folder path above.", th.muted)
+            }
+            for i in 0..s.tree.len() {
+                let e = s.tree[i]
+                v.row_at("entry", i, ui.Box {
+                    h: .Fixed { pt: 22.0 }, gap: 5.0, align: .Center, style: th.tree_row,
+                }) { mut v =>
+                    v.on_click(.TreeClick { ix: i })
+                    v.spacer("indent", .Fixed { pt: 2.0 + e.depth.to_f32() * 14.0 },
+                        .Fixed { pt: 1.0 })
+                    if e.is_dir {
+                        v.text("marker", if e.expanded { "▾" } else { "▸" }, th.dir_marker)
+                    } else {
+                        v.text("marker", "●", th_dot_style(th, e.name))
+                    }
+                    v.text("name", e.name, if e.is_dir { th.text } else { th.muted })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_tabs(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.row("tabs", ui.Box {
+        h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center, style: th.bar,
+    }) { mut v =>
+        if s.tabs.len() == 0 {
+            v.text("none", "vein.code — the lightweight agentic IDE written in Blood", th.muted)
+        }
+        for i in 0..s.tabs.len() {
+            let name = vein.core.base_name(s.tabs[i].path)
+            v.row_at("tab", i, ui.Box { w: .Hug, gap: 1.0, align: .Center }) { mut v =>
+                if s.tabs[i].buf.dirty() {
+                    v.text("dot", "●", th.dirty_dot)
+                } else {
+                    v.text("dot", "●", th_dot_style(th, name))
+                }
+                if i == s.active {
+                    v.button_styled("open", name, th.active_tab, .TabClick { ix: i })
+                } else {
+                    v.button_styled("open", name, th.inactive_tab, .TabClick { ix: i })
+                }
+                v.button_styled("close", "×", th.ghost_btn, .TabClose { ix: i })
+            }
+        }
+        v.space()
+    }
+}
+
+priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.row("find", ui.Box {
+        h: .Fixed { pt: 40.0 }, gap: 6.0, align: .Center, style: th.panel,
+    }) { mut v =>
+        v.text("flabel", "FIND", th.label)
+        v.field("query", "Find in file", s.find_query,
+            ui.FieldSpec { w: .Fixed { pt: 260.0 }, h: .Fixed { pt: 30.0 } }) { move t =>
+            .FindQuery { text: move t }
+        }
+        v.on_key(.Enter, ui.Mods {}, .FindNext)
+        v.on_key(.Enter, ui.Mods { shift: true }, .FindPrev)
+        v.on_key(.Escape, ui.Mods {}, .CloseFind)
+        let count = if has_tab(s) && !s.find_query.is_empty() {
+            s.tabs[s.active].buf.find_all(s.find_query).len()
+        } else { 0 }
+        v.text("count", "${count} matches", th.amber)
+        v.button_styled("next", "Next ↓", th.secondary_btn, .FindNext)
+        v.button_styled("prev", "Prev ↑", th.secondary_btn, .FindPrev)
+        v.field("replace", "Replace with", s.replace_query,
+            ui.FieldSpec { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 30.0 } }) { move t =>
+            .ReplaceInput { text: move t }
+        }
+        v.button_styled("replaceall", "Replace all", th.primary_btn, .ReplaceAll)
+        v.button_styled("close", "×", th.ghost_btn, .CloseFind)
+        v.space()
+    }
+}
+
+priv fn draw_editor(
+    s: State,
+    mut v: ui.View<Msg>,
+    th: VeinStyles,
+    st: Styles,
+    char_w: f32,
+    win_h: f32,
+) {
+    v.col("editor", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: th.editor }) { mut v =>
+        if !has_tab(s) {
+            // Empty state: branching-vein motif + logo + the three keys
+            // that matter. Static canvas, no animation.
+            v.col("welcome", ui.Box { gap: 10.0, align: .Center, style: th.editor }) { mut v =>
+                v.spacer("top", .Fill, .Fixed { pt: 36.0 })
+                vein_branches(mut v, "veins", 520.0, 230.0)
+                vein_logo(mut v, th)
+                v.text("tag", "the lightweight agentic IDE written in Blood", th.muted)
+                v.text("w1", "Open a file from the tree, or press Ctrl/Cmd+P.", th.text)
+                v.text("w2", "Ctrl/Cmd+Shift+P lists commands. Ctrl/Cmd+L opens the agent.", th.muted)
+                v.text("w3", "The agent proposes edits as diffs — nothing is written without Apply.", th.muted)
+            }
+        } else {
+            let chrome = 38.0 + 36.0 + 26.0
+                + (if s.show_bottom { 224.0 } else { 0.0 })
+                + (if s.find_open { 40.0 } else { 0.0 })
+                + (if s.confirm_close >= 0 { 40.0 } else { 0.0 })
+            let avail = win_h - chrome
+            let count = if avail > 90.0 { (avail / 18.0).to_u64() } else { 10 }
+            let tab = s.active
+            let scroll = s.tabs[tab].scroll
+            let total = s.tabs[tab].buf.line_count()
+            let matches = if s.find_open && !s.find_query.is_empty() {
+                s.tabs[tab].buf.find_all(s.find_query)
+            } else {
+                let empty: Vec<(u64, u64)> = []
+                empty
+            }
+            for vis in 0..count {
+                let line_ix = scroll + vis
+                if line_ix >= total { break }
+                draw_line(s, mut v, line_ix, vis, st, matches)
+            }
+        }
+    }
+    // Raw input on the editor container: Down captures + focuses it.
+    v.on_input({ move e =>
+        let x = e.x
+        let y = e.y
+        let mods = e.mods
+        let rect_h = e.rect.h
+        match e.kind {
+            .Text { text } => .Send(.EditorText { text: move text })
+            .Key { key, repeat: _ } => .Send(.EditorKey {
+                key, shift: mods.shift, cmd: mods.cmd || mods.ctrl, rect_h,
+            })
+            .Down { button, clicks: _ } => if button is .Left {
+                .Send(.EditorClick { x, y, shift: mods.shift, char_w, rect_h })
+            } else { .Pass }
+            .Wheel { dx: _, dy, precise: _ } => .Send(.EditorWheel { dy, rect_h })
+            _ => .Pass
+        }
+    })
+}
+
+priv fn draw_bottom(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.col("bottom", ui.Box {
+        h: .Fixed { pt: 224.0 }, gap: 6.0, style: th.panel,
+    }) { mut v =>
+        v.row("bottomhead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.button_styled("tab-run", "▶ RUN",
+                if s.bottom_tab == 0 { th.active_tab } else { th.ghost_btn },
+                .BottomTab { ix: 0 })
+            v.button_styled("tab-git", "GIT",
+                if s.bottom_tab == 1 { th.active_tab } else { th.ghost_btn },
+                .BottomTab { ix: 1 })
+            v.space()
+            v.button_styled("close", "×", th.ghost_btn, .ToggleBottom)
+        }
+        if s.bottom_tab == 0 {
+            v.row("runrow", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.field("cmd", "Command (runs in workspace)", s.run_input,
+                    ui.FieldSpec { h: .Fixed { pt: 30.0 } }) { move t =>
+                    .RunInput { text: move t }
+                }
+                v.on_key(.Enter, ui.Mods {}, .RunCmd)
+                v.button_styled("run", "▶ Run", th.primary_btn, .RunCmd)
+            }
+            v.scroll("runscroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                if s.run_output.is_empty() {
+                    v.text("hint", "Runs exactly what you type, in the workspace. Not a PTY in v0.1.", th.mono_muted)
+                }
+                let lines = s.run_output.split("\n")
+                for i in 0..lines.len() {
+                    if i >= 400 { break }
+                    // Semantic exit colour; the [exit N] text carries
+                    // the meaning without relying on colour alone.
+                    let line_style = if lines[i].starts_with("[exit 0]") {
+                        th.add
+                    } else if lines[i].starts_with("[exit ") {
+                        th.remove
+                    } else if lines[i].starts_with("$ ") {
+                        th.amber
+                    } else {
+                        th.mono
+                    }
+                    v.item_styled(i, lines[i], line_style)
+                }
+            }
+        } else {
+            v.row("gitrow", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("refresh", "Refresh status", th.secondary_btn, .GitRefresh)
+                v.button_styled("diffactive", "Diff active file", th.secondary_btn, .GitDiffActive)
+                v.text("githint", "Click “diff” on a changed file.", th.muted)
+                v.space()
+            }
+            v.scroll("gitscroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                if s.git_output.is_empty() {
+                    v.text("hint", "No git output yet — Refresh status.", th.mono_muted)
+                }
+                let lines = s.git_output.split("\n")
+                for i in 0..lines.len() {
+                    if i >= 400 { break }
+                    let line = lines[i]
+                    let is_change = !s.git_is_diff && line.len() > 3
+                        && line.is_char_boundary(3)
+                        && !line.starts_with("##")
+                    if is_change {
+                        let path = line[3..line.len()].trim()
+                        // Status code carries meaning; colour is a hint:
+                        // ?? untracked amber, D removed red, A added green.
+                        let line_style = if line.starts_with("??") {
+                            th.amber
+                        } else if line.starts_with("D") || line.starts_with(" D") {
+                            th.remove
+                        } else if line.starts_with("A") {
+                            th.add
+                        } else {
+                            th.mono
+                        }
+                        v.row_at("gitline", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("txt", line, line_style)
+                            v.button_styled("diff", "diff", th.ghost_btn, .GitDiffPath { path })
+                        }
+                    } else if s.git_is_diff {
+                        v.item_styled(i, line, th_diff_style(th, line))
+                    } else {
+                        v.item_styled(i, line, th.mono_muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.col("palette", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, style: th.overlay,
+    }) { mut v =>
+        v.col("box", ui.Box {
+            w: .Fixed { pt: 580.0 }, gap: 6.0, style: th.palette_box,
+        }) { mut v =>
+            v.row("palhead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                vein_drop(mut v, "paldrop", 12.0, 15.0)
+                v.text("title", if s.palette_commands { "COMMANDS" } else { "QUICK OPEN" }, th.label)
+            }
+            v.field("query",
+                if s.palette_commands { "Type a command" } else { "Type a file name (or a folder path + Enter)" },
+                s.palette_query, ui.FieldSpec { h: .Fixed { pt: 34.0 } }) { move t =>
+                .PaletteQuery { text: move t }
+            }
+            v.on_key(.Enter, ui.Mods {}, .PaletteEnter)
+            v.on_key(.Escape, ui.Mods {}, .ClosePalette)
+            v.on_key(.Down, ui.Mods {}, .PaletteMove { delta: 1 })
+            v.on_key(.Up, ui.Mods {}, .PaletteMove { delta: -1 })
+            let results = palette_results(s)
+            if results.len() == 0 {
+                v.text("none", if s.palette_commands {
+                    "No matching command."
+                } else {
+                    "No matching file. Enter opens the typed path as a workspace."
+                }, th.muted)
+            }
+            for i in 0..results.len() {
+                if i >= 14 { break }
+                let label = results[i].clone()
+                v.button_styled("r${i}", label,
+                    if i == s.palette_sel { th.sel_row } else { th.row_btn },
+                    if s.palette_commands {
+                        .PalettePickCmd { name: label.clone() }
+                    } else {
+                        .PalettePickPath { path: label.clone() }
+                    })
+            }
+            v.text("hint", "Enter open · ↑↓ select · Esc close", th.mono_small)
+        }
+    }
+}
+
+priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
+    v.col("help", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, style: th.overlay,
+    }) { mut v =>
+        v.col("helpbox", ui.Box {
+            w: .Fixed { pt: 520.0 }, gap: 4.0, style: th.palette_box,
+        }) { mut v =>
+            v.row("helphead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                vein_drop(mut v, "helpdrop", 12.0, 15.0)
+                v.text("title", "KEYBOARD SHORTCUTS  (Cmd on macOS, Ctrl on Linux/Windows)", th.label)
+            }
+            let rows = [
+                "Cmd/Ctrl+P        quick-open file",
+                "Cmd/Ctrl+Shift+P  command palette",
+                "Cmd/Ctrl+S        save",
+                "Cmd/Ctrl+W        close tab (asks if unsaved)",
+                "Cmd/Ctrl+F        find in file (Enter next, Shift+Enter prev)",
+                "Cmd/Ctrl+B        toggle file tree",
+                "Cmd/Ctrl+J        toggle run/git panel",
+                "Cmd/Ctrl+L        toggle agent panel",
+                "Cmd/Ctrl+A/Z/Y    select all / undo / redo",
+                "Cmd/Ctrl+/        this help",
+                "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
+                "Click places caret, Shift+click extends, wheel scrolls",
+                "Esc               close overlay / find / clear selection",
+                "Copy/paste works in text fields; editor clipboard is v0.2",
+            ]
+            for i in 0..rows.len() {
+                v.text("h${i}", rows[i], th.mono)
+            }
+            v.button_styled("closehelp", "Close", th.primary_btn, .ToggleHelp)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- main
+
+priv fn print_out(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) ?? ()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let root = "."
+        let i = 0
+        loop {
+            if i >= args.len() { break }
+            let a = args[i]
+            if a == "--version" || a == "-V" {
+                print_out("${vein.core.brand()} ${vein.core.version()} — ${vein.core.tagline()}\n")
+                return 0
+            } else if a == "--help" || a == "-h" {
+                print_out("Usage: vein [WORKSPACE_FOLDER]\n       vein --version | --help\n       vein --check-workspace <dir>\n\n${vein.core.name()} (${vein.core.brand()}) — ${vein.core.tagline()}.\nOpens WORKSPACE_FOLDER (default: current folder) in the IDE.\n")
+                return 0
+            } else if a == "--check-workspace" {
+                let dir = if i + 1 < args.len() { args[i + 1].clone() } else { ".".clone() }
+                let entries = list_dir(dir, "")
+                print_out("workspace: ${dir} (${entries.len()} entries)\n")
+                return 0
+            } else if a.starts_with("-") {
+                std.sys.Stdio.eprintln("vein: unknown option ${a} (try --help)")
+                return 2
+            } else {
+                root = a.clone()
+            }
+            i += 1
+        }
+        let state = State { root: root.clone(), workspace_input: root.clone() }
+        refresh_tree(mut state)
+        refresh_git(mut state)
+        if state.tree.len() == 0 {
+            state.status = "Workspace ${root}: no entries (check the path)"
+        }
+        ui.run(vein.core.name(), 1280.0, 800.0, move state, draw,
+            { mut s, move msg, move cmds => handle(mut s, move msg, move cmds) })
+    }
+}
+
+// ---------------------------------------------------------------- tests
+
+test "shell renders headless with an open tab" {
+    let s = State { root: ".", workspace_input: "." }
+    s.tabs.push(Tab {
+        path: "main.blood",
+        buf: vein.core.Buffer.from_text("pub fn main() {\n    42\n}\n"),
+    })
+    let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.tabs.len() == 1
+}
+
+test "editor text and save shortcut transitions" {
+    provide { std.sys.Host } {
+        let s = State { root: "/nonexistent-vein-test", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("hello"),
+        })
+        s.tabs[0].buf.set_caret(0, 5, false)
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EditorText { text: "!" }, move cmds)
+        assert s.tabs[0].buf.text() == "hello!"
+        assert s.tabs[0].buf.dirty()
+        // Save into a nonexistent workspace must fail honestly, not clear dirty.
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .Save, move cmds2)
+        assert s.tabs[0].buf.dirty()
+        assert s.status.starts_with("Save failed")
+    }
+}
