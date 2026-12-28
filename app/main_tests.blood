@@ -3,6 +3,17 @@
 /// host IO except where noted.
 namespace vein
 
+/// True on a case-insensitive filesystem (default macOS APFS,
+/// Windows NTFS): writing "VeinCaseProbe.txt" makes the lowercase
+/// spelling readable. Case-variant siblings ("Src/" next to
+/// "src/") cannot coexist there, so tests that set them up must
+/// branch on this instead of asserting a setup command that the
+/// filesystem itself refuses.
+priv fn maintest_case_insensitive(root: str) -> bool needs { std.sys.Fs } {
+    assert write_file(root, "VeinCaseProbe.txt", "probe\n")
+    read_file(root, "veincaseprobe.txt").is_some()
+}
+
 priv fn maintest_render(s: State) {
     let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
     let sh = ui.FakeShell {}
@@ -228,9 +239,20 @@ test "main: apply refuses binary shadowed by case-variant dir" {
         let root = t.path()
         // Empty Src/ sorts before src/; a first-match descent into
         // Src/ misses src/bin.dat and must not report it missing.
-        let (c1, _) = run_command(root,
-            "mkdir -p Src src && printf 'a\\000b' > src/bin.dat")
+        // On a case-insensitive filesystem the siblings cannot
+        // coexist: only Src/ exists, holding the binary, and every
+        // spelling of the proposal must canonicalize to it and
+        // refuse the same way.
+        let insensitive = maintest_case_insensitive(root)
+        let (c1, _) = if insensitive {
+            run_command(root,
+                "mkdir -p Src && printf 'a\\000b' > Src/bin.dat")
+        } else {
+            run_command(root,
+                "mkdir -p Src src && printf 'a\\000b' > src/bin.dat")
+        }
         assert c1 == 0
+        let expected = if insensitive { "Src/bin.dat" } else { "src/bin.dat" }
         let s = State { root: root.clone(), workspace_input: root.clone() }
         for proposed in ["src/bin.dat", "SRC/BIN.DAT"] {
             s.agent.has_proposal = true
@@ -239,16 +261,56 @@ test "main: apply refuses binary shadowed by case-variant dir" {
                 new_text: "clobber\n",
             }
             capture_proposal_base(mut s)
-            assert s.agent.proposal.path == "src/bin.dat"
+            assert s.agent.proposal.path == expected
             assert !s.proposal_disk_known
             agent_apply_flow(mut s)
             assert s.status.contains("unreadable")
             assert s.tabs.is_empty()
-            // Nothing created under the shadowing sibling either.
-            assert list_dir(root, "Src").is_empty()
+            if insensitive {
+                // The one real directory still holds only the binary.
+                assert list_dir(root, "Src").len() == 1
+            } else {
+                // Nothing created under the shadowing sibling either.
+                assert list_dir(root, "Src").is_empty()
+            }
         }
         // Binary intact, byte for byte.
-        let (c2, hex) = run_command(root, "od -An -tx1 src/bin.dat")
+        let (c2, hex) = run_command(root, "od -An -tx1 ${expected}")
+        assert c2 == 0
+        assert hex.contains("61") && hex.contains("00") && hex.contains("62")
+        t.close()?
+    }
+}
+
+test "main: apply refuses binary under differently-cased dir" {
+    provide { std.sys.Host } {
+        // The case-insensitive-filesystem layout (macOS APFS): one
+        // directory, on-disk case "Src", binary inside it. Every
+        // spelling of the proposal canonicalizes to Src/bin.dat and
+        // Apply refuses instead of blind-overwriting the binary.
+        // Runs on every filesystem, so Linux CI covers the macOS
+        // branch of the shadowed-dir test above.
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        let (c1, _) = run_command(root,
+            "mkdir -p Src && printf 'a\\000b' > Src/bin.dat")
+        assert c1 == 0
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        for proposed in ["src/bin.dat", "SRC/BIN.DAT", "Src/BIN.DAT"] {
+            s.agent.has_proposal = true
+            s.agent.proposal = vein.core.Proposal {
+                has_edit: true, path: proposed.clone(),
+                new_text: "clobber\n",
+            }
+            capture_proposal_base(mut s)
+            assert s.agent.proposal.path == "Src/bin.dat"
+            assert !s.proposal_disk_known
+            agent_apply_flow(mut s)
+            assert s.status.contains("unreadable")
+            assert s.tabs.is_empty()
+            assert list_dir(root, "Src").len() == 1
+        }
+        let (c2, hex) = run_command(root, "od -An -tx1 Src/bin.dat")
         assert c2 == 0
         assert hex.contains("61") && hex.contains("00") && hex.contains("62")
         t.close()?
@@ -261,7 +323,14 @@ test "main: apply refuses binary shadowed by case-variant file" {
         let root = t.path()
         // "Src" is a regular file shadowing the "src" directory
         // segment; descent must skip it and still find src/bin.dat.
-        assert write_file(root, "Src", "not a dir\n")
+        // On a case-insensitive filesystem that pair cannot coexist
+        // (mkdir src is refused while the Src file exists), so only
+        // the binary is set up and the case-variant proposal must
+        // still canonicalize to it and refuse.
+        let insensitive = maintest_case_insensitive(root)
+        if !insensitive {
+            assert write_file(root, "Src", "not a dir\n")
+        }
         let (c1, _) = run_command(root,
             "mkdir -p src && printf 'a\\000b' > src/bin.dat")
         assert c1 == 0
@@ -276,7 +345,9 @@ test "main: apply refuses binary shadowed by case-variant file" {
         agent_apply_flow(mut s)
         assert s.status.contains("unreadable")
         assert s.tabs.is_empty()
-        assert (read_file(root, "Src") ?? "") == "not a dir\n"
+        if !insensitive {
+            assert (read_file(root, "Src") ?? "") == "not a dir\n"
+        }
         let (c2, hex) = run_command(root, "od -An -tx1 src/bin.dat")
         assert c2 == 0
         assert hex.contains("61") && hex.contains("00") && hex.contains("62")
