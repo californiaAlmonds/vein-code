@@ -40,7 +40,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **130 tests pass** (90 core + 40 app), headless.
+- **131 tests pass** (90 core + 41 app), headless.
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - Agent transport hardening is in code: HTTPS enforced (plain HTTP
