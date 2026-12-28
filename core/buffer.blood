@@ -1,0 +1,762 @@
+/// Line-based text buffer with caret/selection in (line, byte-column)
+/// coordinates. Columns are UTF-8 byte offsets within the line and are
+/// always clamped to char boundaries, so edits never split a character.
+/// Text is stored as lines split on "\n" (a trailing newline yields a final
+/// empty line, like most editors show); CRLF/CR input is normalized to LF.
+/// Undo/redo are snapshot-based (capped), which keeps every edit op —
+/// including replace-all — exactly one undo step.
+namespace vein.core
+
+priv struct BufSnap {
+    lines: Vec<str>
+    caret_line: u64
+    caret_col: u64
+    anchor_line: u64
+    anchor_col: u64
+    has_anchor: bool
+}
+
+pub struct Buffer {
+    priv lines: Vec<str>
+    priv caret_line: u64 = 0
+    priv caret_col: u64 = 0
+    priv anchor_line: u64 = 0
+    priv anchor_col: u64 = 0
+    priv has_anchor: bool = false
+    priv goal_col: u64 = 0
+    priv undo_stack: Vec<BufSnap> = []
+    priv redo_stack: Vec<BufSnap> = []
+    priv saved: str = ""
+}
+
+/// Normalize CRLF and lone CR to LF.
+priv fn buf_normalize(text: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len {
+        let b: u8 = text.byte(i)
+        if b == '\r' {
+            out.push("\n")
+            if i + 1 < text.len && text.byte(i + 1) == '\n' { i += 1 }
+            i += 1
+        } else if b < 128 {
+            out.push(text[i..i + 1])
+            i += 1
+        } else {
+            let j: u64 = i + 1
+            while j < text.len && !text.is_char_boundary(j) { j += 1 }
+            out.push(text[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+/// Split normalized text on "\n", always yielding at least one line:
+/// "" -> [""], "a\n" -> ["a", ""].
+priv fn buf_split(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len {
+        if text.byte(i) == '\n' {
+            lines.push(text[start..i].clone())
+            start = i + 1
+        }
+    }
+    lines.push(text[start..text.len].clone())
+    lines
+}
+
+priv fn buf_join(lines: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
+/// Clamp (line, col) into the document and onto a char boundary.
+priv fn buf_clamp_pos(lines: Vec<str>, line: u64, col: u64) -> (u64, u64) {
+    let last: u64 = lines.len() - 1
+    let l: u64 = if line > last { last } else { line }
+    let max_col: u64 = lines[l].len
+    let c: u64 = if col > max_col { max_col } else { col }
+    (l, lines[l].floor_char_boundary(c))
+}
+
+priv fn buf_snapshot(b: Buffer) -> BufSnap {
+    BufSnap {
+        lines: b.lines.clone(),
+        caret_line: b.caret_line,
+        caret_col: b.caret_col,
+        anchor_line: b.anchor_line,
+        anchor_col: b.anchor_col,
+        has_anchor: b.has_anchor,
+    }
+}
+
+/// Record pre-edit state for undo and invalidate redo.
+priv fn buf_push_undo(mut b: Buffer) {
+    b.undo_stack.push(buf_snapshot(b))
+    if b.undo_stack.len() > 200 {
+        b.undo_stack.drop_front(b.undo_stack.len() - 200)
+    }
+    b.redo_stack.clear()
+}
+
+priv fn buf_restore(mut b: Buffer, move snap: BufSnap) {
+    b.caret_line = snap.caret_line
+    b.caret_col = snap.caret_col
+    b.anchor_line = snap.anchor_line
+    b.anchor_col = snap.anchor_col
+    b.has_anchor = snap.has_anchor
+    b.goal_col = snap.caret_col
+    b.lines = move snap.lines
+}
+
+/// Normalized selection range (start <= end), or .None when there is no
+/// selection (no anchor, or anchor == caret).
+priv fn buf_range(b: Buffer) -> Option<((u64, u64), (u64, u64))> {
+    if !b.has_anchor { return .None }
+    if b.anchor_line == b.caret_line && b.anchor_col == b.caret_col { return .None }
+    let anchor_first: bool = b.anchor_line < b.caret_line
+        || (b.anchor_line == b.caret_line && b.anchor_col < b.caret_col)
+    if anchor_first {
+        .Some(((b.anchor_line, b.anchor_col), (b.caret_line, b.caret_col)))
+    } else {
+        .Some(((b.caret_line, b.caret_col), (b.anchor_line, b.anchor_col)))
+    }
+}
+
+/// Delete the normalized range and place the caret at its start.
+/// Caller records undo first.
+priv fn buf_delete_range(mut b: Buffer, l1: u64, c1: u64, l2: u64, c2: u64) {
+    let merged: str = ""
+    merged.push(b.lines[l1][0..c1])
+    merged.push(b.lines[l2][c2..b.lines[l2].len])
+    let out: Vec<str> = []
+    for i in 0..l1 { out.push(b.lines[i].clone()) }
+    out.push(move merged)
+    let i: u64 = l2 + 1
+    while i < b.lines.len() {
+        out.push(b.lines[i].clone())
+        i += 1
+    }
+    b.lines = move out
+    b.caret_line = l1
+    b.caret_col = c1
+    b.goal_col = c1
+    b.has_anchor = false
+}
+
+/// Delete the current selection if any. Caller records undo first.
+priv fn buf_delete_selection(mut b: Buffer) -> bool {
+    let range = buf_range(b)
+    if range is .Some(r) {
+        buf_delete_range(mut b, r.0.0, r.0.1, r.1.0, r.1.1)
+        return true
+    }
+    false
+}
+
+/// Move caret to a clamped position; `extend` grows the selection from the
+/// existing anchor (or the old caret), otherwise the selection collapses.
+priv fn buf_apply_move(mut b: Buffer, line: u64, col: u64, extend: bool, update_goal: bool) {
+    let pos = buf_clamp_pos(b.lines, line, col)
+    if extend {
+        if !b.has_anchor {
+            b.anchor_line = b.caret_line
+            b.anchor_col = b.caret_col
+            b.has_anchor = true
+        }
+    } else {
+        b.has_anchor = false
+    }
+    b.caret_line = pos.0
+    b.caret_col = pos.1
+    if update_goal { b.goal_col = pos.1 }
+}
+
+/// Create a buffer from file text (CRLF/CR normalized to LF; the normalized
+/// text is the initial saved state).
+pub fn Buffer.from_text(move text: str) -> Buffer {
+    let normalized: str = buf_normalize(text)
+    Buffer { lines: buf_split(normalized), saved: move normalized }
+}
+
+/// Full text, lines joined with "\n" (trailing newline preserved).
+pub fn Buffer.text(b: Buffer) -> str { buf_join(b.lines) }
+
+pub fn Buffer.line_count(b: Buffer) -> u64 { b.lines.len() }
+
+/// Line `i` without terminator, "" when out of range.
+pub fn Buffer.line(b: Buffer, i: u64) -> str {
+    if i < b.lines.len() { b.lines[i].clone() } else { "" }
+}
+
+pub fn Buffer.caret(b: Buffer) -> (u64, u64) { (b.caret_line, b.caret_col) }
+
+/// Normalized selection ((start_line, start_col), (end_line, end_col)).
+pub fn Buffer.selection(b: Buffer) -> Option<((u64, u64), (u64, u64))> { buf_range(b) }
+
+/// Place the caret (clamped, snapped to a char boundary). With `extend`,
+/// the selection grows from the anchor; otherwise it collapses.
+pub fn Buffer.set_caret(mut b: Buffer, line: u64, col: u64, extend: bool) {
+    buf_apply_move(mut b, line, col, extend, true)
+}
+
+/// Insert text at the caret, replacing any selection. Handles embedded
+/// newlines; CRLF in the inserted text is normalized. One undo step.
+/// Inserting "" with no selection is a no-op (no undo entry).
+pub fn Buffer.insert(mut b: Buffer, move text: str) {
+    let normalized: str = buf_normalize(text)
+    if normalized.len == 0 && buf_range(b).is_none() { return }
+    buf_push_undo(mut b)
+    let _ = buf_delete_selection(mut b)
+    let parts: Vec<str> = buf_split(normalized)
+    let at: u64 = b.caret_line
+    let cur: str = b.lines[at].clone()
+    let prefix: str = cur[0..b.caret_col].clone()
+    let suffix: str = cur[b.caret_col..cur.len].clone()
+    let out: Vec<str> = []
+    for i in 0..at { out.push(b.lines[i].clone()) }
+    let new_line: u64 = at
+    let new_col: u64 = b.caret_col
+    if parts.len() == 1 {
+        let merged: str = ""
+        merged.push(prefix)
+        merged.push(parts[0])
+        merged.push(suffix)
+        out.push(move merged)
+        new_col = b.caret_col + parts[0].len
+    } else {
+        let first: str = ""
+        first.push(prefix)
+        first.push(parts[0])
+        out.push(move first)
+        for i in 1..parts.len() - 1 { out.push(parts[i].clone()) }
+        let last_part: str = parts[parts.len() - 1].clone()
+        let last: str = ""
+        last.push(last_part)
+        last.push(suffix)
+        out.push(move last)
+        new_line = at + parts.len() - 1
+        new_col = last_part.len
+    }
+    for i in at + 1..b.lines.len() { out.push(b.lines[i].clone()) }
+    b.lines = move out
+    b.caret_line = new_line
+    b.caret_col = new_col
+    b.has_anchor = false
+    b.goal_col = new_col
+}
+
+/// Delete the selection, else the character before the caret, else merge
+/// with the previous line. No-op at the very start. One undo step.
+pub fn Buffer.backspace(mut b: Buffer) {
+    if buf_range(b).is_some() {
+        buf_push_undo(mut b)
+        let _ = buf_delete_selection(mut b)
+        return
+    }
+    if b.caret_col > 0 {
+        buf_push_undo(mut b)
+        let cur: str = b.lines[b.caret_line].clone()
+        let start: u64 = cur.floor_char_boundary(b.caret_col - 1)
+        let merged: str = ""
+        merged.push(cur[0..start])
+        merged.push(cur[b.caret_col..cur.len])
+        b.lines[b.caret_line] = move merged
+        b.caret_col = start
+        b.goal_col = start
+        return
+    }
+    if b.caret_line > 0 {
+        buf_push_undo(mut b)
+        let prev_len: u64 = b.lines[b.caret_line - 1].len
+        buf_delete_range(mut b, b.caret_line - 1, prev_len, b.caret_line, 0)
+    }
+}
+
+/// Delete the selection, else the character after the caret, else merge
+/// the next line into this one. No-op at the very end. One undo step.
+pub fn Buffer.delete_forward(mut b: Buffer) {
+    if buf_range(b).is_some() {
+        buf_push_undo(mut b)
+        let _ = buf_delete_selection(mut b)
+        return
+    }
+    let cur: str = b.lines[b.caret_line].clone()
+    if b.caret_col < cur.len {
+        buf_push_undo(mut b)
+        let end: u64 = b.caret_col + 1
+        while end < cur.len && !cur.is_char_boundary(end) { end += 1 }
+        let merged: str = ""
+        merged.push(cur[0..b.caret_col])
+        merged.push(cur[end..cur.len])
+        b.lines[b.caret_line] = move merged
+        return
+    }
+    if b.caret_line + 1 < b.lines.len() {
+        buf_push_undo(mut b)
+        buf_delete_range(mut b, b.caret_line, cur.len, b.caret_line + 1, 0)
+        b.caret_col = cur.len
+        b.goal_col = cur.len
+    }
+}
+
+/// Insert a newline, copying the current line's leading indentation
+/// (truncated at the caret when the caret sits inside the indentation).
+pub fn Buffer.newline(mut b: Buffer) {
+    let cur: str = b.lines[b.caret_line].clone()
+    let indent_end: u64 = 0
+    while indent_end < cur.len {
+        let c: u8 = cur.byte(indent_end)
+        if c == ' ' || c == '\t' { indent_end += 1 } else { break }
+    }
+    let take: u64 = if b.caret_col < indent_end { b.caret_col } else { indent_end }
+    let text: str = "\n"
+    text.push(cur[0..take])
+    b.insert(move text)
+}
+
+/// Move one character left (wrapping to the previous line), or collapse a
+/// selection to its start. `extend` grows the selection instead.
+pub fn Buffer.move_left(mut b: Buffer, extend: bool) {
+    if !extend {
+        let range = buf_range(b)
+        if range is .Some(r) {
+            buf_apply_move(mut b, r.0.0, r.0.1, false, true)
+            return
+        }
+    }
+    if b.caret_col > 0 {
+        let cur: str = b.lines[b.caret_line].clone()
+        let col: u64 = cur.floor_char_boundary(b.caret_col - 1)
+        buf_apply_move(mut b, b.caret_line, col, extend, true)
+    } else if b.caret_line > 0 {
+        let prev: u64 = b.caret_line - 1
+        buf_apply_move(mut b, prev, b.lines[prev].len, extend, true)
+    }
+}
+
+/// Move one character right (wrapping to the next line), or collapse a
+/// selection to its end. `extend` grows the selection instead.
+pub fn Buffer.move_right(mut b: Buffer, extend: bool) {
+    if !extend {
+        let range = buf_range(b)
+        if range is .Some(r) {
+            buf_apply_move(mut b, r.1.0, r.1.1, false, true)
+            return
+        }
+    }
+    let cur: str = b.lines[b.caret_line].clone()
+    if b.caret_col < cur.len {
+        let col: u64 = b.caret_col + 1
+        while col < cur.len && !cur.is_char_boundary(col) { col += 1 }
+        buf_apply_move(mut b, b.caret_line, col, extend, true)
+    } else if b.caret_line + 1 < b.lines.len() {
+        buf_apply_move(mut b, b.caret_line + 1, 0, extend, true)
+    }
+}
+
+/// Move up one line, keeping the goal column. On the first line, goes to
+/// the line start.
+pub fn Buffer.move_up(mut b: Buffer, extend: bool) {
+    if b.caret_line == 0 {
+        buf_apply_move(mut b, 0, 0, extend, false)
+    } else {
+        buf_apply_move(mut b, b.caret_line - 1, b.goal_col, extend, false)
+    }
+}
+
+/// Move down one line, keeping the goal column. On the last line, goes to
+/// the line end.
+pub fn Buffer.move_down(mut b: Buffer, extend: bool) {
+    if b.caret_line + 1 >= b.lines.len() {
+        let last: u64 = b.lines.len() - 1
+        buf_apply_move(mut b, last, b.lines[last].len, extend, false)
+    } else {
+        buf_apply_move(mut b, b.caret_line + 1, b.goal_col, extend, false)
+    }
+}
+
+/// Move to the first non-whitespace column, toggling to column 0 when
+/// already there.
+pub fn Buffer.home(mut b: Buffer, extend: bool) {
+    let cur: str = b.lines[b.caret_line].clone()
+    let first: u64 = 0
+    while first < cur.len {
+        let c: u8 = cur.byte(first)
+        if c == ' ' || c == '\t' { first += 1 } else { break }
+    }
+    let target: u64 = if b.caret_col == first { 0 } else { first }
+    buf_apply_move(mut b, b.caret_line, target, extend, true)
+}
+
+/// Move to the end of the current line.
+pub fn Buffer.end_key(mut b: Buffer, extend: bool) {
+    buf_apply_move(mut b, b.caret_line, b.lines[b.caret_line].len, extend, true)
+}
+
+pub fn Buffer.select_all(mut b: Buffer) {
+    let last: u64 = b.lines.len() - 1
+    b.anchor_line = 0
+    b.anchor_col = 0
+    b.has_anchor = true
+    b.caret_line = last
+    b.caret_col = b.lines[last].len
+    b.goal_col = b.caret_col
+}
+
+/// Selected text ("" when there is no selection).
+pub fn Buffer.selected_text(b: Buffer) -> str {
+    let range = buf_range(b)
+    if range is .Some(r) {
+        if r.0.0 == r.1.0 {
+            return b.lines[r.0.0][r.0.1..r.1.1].clone()
+        }
+        let out: str = ""
+        let first: str = b.lines[r.0.0].clone()
+        out.push(first[r.0.1..first.len])
+        for i in r.0.0 + 1..r.1.0 {
+            out.push("\n")
+            out.push(b.lines[i])
+        }
+        out.push("\n")
+        out.push(b.lines[r.1.0][0..r.1.1])
+        return out
+    }
+    ""
+}
+
+/// Undo one edit step, restoring text, caret and selection.
+/// Returns false when there is nothing to undo.
+pub fn Buffer.undo(mut b: Buffer) -> bool {
+    if b.undo_stack.len() == 0 { return false }
+    b.redo_stack.push(buf_snapshot(b))
+    if b.redo_stack.len() > 200 {
+        b.redo_stack.drop_front(b.redo_stack.len() - 200)
+    }
+    let snap: BufSnap = b.undo_stack[b.undo_stack.len() - 1].clone()
+    b.undo_stack.truncate(b.undo_stack.len() - 1)
+    buf_restore(mut b, move snap)
+    true
+}
+
+/// Redo one undone step. Returns false when there is nothing to redo.
+/// Any new edit clears the redo stack.
+pub fn Buffer.redo(mut b: Buffer) -> bool {
+    if b.redo_stack.len() == 0 { return false }
+    b.undo_stack.push(buf_snapshot(b))
+    if b.undo_stack.len() > 200 {
+        b.undo_stack.drop_front(b.undo_stack.len() - 200)
+    }
+    let snap: BufSnap = b.redo_stack[b.redo_stack.len() - 1].clone()
+    b.redo_stack.truncate(b.redo_stack.len() - 1)
+    buf_restore(mut b, move snap)
+    true
+}
+
+/// True when the text differs from the last saved state.
+pub fn Buffer.dirty(b: Buffer) -> bool { b.text() != b.saved }
+
+/// Mark the current text as saved.
+pub fn Buffer.mark_saved(mut b: Buffer) {
+    let current: str = b.text()
+    b.saved = move current
+}
+
+/// All non-overlapping occurrences of `needle` as (line, byte-column),
+/// case-sensitive. Empty needle matches nothing. A needle containing "\n"
+/// matches across lines and reports its starting position.
+pub fn Buffer.find_all(b: Buffer, needle: str) -> Vec<(u64, u64)> {
+    let hits: Vec<(u64, u64)> = []
+    if needle.len == 0 { return hits }
+    let hay: str = b.text()
+    let starts: Vec<u64> = []
+    let offset: u64 = 0
+    for i in 0..b.lines.len() {
+        starts.push(offset)
+        offset += b.lines[i].len + 1
+    }
+    let pos: u64 = 0
+    let line_idx: u64 = 0
+    while pos + needle.len <= hay.len {
+        let next: Option<u64> = try { .Some(hay.find_from(needle, pos)?) } catch {
+            NotFound { .. } => .None
+        }
+        let .Some(at) = next else { break }
+        while line_idx + 1 < starts.len() && starts[line_idx + 1] <= at {
+            line_idx += 1
+        }
+        hits.push((line_idx, at - starts[line_idx]))
+        pos = at + needle.len
+    }
+    hits
+}
+
+/// Replace every non-overlapping occurrence of `needle` with `repl`,
+/// returning the count. One undo step; no match (or empty needle) changes
+/// nothing and records no undo.
+pub fn Buffer.replace_all(mut b: Buffer, needle: str, move repl: str) -> u64 {
+    if needle.len == 0 { return 0 }
+    let count: u64 = b.find_all(needle).len()
+    if count == 0 { return 0 }
+    if needle == repl { return count }
+    buf_push_undo(mut b)
+    let replaced: str = b.text().replace(needle, repl)
+    b.lines = buf_split(replaced)
+    b.has_anchor = false
+    let pos = buf_clamp_pos(b.lines, b.caret_line, b.caret_col)
+    b.caret_line = pos.0
+    b.caret_col = pos.1
+    b.goal_col = pos.1
+    count
+}
+
+test "buffer: text round-trips including trailing newline" {
+    assert Buffer.from_text("").text() == ""
+    assert Buffer.from_text("a").text() == "a"
+    assert Buffer.from_text("a\n").text() == "a\n"
+    assert Buffer.from_text("a\n\nb\n").text() == "a\n\nb\n"
+    assert Buffer.from_text("\n").text() == "\n"
+    let b: Buffer = Buffer.from_text("one\ntwo\n")
+    assert b.line_count() == 3
+    assert b.line(0) == "one"
+    assert b.line(1) == "two"
+    assert b.line(2) == ""
+    assert b.line(99) == ""
+    assert !b.dirty()
+}
+
+test "buffer: CRLF and CR normalize to LF" {
+    let b: Buffer = Buffer.from_text("a\r\nb\rc\n")
+    assert b.text() == "a\nb\nc\n"
+    assert b.line_count() == 4
+}
+
+test "buffer: insert text, newlines and paste" {
+    let b: Buffer = Buffer.from_text("hello world")
+    b.set_caret(0, 5, false)
+    b.insert(",")
+    assert b.text() == "hello, world"
+    assert b.caret().1 == 6
+    b.set_caret(0, 12, false)
+    b.insert("\nsecond\nthird")
+    assert b.text() == "hello, world\nsecond\nthird"
+    assert b.caret().0 == 2
+    assert b.caret().1 == 5
+    let c: Buffer = Buffer.from_text("ac")
+    c.set_caret(0, 1, false)
+    c.insert("b\n")
+    assert c.text() == "ab\nc"
+    assert c.caret().0 == 1 && c.caret().1 == 0
+}
+
+test "buffer: insert replaces selection, empty insert is no-op" {
+    let b: Buffer = Buffer.from_text("hello world")
+    b.set_caret(0, 6, false)
+    b.set_caret(0, 11, true)
+    assert b.selected_text() == "world"
+    b.insert("vein")
+    assert b.text() == "hello vein"
+    assert b.selection().is_none()
+    let c: Buffer = Buffer.from_text("x")
+    c.insert("")
+    assert !c.undo()
+    assert !c.dirty()
+}
+
+test "buffer: backspace and delete_forward" {
+    let b: Buffer = Buffer.from_text("ab\ncd")
+    b.set_caret(1, 0, false)
+    b.backspace()
+    assert b.text() == "abcd"
+    assert b.caret().0 == 0 && b.caret().1 == 2
+    b.backspace()
+    assert b.text() == "acd"
+    b.delete_forward()
+    assert b.text() == "ad"
+    b.set_caret(0, 2, false)
+    b.delete_forward()
+    assert b.text() == "ad"
+    b.set_caret(0, 0, false)
+    b.backspace()
+    assert b.text() == "ad"
+    let c: Buffer = Buffer.from_text("ab\ncd")
+    c.set_caret(0, 2, false)
+    c.delete_forward()
+    assert c.text() == "abcd"
+    assert c.caret().0 == 0 && c.caret().1 == 2
+}
+
+test "buffer: newline auto-indents" {
+    let b: Buffer = Buffer.from_text("    foo()")
+    b.set_caret(0, 9, false)
+    b.newline()
+    assert b.text() == "    foo()\n    "
+    assert b.caret().0 == 1 && b.caret().1 == 4
+    let c: Buffer = Buffer.from_text("\tbar")
+    c.set_caret(0, 2, false)
+    c.newline()
+    assert c.text() == "\tb\n\tar"
+    let d: Buffer = Buffer.from_text("    x")
+    d.set_caret(0, 2, false)
+    d.newline()
+    assert d.text() == "  \n    x"
+    assert d.caret().0 == 1 && d.caret().1 == 2
+}
+
+test "buffer: selection extend, normalize, selected_text" {
+    let b: Buffer = Buffer.from_text("one\ntwo\nthree")
+    b.set_caret(2, 5, false)
+    b.set_caret(0, 1, true)
+    let sel = b.selection()
+    assert sel.is_some()
+    assert b.selected_text() == "ne\ntwo\nthree"
+    b.select_all()
+    assert b.selected_text() == "one\ntwo\nthree"
+    b.set_caret(1, 1, false)
+    assert b.selection().is_none()
+    assert b.selected_text() == ""
+}
+
+test "buffer: movement wraps lines and collapses selection" {
+    let b: Buffer = Buffer.from_text("ab\ncd")
+    b.set_caret(0, 2, false)
+    b.move_right(false)
+    assert b.caret().0 == 1 && b.caret().1 == 0
+    b.move_left(false)
+    assert b.caret().0 == 0 && b.caret().1 == 2
+    b.select_all()
+    b.move_left(false)
+    assert b.caret().0 == 0 && b.caret().1 == 0
+    assert b.selection().is_none()
+    b.select_all()
+    b.move_right(false)
+    assert b.caret().0 == 1 && b.caret().1 == 2
+}
+
+test "buffer: up/down keep goal column, home toggles, end" {
+    let b: Buffer = Buffer.from_text("longer line\nx\nlonger line")
+    b.set_caret(0, 8, false)
+    b.move_down(false)
+    assert b.caret().0 == 1 && b.caret().1 == 1
+    b.move_down(false)
+    assert b.caret().0 == 2 && b.caret().1 == 8
+    b.move_up(false)
+    b.move_up(false)
+    assert b.caret().0 == 0 && b.caret().1 == 8
+    let c: Buffer = Buffer.from_text("    code")
+    c.set_caret(0, 8, false)
+    c.home(false)
+    assert c.caret().1 == 4
+    c.home(false)
+    assert c.caret().1 == 0
+    c.end_key(false)
+    assert c.caret().1 == 8
+}
+
+test "buffer: set_caret clamps beyond document" {
+    let b: Buffer = Buffer.from_text("ab\nc")
+    b.set_caret(99, 99, false)
+    assert b.caret().0 == 1 && b.caret().1 == 1
+}
+
+test "buffer: undo redo chain and redo invalidation" {
+    let b: Buffer = Buffer.from_text("")
+    assert !b.undo()
+    assert !b.redo()
+    b.insert("a")
+    b.insert("b")
+    b.insert("c")
+    assert b.text() == "abc"
+    assert b.undo()
+    assert b.text() == "ab"
+    assert b.caret().1 == 2
+    assert b.undo()
+    assert b.text() == "a"
+    assert b.redo()
+    assert b.text() == "ab"
+    b.insert("z")
+    assert b.text() == "abz"
+    assert !b.redo()
+    assert b.undo()
+    assert b.undo()
+    assert b.undo()
+    assert b.text() == ""
+    assert !b.undo()
+}
+
+test "buffer: dirty tracks saved state through undo" {
+    let b: Buffer = Buffer.from_text("x\n")
+    assert !b.dirty()
+    b.set_caret(0, 1, false)
+    b.insert("y")
+    assert b.dirty()
+    b.mark_saved()
+    assert !b.dirty()
+    b.insert("z")
+    assert b.dirty()
+    assert b.undo()
+    assert !b.dirty()
+}
+
+test "buffer: find_all positions and edge cases" {
+    let b: Buffer = Buffer.from_text("foo bar\nfoo baz foo")
+    let hits = b.find_all("foo")
+    assert hits.len() == 3
+    assert hits[0].0 == 0 && hits[0].1 == 0
+    assert hits[1].0 == 1 && hits[1].1 == 0
+    assert hits[2].0 == 1 && hits[2].1 == 8
+    assert b.find_all("").len() == 0
+    assert b.find_all("qux").len() == 0
+    assert b.find_all("Foo").len() == 0
+    let c: Buffer = Buffer.from_text("aaa")
+    assert c.find_all("aa").len() == 1
+    let d: Buffer = Buffer.from_text("ab\ncd")
+    let cross = d.find_all("b\nc")
+    assert cross.len() == 1
+    assert cross[0].0 == 0 && cross[0].1 == 1
+}
+
+test "buffer: replace_all counts and is one undo step" {
+    let b: Buffer = Buffer.from_text("foo foo\nfoo")
+    let n: u64 = b.replace_all("foo", "bar")
+    assert n == 3
+    assert b.text() == "bar bar\nbar"
+    assert b.undo()
+    assert b.text() == "foo foo\nfoo"
+    assert b.redo()
+    assert b.text() == "bar bar\nbar"
+    assert b.replace_all("qux", "x") == 0
+    assert b.replace_all("", "x") == 0
+    let c: Buffer = Buffer.from_text("a a")
+    assert c.replace_all("a", "x\ny") == 2
+    assert c.text() == "x\ny x\ny"
+}
+
+test "buffer: unicode caret never splits a character" {
+    let b: Buffer = Buffer.from_text("aé b")
+    // "é" is two bytes: line is a(0) é(1..3) space(3) b(4).
+    b.set_caret(0, 2, false)
+    assert b.caret().1 == 1
+    b.set_caret(0, 3, false)
+    b.backspace()
+    assert b.text() == "a b"
+    assert b.caret().1 == 1
+    let c: Buffer = Buffer.from_text("x😀y")
+    c.set_caret(0, 1, false)
+    c.move_right(false)
+    assert c.caret().1 == 5
+    c.move_left(false)
+    assert c.caret().1 == 1
+    c.delete_forward()
+    assert c.text() == "xy"
+    let d: Buffer = Buffer.from_text("héllo héllo")
+    let hits = d.find_all("héllo")
+    assert hits.len() == 2
+    assert hits[1].1 == 7
+}

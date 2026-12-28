@@ -1,0 +1,25 @@
+/// Branding constants for Vein (brand: vein.code), the lightweight agentic IDE
+/// written in Blood. Single source of truth: renaming the product means editing
+/// this file (plus package names). Independent project; not affiliated with
+/// Anomaly (Blood's authors) or other projects named "Vein".
+namespace vein.core
+
+/// Product name.
+pub fn name() -> str { "Vein" }
+
+/// Brand / wordmark.
+pub fn brand() -> str { "vein.code" }
+
+/// One-line differentiator used in the app, site and store copy.
+pub fn tagline() -> str { "The lightweight agentic IDE written in Blood" }
+
+/// Version of this build. "-dev" until v0.1 is actually released;
+/// package manifests still carry the 0.1.0 target (see docs/architecture.md).
+pub fn version() -> str { "0.1.0-dev" }
+
+test "branding: constants" {
+    assert name() == "Vein"
+    assert brand() == "vein.code"
+    assert tagline() == "The lightweight agentic IDE written in Blood"
+    assert version() == "0.1.0-dev"
+}

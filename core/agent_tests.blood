@@ -1,0 +1,275 @@
+/// Headless tests for agent_core (pure; no host caps needed).
+namespace vein.core
+
+test "agent config: parses key=value, comments, quotes, unknown keys" {
+    let cfg = parse_config("# vein agent\nbase_url = https://api.example.com/v1\nmodel=\"some-model\"\napi_key = 'sk-test-123'\nunknown = whatever\n[section]\nno-equals-line\n")
+    assert cfg.base_url == "https://api.example.com/v1"
+    assert cfg.model == "some-model"
+    assert cfg.api_key == "sk-test-123"
+    assert config_ready(cfg)
+}
+
+test "agent config: empty and partial configs are not ready" {
+    assert !config_ready(parse_config(""))
+    assert !config_ready(parse_config("base_url=https://x\nmodel=m\n"))
+    assert !config_ready(AgentConfig { base_url: " ", model: "m", api_key: "k" })
+}
+
+test "agent request: JSON body escapes quotes, backslashes, newlines, tabs" {
+    let cfg = AgentConfig { base_url: "https://api.example.com/v1", model: "mod\"el", api_key: "sk-secret" }
+    let body = build_request(cfg, "sys \"quoted\" \\ path", "line one\nline two\t\"hi\"")
+    assert body.contains("\"model\":\"mod\\\"el\"")
+    assert body.contains("\"stream\":false")
+    assert body.contains("\"role\":\"system\"")
+    assert body.contains("line one\\nline two\\t\\\"hi\\\"")
+    // Escaped newlines only: the body itself is a single line, and the
+    // API key never appears in it.
+    assert !body.contains("\n")
+    assert !body.contains("sk-secret")
+    // And it round-trips as valid JSON with the original strings intact.
+    let root = try { std.json.decode<std.json.Value>(body)? } catch {
+        _ => { assert false; return }
+    }
+    assert root is std.json.Value.Object { .. }
+}
+
+test "agent reply: extracts choices[0].message.content" {
+    let r = parse_reply("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hello there\"}}]}")
+    assert r.ok
+    assert r.content == "hello there"
+    assert r.error == ""
+}
+
+test "agent reply: extracts error.message and plain-string errors" {
+    let r = parse_reply("{\"error\":{\"message\":\"bad key\",\"type\":\"auth\"}}")
+    assert !r.ok
+    assert r.error == "bad key"
+    let r2 = parse_reply("{\"error\":\"rate limited\"}")
+    assert !r2.ok
+    assert r2.error == "rate limited"
+}
+
+test "agent reply: malformed JSON and empty choices are errors, not crashes" {
+    assert !parse_reply("not json").ok
+    assert !parse_reply("{}").ok
+    assert !parse_reply("{\"choices\":[]}").ok
+    assert parse_reply("not json").error.len() > 0
+}
+
+test "agent proposal: edit fence, run fence, and prose" {
+    let content = "Here is the fix.\n\n```vein-edit path=src/main.blood\nfn main() {}\n```\n\nThen test it:\n```vein-run\nblood test\n```\nDone."
+    let p = parse_proposal(content)
+    assert p.valid
+    assert p.invalid_reason == ""
+    assert p.has_edit
+    assert p.path == "src/main.blood"
+    assert p.new_text == "fn main() {}\n"
+    assert p.has_command
+    assert p.command == "blood test"
+    assert p.prose.contains("Here is the fix.")
+    assert p.prose.contains("Done.")
+    assert !p.prose.contains("vein-edit")
+}
+
+test "agent proposal: markdown with inner ``` round-trips in a 4-backtick fence" {
+    let content = "Updating the README.\n\n````vein-edit path=README.md\n# Hi\n\n```python\nprint(1)\n```\n\nDone inside.\n````\n\nThen check:\n````vein-run\nblood test\n````\nAll set."
+    let p = parse_proposal(content)
+    assert p.valid
+    assert p.path == "README.md"
+    // The inner ```python block survives intact; nothing is truncated.
+    assert p.new_text == "# Hi\n\n```python\nprint(1)\n```\n\nDone inside.\n"
+    assert p.has_command
+    assert p.command == "blood test"
+    assert p.prose.contains("Updating the README.")
+    assert p.prose.contains("All set.")
+    assert !p.prose.contains("print(1)")
+    // Tilde fence lines inside a 4-backtick edit block are file
+    // content, not other-fences: they round-trip and stay valid.
+    let pt = parse_proposal("````vein-edit path=README.md\n# Hi\n\n~~~python\nprint(2)\n~~~\n\nDone inside.\n````")
+    assert pt.valid
+    assert pt.new_text == "# Hi\n\n~~~python\nprint(2)\n~~~\n\nDone inside.\n"
+}
+
+test "agent proposal: longer fence carries content with a 4-backtick line" {
+    let content = "`````vein-edit path=docs/fences.md\nUse:\n````\ncode\n````\nend\n`````"
+    let p = parse_proposal(content)
+    assert p.valid
+    assert p.new_text == "Use:\n````\ncode\n````\nend\n"
+}
+
+test "agent proposal: legacy fence with inner ``` is invalid, not truncated-applied" {
+    // Inner ```python block: its closing ``` ends the legacy edit block
+    // early, stranding the rest of the file and the real closing fence.
+    let p = parse_proposal("```vein-edit path=README.md\n# Hi\n```python\nprint(1)\n```\nrest of file\n```\n")
+    assert p.has_edit
+    assert !p.valid
+    assert p.invalid_reason.contains("truncated")
+    // Bare inner fence variant.
+    let p2 = parse_proposal("```vein-edit path=a.md\nbefore\n```\nafter\n```\n")
+    assert !p2.valid
+    assert p2.invalid_reason.contains("stray closing fence")
+}
+
+test "agent proposal: unclosed fences are invalid (truncated reply)" {
+    let p = parse_proposal("````vein-edit path=a.txt\npartial file, stream cut off")
+    assert p.has_edit
+    assert p.new_text == "partial file, stream cut off\n"
+    assert !p.valid
+    assert p.invalid_reason.contains("unclosed")
+    let p2 = parse_proposal("````vein-run\nblood test")
+    assert p2.has_command
+    assert !p2.valid
+    assert p2.invalid_reason.contains("unclosed")
+}
+
+test "agent proposal: empty new file is valid; missing path is not" {
+    let p = parse_proposal("````vein-edit path=new.txt\n````")
+    assert p.valid
+    assert p.has_edit
+    assert p.new_text == ""
+    let p2 = parse_proposal("````vein-edit\nbody\n````")
+    assert !p2.valid
+    assert p2.invalid_reason.contains("no path")
+}
+
+test "agent proposal: plain reply is all prose; other fences stay in prose" {
+    let p = parse_proposal("Just an explanation.\n```python\nprint(1)\n```\n")
+    assert !p.has_edit
+    assert !p.has_command
+    assert p.prose.contains("print(1)")
+}
+
+test "agent proposal: second edit/command invalidates, rest stay visible" {
+    let content = "````vein-edit path=a.txt\none\n````\n````vein-edit path=b.txt\ntwo\n````\n````vein-run\nls\n````\n````vein-run\npwd\n````"
+    let p = parse_proposal(content)
+    // First proposal still parsed for display, extras remain in prose,
+    // but the whole proposal must not be applied/approved.
+    assert p.path == "a.txt"
+    assert p.new_text == "one\n"
+    assert p.command == "ls"
+    assert p.prose.contains("b.txt")
+    assert p.prose.contains("pwd")
+    assert !p.valid
+    assert p.invalid_reason.contains("more than one vein-edit")
+}
+
+test "agent proposal: quoted path with spaces" {
+    let p = parse_proposal("````vein-edit path=\"dir/my file.txt\"\nbody\n````")
+    assert p.valid
+    assert p.has_edit
+    assert p.path == "dir/my file.txt"
+    assert p.new_text == "body\n"
+}
+
+test "agent prompts: system teaches fences and approval; user carries context" {
+    let sys = system_prompt()
+    // Fence format v2: four-backtick opening/closing, longer if the
+    // content has backtick runs; never truncate; sensitive paths.
+    assert sys.contains("````vein-edit path=")
+    assert sys.contains("````vein-run")
+    assert sys.contains("at least FOUR backticks")
+    assert sys.contains("Never use a three-backtick fence")
+    assert sys.contains("full file text")
+    assert sys.contains("Never truncate")
+    assert sys.contains(".git/hooks")
+    assert sys.contains(".github/workflows")
+    assert sys.contains(".env")
+    assert sys.contains("Apply")
+    assert sys.contains("Approve")
+    assert sys.contains("any other fenced block in the reply")
+    assert sys.contains("invalidates the proposal")
+    let user = user_prompt("src/a.blood", "let x = 1\n", "x = 1", "explain this")
+    assert user.contains("src/a.blood")
+    assert user.contains("let x = 1")
+    assert user.contains("Selected text:")
+    assert user.contains("Request: explain this")
+    let bare = user_prompt("", "", "", "hi")
+    assert bare.contains("Request: hi")
+}
+
+test "agent proposal: early close + absorbing other-fence is invalid" {
+    // Regression example: the edit closes early at the inner
+    // ````, then a ```python block absorbs the remainder of the file and
+    // the real closing fence dangles after it. Used to parse as
+    // new_text="before\n", valid=true.
+    let content = "````vein-edit path=a.md\nbefore\n````\n```python\ncode\n````\n````"
+    let p = parse_proposal(content)
+    assert p.has_edit
+    assert p.new_text == "before\n"
+    assert !p.valid
+    assert p.invalid_reason.contains("extra fenced block after proposal")
+}
+
+test "agent proposal: any other-fence with a proposal invalidates, before or after" {
+    // Other-fence after a closed edit (properly closed itself).
+    let p = parse_proposal("````vein-edit path=a.md\nbody\n````\n```python\ncode\n```\n")
+    assert !p.valid
+    assert p.invalid_reason.contains("extra fenced block after proposal")
+    // Unclosed other-fence after a proposal.
+    let p2 = parse_proposal("````vein-edit path=a.md\nbody\n````\n```python\ncode, stream cut off")
+    assert !p2.valid
+    assert p2.invalid_reason.contains("extra fenced block after proposal")
+    // Other-fence between edit and command.
+    let p3 = parse_proposal("````vein-edit path=a.md\nbody\n````\n```sh\nls\n```\n````vein-run\nblood test\n````")
+    assert !p3.valid
+    // Properly closed other-fence BEFORE the proposal (prose example):
+    // also invalid — fail-safe simplicity, the prompt forbids it.
+    let p4 = parse_proposal("For example:\n```python\nprint(1)\n```\n````vein-edit path=a.md\nbody\n````")
+    assert p4.has_edit
+    assert !p4.valid
+    assert p4.invalid_reason.contains("extra fenced block")
+    // Same before a command-only proposal.
+    let p5 = parse_proposal("```python\nprint(1)\n```\n````vein-run\nblood test\n````")
+    assert p5.has_command
+    assert !p5.valid
+    // Other-fence after a command.
+    let p6 = parse_proposal("````vein-run\nblood test\n````\n```text\noutput\n```")
+    assert !p6.valid
+    // No proposal at all: other fences are plain prose, still valid.
+    let p7 = parse_proposal("Just an example:\n```python\nprint(1)\n```\n")
+    assert p7.valid
+    assert !p7.has_edit
+    assert !p7.has_command
+    // Edit + command with no other fences stays valid (the happy path).
+    let p8 = parse_proposal("````vein-edit path=a.md\nbody\n````\n````vein-run\nblood test\n````")
+    assert p8.valid
+    // Tilde fences are other-fences too: an early-closed edit followed
+    // by ~~~python absorbing the remainder (the real closing fence
+    // inside it) is the same truncation signature as ```python.
+    let p9 = parse_proposal("````vein-edit path=a.md\nbefore\n````\n~~~python\ncode\n````\n~~~\n")
+    assert p9.has_edit
+    assert p9.new_text == "before\n"
+    assert !p9.valid
+    assert p9.invalid_reason.contains("extra fenced block after proposal")
+    // Properly closed tilde fence BEFORE the proposal: also invalid.
+    let p10 = parse_proposal("For example:\n~~~python\nprint(1)\n~~~\n````vein-edit path=a.md\nbody\n````")
+    assert p10.has_edit
+    assert !p10.valid
+    assert p10.invalid_reason.contains("extra fenced block")
+    // Unclosed tilde fence after a proposal: invalid.
+    let p11 = parse_proposal("````vein-run\nblood test\n````\n~~~text\noutput, stream cut off")
+    assert p11.has_command
+    assert !p11.valid
+    assert p11.invalid_reason.contains("extra fenced block after proposal")
+    // Tilde fence with no proposal at all: plain prose, still valid.
+    let p12 = parse_proposal("Just an example:\n~~~python\nprint(1)\n~~~\n")
+    assert p12.valid
+    assert !p12.has_edit
+    assert !p12.has_command
+    assert p12.prose.contains("print(1)")
+}
+
+test "agent proposal: empty or whitespace-only vein-run command is invalid" {
+    let p = parse_proposal("````vein-run\n````")
+    assert p.has_command
+    assert p.command == ""
+    assert !p.valid
+    assert p.invalid_reason.contains("empty command")
+    let p2 = parse_proposal("````vein-run\n   \n\t\n````")
+    assert !p2.valid
+    assert p2.invalid_reason.contains("empty command")
+    // A real command alongside an edit stays valid.
+    let p3 = parse_proposal("````vein-edit path=a.md\nbody\n````\n````vein-run\nblood test\n````")
+    assert p3.valid
+    assert p3.command == "blood test"
+}

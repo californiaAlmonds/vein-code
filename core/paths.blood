@@ -1,0 +1,505 @@
+/// Lexical path handling for workspace-relative paths. Pure string logic: no
+/// filesystem access, so symlink escapes cannot be detected here — the app
+/// layer must re-check after resolving. Separators are "/" on output;
+/// backslashes are accepted on input (Windows) and converted.
+namespace vein.core
+
+/// ASCII-lowercase copy of `s` (non-ASCII bytes pass through unchanged).
+priv fn path_lower(s: str) -> str {
+    let out: str = ""
+    let lower: str = "abcdefghijklmnopqrstuvwxyz"
+    let i: u64 = 0
+    while i < s.len {
+        let b: u8 = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let k: u64 = (b - 'A').to_u64()
+            out.push(lower[k..k + 1])
+            i += 1
+        } else if b < 128 {
+            out.push(s[i..i + 1])
+            i += 1
+        } else {
+            let j: u64 = i + 1
+            while j < s.len && !s.is_char_boundary(j) { j += 1 }
+            out.push(s[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+/// True when `p` is absolute: leading "/" or "\" or a drive prefix like "C:/".
+priv fn path_is_absolute(p: str) -> bool {
+    if p.len == 0 { return false }
+    let b0: u8 = p.byte(0)
+    if b0 == '/' || b0 == '\\' { return true }
+    if p.len >= 3 {
+        let b1: u8 = p.byte(1)
+        let b2: u8 = p.byte(2)
+        let alpha: bool = (b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z')
+        if alpha && b1 == ':' && (b2 == '/' || b2 == '\\') { return true }
+    }
+    false
+}
+
+/// Split `p` on "/" and "\" into segments (empty segments kept; callers skip).
+priv fn path_segments(p: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..p.len {
+        let b: u8 = p.byte(i)
+        if b == '/' || b == '\\' {
+            parts.push(p[start..i].clone())
+            start = i + 1
+        }
+    }
+    parts.push(p[start..p.len].clone())
+    parts
+}
+
+/// Resolve "." and ".." lexically, collapse duplicate separators, convert
+/// backslashes to "/", and drop any trailing "/" (except the root "/").
+/// ".." that would climb above an absolute root is dropped; leading ".." in a
+/// relative path is preserved. Empty / "." input normalizes to ".".
+pub fn normalize_path(p: str) -> str {
+    let absolute: bool = path_is_absolute(p)
+    let stack: Vec<str> = []
+    let segs: Vec<str> = path_segments(p)
+    for seg in segs {
+        if seg.len == 0 || seg == "." {
+            continue
+        }
+        if seg == ".." {
+            let n: u64 = stack.len()
+            if n > 0 && stack[n - 1] != ".." {
+                stack.truncate(n - 1)
+            } else if !absolute {
+                stack.push("..")
+            }
+            continue
+        }
+        stack.push(seg.clone())
+    }
+    let out: str = ""
+    let drive: bool = absolute && p.len >= 2 && p.byte(1) == ':'
+    if absolute && !drive { out.push("/") }
+    for i in 0..stack.len() {
+        if i > 0 { out.push("/") }
+        out.push(stack[i])
+    }
+    if out.len == 0 { return "." }
+    out
+}
+
+/// True when normalized `p` equals normalized `root` or lives under `root/`.
+/// Both inputs are normalized here, so callers may pass raw paths. The
+/// prefix check is segment-aware: "/a/bc" is not within "/a/b".
+pub fn is_within(root: str, p: str) -> bool {
+    let r: str = normalize_path(root)
+    let q: str = normalize_path(p)
+    if q == r { return true }
+    if r == "/" { return path_is_absolute(q) }
+    if r == "." {
+        if path_is_absolute(q) { return false }
+        return q != ".." && !q.starts_with("../")
+    }
+    let prefix: str = ""
+    prefix.push(r)
+    prefix.push("/")
+    q.starts_with(prefix)
+}
+
+/// True when one relative-path segment is unsafe on Windows/NTFS, even
+/// though it looks harmless lexically. Checked on every platform
+/// (defense in depth: a path validated on Linux may be written on
+/// Windows, and agent-proposed paths are untrusted input):
+/// - trailing "." or " " — Win32 strips them, so ".. ", "...", and
+///   "file.txt " alias "..", ".", and "file.txt" respectively;
+/// - ":" anywhere — NTFS alternate data streams ("file.txt:evil") and
+///   drive-relative paths ("C:evil");
+/// - reserved device names CON/PRN/AUX/NUL/COM1-9/LPT1-9 (plus
+///   CONIN$/CONOUT$), case-insensitive, with or without an extension
+///   ("CON", "con.txt", "LPT1.log" all name the device);
+/// - control characters (bytes < 0x20, and 0x7f).
+/// The traversal markers "." and ".." themselves are exempt: they are
+/// resolved lexically by normalize_path and confined by is_within.
+/// Dots/spaces inside a name ("my file.v2.txt"), leading dots
+/// (".gitignore"), and non-ASCII names stay legal.
+priv fn segment_is_windows_unsafe(seg: str) -> bool {
+    if seg.len == 0 || seg == "." || seg == ".." { return false }
+    let last: u8 = seg.byte(seg.len - 1)
+    if last == '.' || last == ' ' { return true }
+    for i in 0..seg.len {
+        let b: u8 = seg.byte(i)
+        if b < 32 || b == 127 || b == ':' { return true }
+    }
+    // Reserved-name check applies to the stem before the first dot.
+    let stem_end: u64 = seg.len
+    for i in 0..seg.len {
+        if seg.byte(i) == '.' {
+            stem_end = i
+            break
+        }
+    }
+    let stem: str = path_lower(seg[0..stem_end])
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul"
+        || stem == "conin$" || stem == "conout$" {
+        return true
+    }
+    if stem.len == 4 {
+        let digit: u8 = stem.byte(3)
+        if digit >= '1' && digit <= '9'
+            && (stem.starts_with("com") || stem.starts_with("lpt")) {
+            return true
+        }
+    }
+    false
+}
+
+/// Join workspace-relative `rel` onto `root`. Returns `.None` when `rel`
+/// is absolute, escapes `root` via "..", ends in a separator (a trailing
+/// "/" or "\" after a file name is a Windows aliasing trick; directory
+/// callers pass the bare directory path), or contains a segment that is
+/// unsafe on Windows/NTFS (see segment_is_windows_unsafe) — rejected on
+/// all platforms. `rel` of "" or "." yields `root`.
+pub fn join_rel(root: str, rel: str) -> Option<str> {
+    if path_is_absolute(rel) { return .None }
+    if rel.len > 0 {
+        let last: u8 = rel.byte(rel.len - 1)
+        if last == '/' || last == '\\' { return .None }
+    }
+    for seg in path_segments(rel) {
+        if segment_is_windows_unsafe(seg) { return .None }
+    }
+    let r: str = normalize_path(root)
+    let joined: str = ""
+    joined.push(r)
+    joined.push("/")
+    joined.push(rel)
+    let q: str = normalize_path(joined)
+    if is_within(r, q) { .Some(q) } else { .None }
+}
+
+/// True when workspace-relative `rel` names a path an agent edit should
+/// never land on silently: VCS internals (anything under .git/, esp.
+/// hooks/ and config — both are code/config execution on the next git
+/// command), CI / automation config (.github/workflows/ and
+/// .github/actions/, .gitlab-ci.yml, .circleci/, .travis.yml,
+/// Jenkinsfile, bitbucket-pipelines.yml, .husky/ hooks,
+/// .vscode/tasks.json and launch.json), env / credential material
+/// (.env*, *.pem, *.key, keystores, SSH/AWS/GnuPG/Kube/Docker dirs,
+/// credential/secret/password/token/api_key-named files), and Vein's
+/// own .vein/ state. Pure classification for a warn/confirm gate at
+/// Apply time; it does not itself block reads or writes. The path is
+/// normalized FIRST ("." / ".." resolved lexically, backslashes
+/// converted), so ".github/foo/../workflows/ci.yml" flags while a
+/// ".." that genuinely cancels a sensitive segment
+/// (".git/../src/main.blood") does not. Matching is case-insensitive
+/// (ASCII) and separator-agnostic. Warning-only, so it errs toward
+/// flagging (e.g. "secrets.md", "tokenizer.py" via token*).
+pub fn is_sensitive_path(rel: str) -> bool {
+    let segs: Vec<str> = path_segments(normalize_path(rel))
+    let prev: str = ""
+    for i in 0..segs.len() {
+        let raw: str = segs[i].clone()
+        if raw.len == 0 || raw == "." || raw == ".." { continue }
+        let seg: str = path_lower(raw)
+        let is_last: bool = i + 1 == segs.len()
+        if seg == ".git" || seg == ".vein" || seg == ".ssh" || seg == ".aws"
+            || seg == ".gnupg" || seg == ".circleci" || seg == ".husky"
+            || seg == ".kube" {
+            return true
+        }
+        if prev == ".github" && (seg == "workflows" || seg == "actions") {
+            return true
+        }
+        if prev == ".vscode" && (seg == "tasks.json" || seg == "launch.json") {
+            return true
+        }
+        if prev == ".docker" && seg == "config.json" { return true }
+        if seg == ".env" || seg.starts_with(".env.") || seg == ".envrc" {
+            return true
+        }
+        if seg.ends_with(".pem") || seg.ends_with(".key")
+            || seg.ends_with(".p12") || seg.ends_with(".pfx")
+            || seg.ends_with(".keystore") {
+            return true
+        }
+        if seg == ".npmrc" || seg == ".pypirc" || seg == ".netrc"
+            || seg == ".kubeconfig"
+            || seg == ".gitlab-ci.yml" || seg == ".gitlab-ci.yaml"
+            || seg == ".travis.yml" || seg == ".travis.yaml"
+            || seg == "jenkinsfile" || seg.starts_with("jenkinsfile.")
+            || seg == "bitbucket-pipelines.yml"
+            || seg == "bitbucket-pipelines.yaml"
+            || seg == "authorized_keys"
+            || seg == "id_rsa" || seg == "id_ed25519" || seg == "id_ecdsa"
+            || seg == "id_dsa" {
+            return true
+        }
+        if seg.contains("credential") || seg.contains("secret")
+            || seg.contains("password") || seg.contains("passwd") {
+            return true
+        }
+        // token* / api_key* filenames (final segment only, so a
+        // "tokenizer/" directory of ordinary sources is not flagged
+        // by its name alone; the file inside still can be).
+        if is_last && (seg.starts_with("token") || seg.starts_with("api_key")
+            || seg.starts_with("api-key") || seg.starts_with("apikey")
+            || seg.contains("_token") || seg.contains("-token")
+            || seg.contains("api_key") || seg.contains("api-key")) {
+            return true
+        }
+        prev = seg
+    }
+    false
+}
+
+/// Lowercase file extension without the dot ("" when there is none).
+/// A leading-dot name like ".gitignore" has no extension.
+pub fn ext_of(path: str) -> str {
+    let base: str = base_name(path)
+    let dot: u64 = base.len
+    let i: u64 = base.len
+    while i > 0 {
+        i -= 1
+        if base.byte(i) == '.' {
+            dot = i
+            break
+        }
+    }
+    if dot == base.len || dot == 0 || dot + 1 >= base.len { return "" }
+    path_lower(base[dot + 1..base.len])
+}
+
+/// Final path segment, ignoring trailing separators. "" for "/" or "".
+pub fn base_name(path: str) -> str {
+    let end: u64 = path.len
+    while end > 0 {
+        let b: u8 = path.byte(end - 1)
+        if b == '/' || b == '\\' { end -= 1 } else { break }
+    }
+    if end == 0 { return "" }
+    let start: u64 = 0
+    for i in 0..end {
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' { start = i + 1 }
+    }
+    path[start..end].clone()
+}
+
+test "paths: normalize resolves dot segments" {
+    assert normalize_path("a/b/../c") == "a/c"
+    assert normalize_path("a/./b//c/") == "a/b/c"
+    assert normalize_path("./a") == "a"
+    assert normalize_path("a/b/../../c") == "c"
+    assert normalize_path("") == "."
+    assert normalize_path(".") == "."
+    assert normalize_path("/") == "/"
+    assert normalize_path("/a/b/") == "/a/b"
+}
+
+test "paths: normalize keeps escapes visible in relative paths" {
+    assert normalize_path("../a") == "../a"
+    assert normalize_path("a/../../b") == "../b"
+    assert normalize_path("../../..") == "../../.."
+    assert normalize_path("/../a") == "/a"
+    assert normalize_path("/a/../../b") == "/b"
+}
+
+test "paths: normalize converts windows separators" {
+    assert normalize_path("a\\b\\..\\c") == "a/c"
+    assert normalize_path("C:\\proj\\src") == "C:/proj/src"
+}
+
+test "paths: is_within is segment-aware" {
+    assert is_within("/a/b", "/a/b")
+    assert is_within("/a/b", "/a/b/c/d.txt")
+    assert !is_within("/a/b", "/a/bc")
+    assert !is_within("/a/b", "/a")
+    assert !is_within("/a/b", "/a/b/../c")
+    assert is_within("/", "/etc/passwd")
+    assert is_within("proj", "proj/src/main.blood")
+    assert !is_within("proj", "proj2/main.blood")
+    assert !is_within("proj", "../proj/main.blood")
+}
+
+test "paths: join_rel rejects traversal escapes" {
+    let ok = join_rel("/home/u/proj", "src/main.blood")
+    assert ok.is_some()
+    assert (ok ?? "") == "/home/u/proj/src/main.blood"
+    assert join_rel("/home/u/proj", "../secret").is_none()
+    assert join_rel("/home/u/proj", "src/../../secret").is_none()
+    assert join_rel("/home/u/proj", "/etc/passwd").is_none()
+    assert join_rel("/home/u/proj", "..\\secret").is_none()
+    assert join_rel("proj", "../../etc").is_none()
+}
+
+test "paths: join_rel allows internal dot segments" {
+    assert (join_rel("/p", "a/../b") ?? "") == "/p/b"
+    assert (join_rel("/p", "./a") ?? "") == "/p/a"
+    assert (join_rel("/p", "") ?? "") == "/p"
+    assert (join_rel("/p", ".") ?? "") == "/p"
+    assert (join_rel("proj", "a/b.txt") ?? "") == "proj/a/b.txt"
+}
+
+test "paths: ext_of and base_name" {
+    assert ext_of("src/main.Blood") == "blood"
+    assert ext_of("archive.tar.gz") == "gz"
+    assert ext_of("Makefile") == ""
+    assert ext_of(".gitignore") == ""
+    assert ext_of("dir.with.dots/file") == ""
+    assert ext_of("file.") == ""
+    assert ext_of("a/b/c.TS") == "ts"
+    assert base_name("a/b/c.txt") == "c.txt"
+    assert base_name("a/b/") == "b"
+    assert base_name("file.txt") == "file.txt"
+    assert base_name("/") == ""
+    assert base_name("a\\b\\c.txt") == "c.txt"
+}
+
+test "paths: join_rel rejects windows trailing dot/space aliases" {
+    // Win32 strips trailing dots/spaces: each of these aliases a
+    // different path than the lexical one join_rel would confine.
+    assert join_rel("/p", ".. ").is_none()
+    assert join_rel("/p", "...").is_none()
+    assert join_rel("/p", "file.txt ").is_none()
+    assert join_rel("/p", "file.txt.").is_none()
+    assert join_rel("/p", "dir /file.txt").is_none()
+    assert join_rel("/p", "dir./file.txt").is_none()
+    assert join_rel("/p", "a/.. /secret").is_none()
+    assert join_rel("/p", " ").is_none()
+}
+
+test "paths: join_rel rejects NTFS ADS and drive-relative colons" {
+    assert join_rel("/p", "file.txt:evil").is_none()
+    assert join_rel("/p", "file.txt:$$DATA").is_none()
+    assert join_rel("/p", "C:evil").is_none()
+    assert join_rel("/p", "c:evil.txt").is_none()
+    assert join_rel("/p", "a/b:c").is_none()
+}
+
+test "paths: join_rel rejects reserved device names" {
+    assert join_rel("/p", "CON").is_none()
+    assert join_rel("/p", "con").is_none()
+    assert join_rel("/p", "CON.txt").is_none()
+    assert join_rel("/p", "Prn.log").is_none()
+    assert join_rel("/p", "AUX").is_none()
+    assert join_rel("/p", "nul.md").is_none()
+    assert join_rel("/p", "COM1").is_none()
+    assert join_rel("/p", "com9.txt").is_none()
+    assert join_rel("/p", "LPT1").is_none()
+    assert join_rel("/p", "src/lpt9.log").is_none()
+    assert join_rel("/p", "CONIN$").is_none()
+    // Near-misses are ordinary names.
+    assert join_rel("/p", "console.txt").is_some()
+    assert join_rel("/p", "com10.txt").is_some()
+    assert join_rel("/p", "com0.txt").is_some()
+    assert join_rel("/p", "auxiliary").is_some()
+    assert join_rel("/p", "null.txt").is_some()
+}
+
+test "paths: join_rel rejects control chars and trailing separators" {
+    assert join_rel("/p", "a\tb.txt").is_none()
+    assert join_rel("/p", "a\nb.txt").is_none()
+    assert join_rel("/p", "a\rb.txt").is_none()
+    assert join_rel("/p", "file.txt/").is_none()
+    assert join_rel("/p", "src/").is_none()
+    assert join_rel("/p", "src\\").is_none()
+    assert join_rel("/p", "CON/").is_none()
+}
+
+test "paths: join_rel keeps legitimate names working" {
+    assert (join_rel("/p", "my file.v2.txt") ?? "") == "/p/my file.v2.txt"
+    assert (join_rel("/p", ".gitignore") ?? "") == "/p/.gitignore"
+    assert (join_rel("/p", "archive.tar.gz") ?? "") == "/p/archive.tar.gz"
+    assert (join_rel("/p", "src/café/naïve.blood") ?? "") == "/p/src/café/naïve.blood"
+    assert (join_rel("/p", "a..b/c...d.txt") ?? "") == "/p/a..b/c...d.txt"
+    assert (join_rel("/p", " leading-space.txt") ?? "") == "/p/ leading-space.txt"
+    assert (join_rel("/p", "a/../b") ?? "") == "/p/b"
+}
+
+test "paths: is_sensitive_path flags vcs, ci, env, keys, credentials" {
+    assert is_sensitive_path(".git/config")
+    assert is_sensitive_path(".git/hooks/pre-commit")
+    assert is_sensitive_path(".git")
+    assert is_sensitive_path("src/../.git/config")
+    assert is_sensitive_path(".GIT\\hooks\\pre-commit")
+    assert is_sensitive_path(".github/workflows/ci.yml")
+    assert is_sensitive_path(".gitlab-ci.yml")
+    assert is_sensitive_path(".env")
+    assert is_sensitive_path(".env.local")
+    assert is_sensitive_path("config/.env.production")
+    assert is_sensitive_path(".envrc")
+    assert is_sensitive_path("certs/server.pem")
+    assert is_sensitive_path("private.key")
+    assert is_sensitive_path("keystore.p12")
+    assert is_sensitive_path(".vein/state.json")
+    assert is_sensitive_path(".ssh/id_rsa")
+    assert is_sensitive_path("id_ed25519")
+    assert is_sensitive_path(".aws/credentials")
+    assert is_sensitive_path("credentials.json")
+    assert is_sensitive_path("app/secrets.yaml")
+    assert is_sensitive_path(".npmrc")
+}
+
+test "paths: is_sensitive_path leaves ordinary paths alone" {
+    assert !is_sensitive_path("src/main.blood")
+    assert !is_sensitive_path("README.md")
+    assert !is_sensitive_path(".github/ISSUE_TEMPLATE/bug.md")
+    assert !is_sensitive_path(".gitignore")
+    assert !is_sensitive_path("docs/environment.md")
+    assert !is_sensitive_path("src/keyboard.blood")
+    assert !is_sensitive_path("monkey.txt")
+    assert !is_sensitive_path("")
+}
+
+test "paths: is_sensitive_path normalizes before matching" {
+    // ".." cannot hide a sensitive segment behind a decoy directory.
+    assert is_sensitive_path(".github/foo/../workflows/ci.yml")
+    assert is_sensitive_path(".github/foo/../actions/setup/action.yml")
+    assert is_sensitive_path("src/../../.env")
+    assert is_sensitive_path("./.vscode/./tasks.json")
+    assert is_sensitive_path("a/b/../../.git/hooks/pre-commit")
+    // A ".." that genuinely cancels the segment is not sensitive.
+    assert !is_sensitive_path(".git/../src/main.blood")
+    assert !is_sensitive_path(".github/workflows/../ISSUE_TEMPLATE/bug.md")
+    assert !is_sensitive_path("src/../README.md")
+}
+
+test "paths: is_sensitive_path flags automation and credential homes" {
+    assert is_sensitive_path(".vscode/tasks.json")
+    assert is_sensitive_path(".vscode/launch.json")
+    assert is_sensitive_path(".VSCODE\\Tasks.JSON")
+    assert is_sensitive_path(".husky/pre-commit")
+    assert is_sensitive_path(".husky/_/husky.sh")
+    assert is_sensitive_path(".github/actions/setup/action.yml")
+    assert is_sensitive_path("token.txt")
+    assert is_sensitive_path("config/tokens.json")
+    assert is_sensitive_path("api_key.txt")
+    assert is_sensitive_path("deploy/api-key.pem.txt")
+    assert is_sensitive_path("my_api_key_notes.txt")
+    assert is_sensitive_path("auth_token.json")
+    assert is_sensitive_path(".kube/config")
+    assert is_sensitive_path(".kubeconfig")
+    assert is_sensitive_path(".docker/config.json")
+    assert is_sensitive_path(".travis.yml")
+    assert is_sensitive_path("Jenkinsfile")
+    assert is_sensitive_path("ci/Jenkinsfile.prod")
+    assert is_sensitive_path("bitbucket-pipelines.yml")
+    assert is_sensitive_path(".circleci/config.yml")
+}
+
+test "paths: is_sensitive_path new coverage leaves neighbours alone" {
+    assert !is_sensitive_path(".vscode/settings.json")
+    assert !is_sensitive_path(".vscode/extensions.json")
+    assert !is_sensitive_path("docs/tasks.json")
+    assert !is_sensitive_path(".dockerignore")
+    assert !is_sensitive_path(".docker/other.json")
+    assert !is_sensitive_path("docker/config.json")
+    assert !is_sensitive_path("docs/jenkins.md")
+    assert !is_sensitive_path("travis.yml")
+    assert !is_sensitive_path("bitbucket.yml")
+    assert !is_sensitive_path("src/tokenizer/model.blood")
+    assert !is_sensitive_path(".github/actions.md")
+}
