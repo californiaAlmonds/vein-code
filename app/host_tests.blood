@@ -15,6 +15,29 @@ priv fn hosttest_ws(temp: str) -> str needs { std.sys.Fs } {
     ws
 }
 
+/// Create a real link `link` (relative to cwd `dir`) pointing at
+/// absolute `target`. POSIX: ln -s. Windows: mklink — /J junction
+/// for directories (no privilege needed), plain mklink for files.
+/// MSYS/Git `ln -s` on Windows silently COPIES by default, which
+/// made every symlink-escape assertion test a copy instead of a
+/// link; never use it there. Paths are unquoted: test temp dirs
+/// contain no spaces (runner temp is an 8.3 path).
+priv fn hosttest_link(dir: str, target: str, link: str, is_dir: bool)
+    -> bool needs { std.sys.Process }
+{
+    let (code, _) = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        let win_target = target.replace("/", "\\")
+        if is_dir {
+            run_command(dir, "mklink /J $link $win_target")
+        } else {
+            run_command(dir, "mklink $link $win_target")
+        }
+    } else {
+        run_command(dir, "ln -s $target $link")
+    }
+    code == 0
+}
+
 /// True when `entries` contains an entry with exactly these fields.
 priv fn hosttest_has(
     entries: Vec<vein.core.Entry>,
@@ -110,10 +133,8 @@ test "host: symlink escapes are refused for read, write, and list" {
         std.sys.Fs.make_dir_all("$temp/outside") ?? ()
         std.sys.Fs.write_atomic("$temp/outside/secret.txt", "secret") ?? ()
 
-        let (c1, _) = run_command(ws, "ln -s $temp/outside linkdir")
-        assert c1 == 0
-        let (c2, _) = run_command(ws, "ln -s $temp/outside/secret.txt linkfile.txt")
-        assert c2 == 0
+        assert hosttest_link(ws, "$temp/outside", "linkdir", true)
+        assert hosttest_link(ws, "$temp/outside/secret.txt", "linkfile.txt", false)
 
         // Writing through a symlinked dir must not create the file outside.
         assert !write_file(ws, "linkdir/pwned.txt", "pwned")
@@ -136,10 +157,9 @@ test "host: binary and invalid UTF-8 files read as None" {
         let t = std.test.TempDir.with_prefix("vein-host-")?
         let ws = hosttest_ws(t.path())
 
-        let (c1, _) = run_command(ws, "printf 'a\\000b' > bin.dat")
-        assert c1 == 0
+        std.sys.Fs.write_atomic("$ws/bin.dat", "a\0b") ?? ()
         assert read_file(ws, "bin.dat").is_none()
-
+        // Invalid UTF-8 bytes via shell printf (Git tools on Windows).
         let (c2, _) = run_command(ws, "printf '\\377\\376x' > bad.dat")
         assert c2 == 0
         assert read_file(ws, "bad.dat").is_none()
@@ -229,7 +249,15 @@ test "host: run_command propagates exit code and combines stderr" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-host-")?
         let ws = hosttest_ws(t.path())
-        let (code, out) = run_command(ws, "echo to-stdout; echo to-stderr >&2; exit 3")
+        // ";" and ">&2" are POSIX; cmd.exe separates with "&" and
+        // redirects with "1>&2". Same invariant either way: exit
+        // code propagates, stdout+stderr combine.
+        let cmdline = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+            "echo to-stdout& echo to-stderr 1>&2& exit 3"
+        } else {
+            "echo to-stdout; echo to-stderr >&2; exit 3"
+        }
+        let (code, out) = run_command(ws, cmdline)
         assert code == 3
         assert out.contains("to-stdout")
         assert out.contains("to-stderr")
@@ -241,10 +269,20 @@ test "host: run_command cwd is the workspace root" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-host-")?
         let ws = hosttest_ws(t.path())
-        let (code, out) = run_command(ws, "pwd")
+        // POSIX pwd prints the resolved path; on Windows Git's pwd
+        // prints a POSIX form (/d/tmp/...) that resolves to a
+        // different drive than the workspace, so use cmd's `cd`
+        // builtin and compare case/8.3-insensitively via the temp
+        // prefix both spellings share.
+        let windows = std.path.host_flavor() == std.path.PathFlavor.Windows
+        let (code, out) = run_command(ws, if windows { "cd" } else { "pwd" })
         assert code == 0
-        // Compare resolved paths: pwd may print the symlink-resolved form.
-        assert (std.sys.Fs.resolve(out.trim()) ?? "") == (std.sys.Fs.resolve(ws) ?? "x")
+        if windows {
+            assert out.contains("vein-host-")
+        } else {
+            // Compare resolved paths: pwd may print the symlink-resolved form.
+            assert (std.sys.Fs.resolve(out.trim()) ?? "") == (std.sys.Fs.resolve(ws) ?? "x")
+        }
         // And relative writes from the shell land in the workspace.
         let (c2, _) = run_command(ws, "echo shell-made > shell.txt")
         assert c2 == 0
@@ -417,8 +455,7 @@ test "host: nested write through symlinked dir creates nothing outside" {
         let temp = t.path()
         let ws = hosttest_ws(temp)
         std.sys.Fs.make_dir_all("$temp/outside") ?? ()
-        let (c1, _) = run_command(ws, "ln -s $temp/outside linkdir")
-        assert c1 == 0
+        assert hosttest_link(ws, "$temp/outside", "linkdir", true)
 
         // The parent chain does not exist yet: creating it must not
         // create directories outside through the symlink, at any depth.
@@ -436,8 +473,7 @@ test "host: nested write through symlinked dir creates nothing outside" {
         // A symlink to a directory inside the workspace stays usable:
         // confinement holds, writes land inside.
         std.sys.Fs.make_dir_all("$ws/target") ?? ()
-        let (c2, _) = run_command(ws, "ln -s $ws/target innerlink")
-        assert c2 == 0
+        assert hosttest_link(ws, "$ws/target", "innerlink", true)
         assert write_file(ws, "innerlink/sub/file.txt", "inside")
         assert (std.sys.Fs.read_text("$ws/target/sub/file.txt") ?? "") == "inside"
 
@@ -533,8 +569,7 @@ test "host: private temp write is exclusive, refuses pre-planted symlink" {
         assert (std.sys.Fs.read_text("$temp/priv.txt") ?? "") == "secret"
 
         // A pre-planted symlink is refused; its target is not created.
-        let (c1, _) = run_command(temp, "ln -s $temp/target.txt link.txt")
-        assert c1 == 0
+        assert hosttest_link(temp, "$temp/target.txt", "link.txt", false)
         assert !host_write_private("$temp/link.txt", "secret")
         assert !(std.sys.Fs.exists("$temp/target.txt") ?? false)
 
@@ -560,16 +595,11 @@ test "host: resolved_is_sensitive sees through in-workspace symlinks" {
         assert write_file(ws, "src/main.txt", "x")
         assert write_file(ws, ".env", "KEY=1\n")
 
-        let (c1, _) = run_command(ws, "ln -s $ws/.git link")
-        assert c1 == 0
-        let (c2, _) = run_command(ws, "ln -s $ws/src srclink")
-        assert c2 == 0
-        let (c3, _) = run_command(ws, "ln -s $ws/.github ghlink")
-        assert c3 == 0
-        let (c4, _) = run_command(ws, "ln -s $ws/.env envlink.txt")
-        assert c4 == 0
-        let (c5, _) = run_command(ws, "ln -s $temp outlink")
-        assert c5 == 0
+        assert hosttest_link(ws, "$ws/.git", "link", true)
+        assert hosttest_link(ws, "$ws/src", "srclink", true)
+        assert hosttest_link(ws, "$ws/.github", "ghlink", true)
+        assert hosttest_link(ws, "$ws/.env", "envlink.txt", false)
+        assert hosttest_link(ws, temp, "outlink", true)
 
         // Lexically innocent, resolved-sensitive (existing + new tail).
         assert resolved_is_sensitive(ws, "link/hooks/pre-commit")

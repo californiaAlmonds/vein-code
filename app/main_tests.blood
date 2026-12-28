@@ -14,6 +14,30 @@ priv fn maintest_case_insensitive(root: str) -> bool needs { std.sys.Fs } {
     read_file(root, "veincaseprobe.txt").is_some()
 }
 
+/// Real directory link `link` in `dir` -> absolute `target`:
+/// ln -s on POSIX, mklink /J junction on Windows (MSYS ln copies).
+priv fn maintest_link_dir(dir: str, target: str, link: str)
+    -> bool needs { std.sys.Process }
+{
+    let (code, _) = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        let win_target = target.replace("/", "\\")
+        run_command(dir, "mklink /J $link $win_target")
+    } else {
+        run_command(dir, "ln -s $target $link")
+    }
+    code == 0
+}
+
+/// Binary fixture without shell printf/mkdir -p (cmd.exe mkdir
+/// treats -p as a directory name and errors when it exists).
+priv fn maintest_binary(root: str, rel_dir: str, name: str)
+    needs { std.sys.Fs }
+{
+    std.sys.Fs.make_dir_all("$root/$rel_dir") ?? ()
+    std.sys.Fs.write_atomic("$root/$rel_dir/$name", "a\0b") ?? ()
+    assert (std.sys.Fs.read_text("$root/$rel_dir/$name") ?? "") == "a\0b"
+}
+
 priv fn maintest_render(s: State) {
     let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
     let sh = ui.FakeShell {}
@@ -199,8 +223,7 @@ test "main: apply refuses backslash and case-variant binary targets" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-main-")?
         let root = t.path()
-        let (c1, _) = run_command(root, "printf 'a\\000b' > bin.dat")
-        assert c1 == 0
+        std.sys.Fs.write_atomic("$root/bin.dat", "a\0b") ?? ()
         let s = State { root: root.clone(), workspace_input: root.clone() }
 
         // Backslash variant must not slip past the unreadable check.
@@ -244,14 +267,12 @@ test "main: apply refuses binary shadowed by case-variant dir" {
         // spelling of the proposal must canonicalize to it and
         // refuse the same way.
         let insensitive = maintest_case_insensitive(root)
-        let (c1, _) = if insensitive {
-            run_command(root,
-                "mkdir -p Src && printf 'a\\000b' > Src/bin.dat")
+        if insensitive {
+            maintest_binary(root, "Src", "bin.dat")
         } else {
-            run_command(root,
-                "mkdir -p Src src && printf 'a\\000b' > src/bin.dat")
+            std.sys.Fs.make_dir_all("$root/Src") ?? ()
+            maintest_binary(root, "src", "bin.dat")
         }
-        assert c1 == 0
         let expected = if insensitive { "Src/bin.dat" } else { "src/bin.dat" }
         let s = State { root: root.clone(), workspace_input: root.clone() }
         for proposed in ["src/bin.dat", "SRC/BIN.DAT"] {
@@ -275,9 +296,7 @@ test "main: apply refuses binary shadowed by case-variant dir" {
             }
         }
         // Binary intact, byte for byte.
-        let (c2, hex) = run_command(root, "od -An -tx1 ${expected}")
-        assert c2 == 0
-        assert hex.contains("61") && hex.contains("00") && hex.contains("62")
+        assert (std.sys.Fs.read_text("$root/${expected}") ?? "") == "a\0b"
         t.close()?
     }
 }
@@ -292,9 +311,7 @@ test "main: apply refuses binary under differently-cased dir" {
         // branch of the shadowed-dir test above.
         let t = std.test.TempDir.with_prefix("vein-main-")?
         let root = t.path()
-        let (c1, _) = run_command(root,
-            "mkdir -p Src && printf 'a\\000b' > Src/bin.dat")
-        assert c1 == 0
+        maintest_binary(root, "Src", "bin.dat")
         let s = State { root: root.clone(), workspace_input: root.clone() }
         for proposed in ["src/bin.dat", "SRC/BIN.DAT", "Src/BIN.DAT"] {
             s.agent.has_proposal = true
@@ -310,9 +327,7 @@ test "main: apply refuses binary under differently-cased dir" {
             assert s.tabs.is_empty()
             assert list_dir(root, "Src").len() == 1
         }
-        let (c2, hex) = run_command(root, "od -An -tx1 Src/bin.dat")
-        assert c2 == 0
-        assert hex.contains("61") && hex.contains("00") && hex.contains("62")
+        assert (std.sys.Fs.read_text("$root/Src/bin.dat") ?? "") == "a\0b"
         t.close()?
     }
 }
@@ -331,9 +346,7 @@ test "main: apply refuses binary shadowed by case-variant file" {
         if !insensitive {
             assert write_file(root, "Src", "not a dir\n")
         }
-        let (c1, _) = run_command(root,
-            "mkdir -p src && printf 'a\\000b' > src/bin.dat")
-        assert c1 == 0
+        maintest_binary(root, "src", "bin.dat")
         let s = State { root: root.clone(), workspace_input: root.clone() }
         s.agent.has_proposal = true
         s.agent.proposal = vein.core.Proposal {
@@ -348,9 +361,7 @@ test "main: apply refuses binary shadowed by case-variant file" {
         if !insensitive {
             assert (read_file(root, "Src") ?? "") == "not a dir\n"
         }
-        let (c2, hex) = run_command(root, "od -An -tx1 src/bin.dat")
-        assert c2 == 0
-        assert hex.contains("61") && hex.contains("00") && hex.contains("62")
+        assert (std.sys.Fs.read_text("$root/src/bin.dat") ?? "") == "a\0b"
         t.close()?
     }
 }
@@ -481,8 +492,7 @@ test "main: apply through symlink into .git needs sensitive confirm" {
         let t = std.test.TempDir.with_prefix("vein-main-")?
         let root = t.path()
         std.sys.Fs.make_dir_all("$root/.git/hooks") ?? ()
-        let (c1, _) = run_command(root, "ln -s $root/.git link")
-        assert c1 == 0
+        assert maintest_link_dir(root, "$root/.git", "link")
         let s = State { root: root.clone(), workspace_input: root.clone() }
         // Lexically innocent; resolved target is .git/hooks/pre-commit.
         assert !vein.core.is_sensitive_path("link/hooks/pre-commit")
@@ -515,7 +525,8 @@ test "main: capture bounds self-symlink branching, deep legit path ok" {
         // case-insensitive filesystem a/A cannot coexist and the
         // branching scenario cannot exist; the segment-cap and
         // legit-deep checks below still run there.)
-        let (_c1, _) = run_command(root, "ln -s . a && ln -s . A")
+        let _linked_a = maintest_link_dir(root, root, "a")
+        let _linked_big_a = maintest_link_dir(root, root, "A")
         let has_a = false
         let has_big_a = false
         for e in list_dir(root, "") {

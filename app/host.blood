@@ -464,6 +464,12 @@ priv fn host_lower_ascii(s: str) -> str {
 /// pre-planted or group/world-readable file. Mode bits are masked by
 /// umask on POSIX and ignored on Windows/virtual Fs layers.
 priv fn host_write_private(path: str, text: str) -> bool needs { std.sys.Fs } {
+    // Refuse anything already standing at path, including a dangling
+    // symlink: CreateNew semantics for reparse points vary by
+    // platform (Windows may create the link TARGET), so check with
+    // lstat first and never follow a pre-planted link with the key.
+    let standing = try { std.sys.Fs.lstat(path)?; true } catch { _ => false }
+    if standing { return false }
     let fd = try {
         std.sys.Fs.open_mode_os(
             std.path.OsPath.from_str(path.clone()),
@@ -598,7 +604,16 @@ priv fn host_ensure_parent_dirs(root: str, parent: str) -> bool needs { std.sys.
 }
 
 priv fn host_norm(p: str) -> str {
-    vein.core.normalize_path(p.replace("\\", "/"))
+    let norm = vein.core.normalize_path(p.replace("\\", "/"))
+    // Windows paths compare case-insensitively (drive letter, 8.3
+    // short names vs long names, junction targets recorded in a
+    // different case than resolve() reports): fold ASCII case there
+    // so confinement/sensitive checks compare like the filesystem
+    // does. POSIX stays case-sensitive — /home/User != /home/user.
+    if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        return host_lower_ascii(norm)
+    }
+    norm
 }
 
 /// Run a program directly (no shell), capturing stdout/stderr separately.
