@@ -269,6 +269,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x scripts/blood-cc
+          blood pkg fetch
           blood check
           blood test core/
           blood test app/
@@ -284,6 +285,7 @@ jobs:
           set -euo pipefail
           # TODO-verify: BLOOD_CC unset = Blood finds Apple clang from
           # Xcode CLT on the runner. Set BLOOD_CC explicitly if not.
+          blood pkg fetch
           blood check
           blood test core/
           blood test app/
@@ -297,6 +299,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw "blood pkg fetch failed" }
           blood check
           if ($LASTEXITCODE -ne 0) { throw "blood check failed" }
           blood test core/
