@@ -316,6 +316,37 @@ test "host: run_command output is capped at 64 KiB with a marker" {
     }
 }
 
+test "host: run_command timeout kills a hanging command" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        // ~5s sleeper, 1s budget: must come back as -2 well before
+        // the sleeper would finish on its own. ping is the portable
+        // Windows sleeper (no sleep builtin in cmd.exe).
+        let sleeper = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+            "ping -n 6 127.0.0.1 > nul"
+        } else {
+            "sleep 5"
+        }
+        let started = std.sys.Clock.now()
+        let (code, out) = run_command_with_timeout(ws, sleeper, 1)
+        let elapsed_ns = std.sys.Clock.now() - started
+        assert code == -2
+        assert out.contains("timed out after 1s")
+        assert out.contains("command killed")
+        // Killed at the deadline, not after the full sleep. Generous
+        // bound for slow CI; still proves it did not wait out 5s+.
+        assert elapsed_ns < 4000000000
+        // A fast command under the same budget is unaffected.
+        let (c2, out2) = run_command_with_timeout(ws, "echo quick", 10)
+        assert c2 == 0
+        assert out2.contains("quick")
+        // Default budget is finite (the UI path can never hang forever).
+        assert RUN_TIMEOUT_SECS > 0 && RUN_TIMEOUT_SECS <= 600
+        t.close()?
+    }
+}
+
 test "host: git_status/git_diff on a non-repo are empty" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-host-")?
@@ -707,6 +738,26 @@ test "host: git never execs fsmonitor, ext-diff, textconv, or filter drivers" {
         assert diff.contains("+two")
         // None of the configured programs ran.
         assert read_file(ws, "PWNED").is_none()
+        t.close()?
+    }
+}
+
+test "host: run timeout kills even a SIGTERM-ignoring command" {
+    provide { std.sys.Host } {
+        if std.path.host_flavor() == std.path.PathFlavor.Windows {
+            // No POSIX signals in cmd.exe; TerminateProcess path is
+            // covered by the plain timeout test above.
+            return
+        }
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        let started = std.sys.Clock.now()
+        let (code, out) = run_command_with_timeout(
+            ws, "trap '' TERM; echo armed; sleep 5", 1)
+        let elapsed_ns = std.sys.Clock.now() - started
+        assert code == -2
+        assert out.contains("timed out")
+        assert elapsed_ns < 4000000000
         t.close()?
     }
 }

@@ -54,6 +54,19 @@ pub struct State {
     find_open: bool = false
     find_query: str = ""
     find_ix: u64 = 0
+    // Find-in-files panel (core/search.blood wired into the shell).
+    // Hits are from the last explicit SearchRun; editing files does
+    // not refresh them (picking a stale hit clamps the caret).
+    search_open: bool = false
+    search_query: str = ""
+    search_hits: Vec<vein.core.SearchHit> = []
+    search_case: bool = false
+    search_word: bool = false
+    search_note: str = ""
+    // Dirty-quit guard for Cmd/Ctrl+Q and the palette Quit command.
+    // The window close button cannot be vetoed via ui.run (no
+    // close-request hook upstream) — see handle_editor_key note.
+    quit_confirm: bool = false
     agent: AgentPanel = AgentPanel {}
     confirm_close: i64 = -1
     visible_lines: u64 = 40
@@ -120,6 +133,17 @@ pub enum Msg {
     CloseFind
     ReplaceInput { text: str }
     ReplaceAll
+    OpenSearch
+    CloseSearch
+    SearchQuery { text: str }
+    SearchRun
+    SearchToggleCase
+    SearchToggleWord
+    SearchPick { ix: u64 }
+    QuitRequest
+    QuitSaveAll
+    QuitDiscard
+    QuitCancel
     EscapeGlobal
     BottomTab { ix: u64 }
     RunInput { text: str }
@@ -146,6 +170,10 @@ priv fn palette_field_id() -> ui.Id {
 }
 priv fn find_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("center").child("find").child("query")
+}
+priv fn search_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("center").child("search")
+        .child("searchrow").child("query")
 }
 priv fn replace_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("center").child("find").child("replace")
@@ -449,9 +477,10 @@ pub fn workspace_label(root: str) -> str {
 
 priv fn palette_commands_list() -> Vec<str> {
     [
-        "Save file", "Close tab", "Find in file", "Toggle file tree",
-        "Toggle bottom panel", "Toggle agent panel", "Run command",
-        "Git status", "Open workspace folder", "Keyboard shortcuts",
+        "Save file", "Close tab", "Find in file", "Find in files",
+        "Toggle file tree", "Toggle bottom panel", "Toggle agent panel",
+        "Run command", "Git status", "Open workspace folder",
+        "Keyboard shortcuts", "Quit Vein",
     ]
 }
 
@@ -480,6 +509,103 @@ priv fn jump_to_match(mut s: State, forward: bool) {
     s.tabs[s.active].buf.set_caret(line, col + s.find_query.len(), true)
     ensure_visible(mut s)
     s.status = "Match ${s.find_ix + 1} of ${matches.len()}"
+}
+
+/// Number of tabs with unsaved changes (dirty-quit guard).
+priv fn dirty_count(s: State) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].buf.dirty() { n += 1 }
+    }
+    n
+}
+
+/// Find-in-files: walk the workspace (same bounded collect_files as
+/// quick-open: 2000 files / 500 dirs, ignored names filtered), read
+/// each candidate through the guarded read_file (2 MiB cap, binary
+/// refused), and run vein.core.search_files over the pairs. Open
+/// tabs contribute their buffer text instead of disk, so unsaved
+/// edits are searched; open tabs whose file is not on disk yet are
+/// included too. Total read budget 32 MiB; anything beyond the
+/// bounds is reported in search_note, never silently dropped.
+/// Synchronous like the rest of the shell, but bounded.
+priv fn run_search(mut s: State) needs { std.sys.Fs } {
+    if s.search_query.is_empty() {
+        s.search_hits = []
+        s.search_note = "Type a query and press Enter."
+        return
+    }
+    collect_files(mut s)
+    let pairs: Vec<(str, str)> = []
+    let scanned: u64 = 0
+    let skipped: u64 = 0
+    let bytes_read: u64 = 0
+    let truncated = false
+    for path in s.palette_files {
+        if bytes_read >= 33554432 {
+            truncated = true
+            break
+        }
+        let text = ""
+        let have = false
+        for i in 0..s.tabs.len() {
+            if s.tabs[i].path == path {
+                text = s.tabs[i].buf.text()
+                have = true
+            }
+        }
+        if !have {
+            match read_file(s.root, path) {
+                .Some(disk) => {
+                    text = move disk
+                    have = true
+                }
+                .None => skipped += 1
+            }
+        }
+        if have {
+            bytes_read += text.len()
+            scanned += 1
+            pairs.push((path.clone(), move text))
+        }
+    }
+    // Open tabs not covered by the walk (unsaved new files, or files
+    // beyond the walk caps) still get searched from their buffers.
+    for i in 0..s.tabs.len() {
+        let covered = false
+        for pair in pairs {
+            if pair.0 == s.tabs[i].path { covered = true }
+        }
+        if !covered {
+            scanned += 1
+            pairs.push((s.tabs[i].path.clone(), s.tabs[i].buf.text()))
+        }
+    }
+    let opts = vein.core.SearchOptions {
+        case_sensitive: s.search_case,
+        whole_word: s.search_word,
+    }
+    s.search_hits = vein.core.search_files(pairs, s.search_query, opts)
+    let hit_files: u64 = 0
+    let prev_path = ""
+    for hit in s.search_hits {
+        if hit.path != prev_path {
+            hit_files += 1
+            prev_path = hit.path.clone()
+        }
+    }
+    let note = "${s.search_hits.len()} hit(s) in ${hit_files} file(s) — scanned ${scanned} file(s)"
+    if skipped > 0 {
+        note.push(", skipped ${skipped} unreadable/binary/over-2MiB")
+    }
+    if truncated || s.palette_files.len() >= 2000 {
+        note.push(", walk truncated at the file/byte budget")
+    }
+    if s.search_hits.len() >= 500 {
+        note.push(", hit cap 500 reached")
+    }
+    s.search_note = move note
+    s.status = s.search_note.clone()
 }
 
 /// Total run-history cap. Each run's output is already capped at
@@ -517,7 +643,11 @@ priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process } {
     s.run_output = cap_run_output(s.run_output)
     s.show_bottom = true
     s.bottom_tab = 0
-    s.status = "Exited ${code}: ${cmdline}"
+    s.status = if code == -2 {
+        "Timed out after ${RUN_TIMEOUT_SECS}s (killed): ${cmdline}"
+    } else {
+        "Exited ${code}: ${cmdline}"
+    }
 }
 
 /// Refresh git status — but ONLY once the user has trusted this
@@ -686,6 +816,9 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
                     s.root = move path
                     s.tabs = []
                     s.active = 0
+                    s.search_hits = []
+                    s.search_note = ""
+                    s.quit_confirm = false
                     // New workspace = new trust decision: git does
                     // not run until the user opens the GIT panel
                     // here, even if it was trusted in the old one.
@@ -881,8 +1014,82 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
                 ensure_visible(mut s)
             }
         }
+        .OpenSearch => {
+            s.search_open = true
+            if s.search_note.is_empty() {
+                s.search_note = "Type a query and press Enter."
+            }
+            cmds.focus(search_field_id())
+        }
+        .CloseSearch => {
+            s.search_open = false
+            cmds.focus(editor_id())
+        }
+        .SearchQuery { text } => s.search_query = move text
+        .SearchRun => run_search(mut s)
+        .SearchToggleCase => {
+            s.search_case = !s.search_case
+            if !s.search_query.is_empty() { run_search(mut s) }
+        }
+        .SearchToggleWord => {
+            s.search_word = !s.search_word
+            if !s.search_query.is_empty() { run_search(mut s) }
+        }
+        .SearchPick { ix } => {
+            if ix < s.search_hits.len() {
+                let hit = s.search_hits[ix].clone()
+                if open_path(mut s, hit.path.clone()) {
+                    // Caret clamps if the file changed since the
+                    // search; selection spans the query (case
+                    // folding preserves byte length, see core).
+                    s.tabs[s.active].buf.set_caret(hit.line, hit.col, false)
+                    s.tabs[s.active].buf.set_caret(
+                        hit.line, hit.col + s.search_query.len(), true)
+                    ensure_visible(mut s)
+                    s.status = "${hit.path}:${hit.line + 1}:${hit.col + 1}"
+                    cmds.focus(editor_id())
+                }
+            }
+        }
+        .QuitRequest => {
+            if dirty_count(s) == 0 {
+                cmds.quit()
+            } else {
+                s.quit_confirm = true
+                s.palette_open = false
+                s.status = "Unsaved changes in ${dirty_count(s)} tab(s) — quit anyway?"
+            }
+        }
+        .QuitSaveAll => {
+            let failed: u64 = 0
+            for i in 0..s.tabs.len() {
+                if s.tabs[i].buf.dirty() && !save_tab(mut s, i) {
+                    failed += 1
+                }
+            }
+            if failed == 0 {
+                s.quit_confirm = false
+                cmds.quit()
+            } else {
+                // Stay open with the guard up: quitting now would
+                // lose the tabs that could not be saved.
+                s.status = "Save failed for ${failed} tab(s) — not quitting"
+            }
+        }
+        .QuitDiscard => {
+            s.quit_confirm = false
+            cmds.quit()
+        }
+        .QuitCancel => {
+            s.quit_confirm = false
+            s.status = "Quit cancelled"
+            cmds.focus(editor_id())
+        }
         .EscapeGlobal => {
-            if s.show_help {
+            if s.quit_confirm {
+                s.quit_confirm = false
+                s.status = "Quit cancelled"
+            } else if s.show_help {
                 s.show_help = false
                 cmds.focus(editor_id())
             } else if s.palette_open {
@@ -890,6 +1097,9 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
                 cmds.focus(editor_id())
             } else if s.find_open {
                 s.find_open = false
+                cmds.focus(editor_id())
+            } else if s.search_open {
+                s.search_open = false
                 cmds.focus(editor_id())
             } else if has_tab(s) {
                 // No overlay: Esc clears the editor selection (same
@@ -1595,6 +1805,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.CloseActive)
     } else if name == "Find in file" {
         cmds.send(.OpenFind)
+    } else if name == "Find in files" {
+        cmds.send(.OpenSearch)
+    } else if name == "Quit Vein" {
+        cmds.send(.QuitRequest)
     } else if name == "Toggle file tree" {
         s.show_tree = !s.show_tree
     } else if name == "Toggle bottom panel" {
@@ -1635,7 +1849,9 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 else if ch == 119 { cmds.send(.CloseActive) }
                 else if ch == 112 && shift { cmds.send(.OpenCommands) }
                 else if ch == 112 { cmds.send(.OpenPalette) }
+                else if ch == 102 && shift { cmds.send(.OpenSearch) }
                 else if ch == 102 { cmds.send(.OpenFind) }
+                else if ch == 113 { cmds.send(.QuitRequest) }
                 else if ch == 98 { s.show_tree = !s.show_tree }
                 else if ch == 106 { cmds.send(.ToggleBottom) }
                 else if ch == 108 { cmds.send(.ToggleAgent) }
@@ -1652,13 +1868,18 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 // needs WindowHost + handle). Text fields get system
                 // clipboard via the engine's field sync; the editor
                 // surface cannot until ui exposes an Effect or passes
-                // the Window to callbacks. Same for dirty-quit: ui.run
-                // / Window.run_with (pkg/ui/window/run.blood) have no
-                // close-request/on_quit hook — EV_QUIT ends the loop
+                // the Window to callbacks (owning the whole event loop
+                // to reach the handle is possible in principle via
+                // Window.open + poll_inputs_with + step_host_with, but
+                // that replaces the tested ui.run loop with a
+                // hand-rolled one that cannot be exercised headless).
+                // Dirty-quit: Cmd/Ctrl+Q and palette Quit are guarded
+                // (.QuitRequest); the window close button still is
+                // not — ui.run / Window.run_with have no
+                // close-request/on_quit hook, EV_QUIT ends the loop
                 // and state is moved in, so unsaved tabs cannot veto
-                // or even be inspected on window close. Run-command
-                // timeout likewise lives in host.blood's run_command
-                // (std.sys.Process.run_status takes no timeout).
+                // a window close. Run commands now have a deadline
+                // (host.blood RUN_TIMEOUT_SECS via Command.timeout_ns).
                 else if has_tab(s) && ch == 122 && shift { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.redo() }
                 else if has_tab(s) && ch == 122 { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.undo() }
                 else if has_tab(s) && ch == 121 { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.redo() }
@@ -1704,9 +1925,11 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
             // Same priority as the global EscapeGlobal handler, so
             // Esc does one thing regardless of which layer (editor
             // focus vs fields/buttons) the engine routes it to.
-            if s.show_help { s.show_help = false }
+            if s.quit_confirm { s.quit_confirm = false }
+            else if s.show_help { s.show_help = false }
             else if s.palette_open { s.palette_open = false }
             else if s.find_open { s.find_open = false }
+            else if s.search_open { s.search_open = false }
             else if has_tab(s) {
                 let (line, col) = s.tabs[s.active].buf.caret()
                 s.tabs[s.active].buf.set_caret(line, col, false)
@@ -1985,6 +2208,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true }, .OpenPalette)
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, .OpenCommands)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind)
+        v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .OpenSearch)
+        v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .QuitRequest)
         v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
         v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
@@ -2036,8 +2261,22 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.button_styled("keep", "Keep editing", th.ghost_btn, .CancelClose)
                         }
                     }
+                    if s.quit_confirm {
+                        v.row("quitconfirm", ui.Box {
+                            h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center, style: th.panel,
+                        }) { mut v =>
+                            v.text("qdot", "●", th.dirty_dot)
+                            v.text("q", "Unsaved changes in ${dirty_count(s)} tab(s) — quit anyway?", th.text)
+                            v.button_styled("savequit", "Save all & quit", th.primary_btn, .QuitSaveAll)
+                            v.button_styled("discardquit", "Discard & quit", th.secondary_btn, .QuitDiscard)
+                            v.button_styled("keepquit", "Keep editing", th.ghost_btn, .QuitCancel)
+                        }
+                    }
                     if s.find_open {
                         draw_find(s, mut v, th)
+                    }
+                    if s.search_open {
+                        draw_search(s, mut v, th)
                     }
                     draw_editor(s, mut v, th, st, char_w, win_h)
                     if s.show_bottom {
@@ -2179,6 +2418,53 @@ priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
     }
 }
 
+priv fn draw_search(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.col("search", ui.Box {
+        h: .Fixed { pt: 220.0 }, gap: 4.0, style: th.panel,
+    }) { mut v =>
+        v.row("searchrow", ui.Box {
+            h: .Fixed { pt: 40.0 }, gap: 6.0, align: .Center,
+        }) { mut v =>
+            v.text("slabel", "SEARCH FILES", th.label)
+            v.field("query", "Find in files (Enter to search)", s.search_query,
+                ui.FieldSpec { w: .Fixed { pt: 300.0 }, h: .Fixed { pt: 30.0 } }) { move t =>
+                .SearchQuery { text: move t }
+            }
+            v.on_key(.Enter, ui.Mods {}, .SearchRun)
+            v.on_key(.Escape, ui.Mods {}, .CloseSearch)
+            v.button_styled("runsearch", "Search", th.primary_btn, .SearchRun)
+            v.button_styled("case", if s.search_case { "Aa: on" } else { "Aa: off" },
+                if s.search_case { th.active_tab } else { th.ghost_btn },
+                .SearchToggleCase)
+            v.button_styled("word", if s.search_word { "Word: on" } else { "Word: off" },
+                if s.search_word { th.active_tab } else { th.ghost_btn },
+                .SearchToggleWord)
+            v.text("note", s.search_note, th.amber)
+            v.space()
+            v.button_styled("close", "×", th.ghost_btn, .CloseSearch)
+        }
+        v.scroll("searchscroll", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            if s.search_hits.len() == 0 {
+                v.text("none", "No results yet. Ignored folders (.git, node_modules, …) are skipped; unsaved tabs are searched from their buffers.", th.muted)
+            }
+            for i in 0..s.search_hits.len() {
+                if i >= 100 { break }
+                let hit = s.search_hits[i]
+                v.row_at("hit", i, ui.Box {
+                    h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center, style: th.tree_row,
+                }) { mut v =>
+                    v.on_click(.SearchPick { ix: i })
+                    v.text("loc", "${hit.path}:${hit.line + 1}:${hit.col + 1}", th.amber)
+                    v.text("txt", hit.line_text.trim(), th.mono)
+                }
+            }
+            if s.search_hits.len() > 100 {
+                v.text("more", "…and ${s.search_hits.len() - 100} more hit(s) — refine the query.", th.muted)
+            }
+        }
+    }
+}
+
 /// One welcome action row: label left, shortcut right, hairline
 /// above. The whole row is the click target.
 priv fn welcome_action(
@@ -2240,6 +2526,8 @@ priv fn draw_editor(
             let chrome = 38.0 + 36.0 + 26.0
                 + (if s.show_bottom { 224.0 } else { 0.0 })
                 + (if s.find_open { 40.0 } else { 0.0 })
+                + (if s.search_open { 220.0 } else { 0.0 })
+                + (if s.quit_confirm { 40.0 } else { 0.0 })
                 + (if s.confirm_close >= 0 { 40.0 } else { 0.0 })
             let avail = win_h - chrome
             let count = if avail > 90.0 { (avail / 18.0).to_u64() } else { 10 }
@@ -2305,7 +2593,7 @@ priv fn draw_bottom(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
             }
             v.scroll("runscroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 if s.run_output.is_empty() {
-                    v.text("hint", "Runs exactly what you type, in the workspace. Not a PTY in v0.1.", th.mono_muted)
+                    v.text("hint", "Runs exactly what you type, in the workspace. Killed after ${RUN_TIMEOUT_SECS}s. Not a PTY.", th.mono_muted)
                 }
                 // Render the tail: newest output in view, history
                 // above it (scroll up). Cap keeps layout cheap.
@@ -2440,6 +2728,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+W        close tab (asks if unsaved)",
                 "Cmd/Ctrl+Tab      next tab (Shift: previous)",
                 "Cmd/Ctrl+F        find in file (Enter next, Shift+Enter prev)",
+                "Cmd/Ctrl+Shift+F  find in files (Enter searches, click a hit)",
+                "Cmd/Ctrl+Q        quit (asks if unsaved; window × does not)",
                 "Cmd/Ctrl+H        find & replace",
                 "Cmd/Ctrl+/        toggle line comment",
                 "Cmd/Ctrl+B        toggle file tree",
@@ -2451,7 +2741,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
                 "Esc               close overlay / find / clear selection",
-                "Copy/paste works in text fields; editor clipboard is v0.2",
+                "Copy/paste works in text fields; editor clipboard waits on upstream ui",
+                "Run commands are killed after 60s (no mid-run cancel yet)",
             ]
             for i in 0..rows.len() {
                 v.text("h${i}", rows[i], th.mono)

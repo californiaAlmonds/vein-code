@@ -625,6 +625,59 @@ test "main: capture bounds self-symlink branching, deep legit path ok" {
     }
 }
 
+test "main: find-in-files searches disk, dirty buffers, skips ignored" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "a.txt", "needle one\nplain\nNeedle two\n")
+        assert write_file(root, "sub/b.txt", "a needle here\nneedles plural\n")
+        assert write_file(root, "node_modules/c.txt", "needle ignored\n")
+        maintest_binary(root, "sub", "bin.dat")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        // Dirty open tab: buffer wins over disk (disk a.txt has the
+        // needle twice; the buffer has it once, differently cased).
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("buffer NEEDLE only\n"),
+        })
+        // Unsaved tab with no file on disk is searched too.
+        s.tabs.push(Tab {
+            path: "draft.txt",
+            buf: vein.core.Buffer.from_text("draft needle\n"),
+        })
+        s.search_query = "needle"
+        run_search(mut s)
+        // a.txt buffer 1 + sub/b.txt 2 (needle + needles) + draft 1.
+        // node_modules and the binary contribute nothing.
+        assert s.search_hits.len() == 4
+        assert s.search_note.contains("4 hit(s) in 3 file(s)")
+        let paths = ""
+        for hit in s.search_hits {
+            paths.push(hit.path)
+            paths.push(";")
+        }
+        assert paths.contains("a.txt;")
+        assert paths.contains("sub/b.txt;")
+        assert paths.contains("draft.txt;")
+        assert !paths.contains("node_modules")
+        // Case-sensitive re-run via the toggle message drops the
+        // buffer's NEEDLE and b.txt keeps both lowercase hits.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SearchToggleCase, move cmds)
+        assert s.search_case
+        assert s.search_hits.len() == 3
+        // Whole-word on top drops "needles".
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SearchToggleWord, move cmds2)
+        assert s.search_hits.len() == 2
+        // Empty query clears rather than matching everything.
+        s.search_query = ""
+        run_search(mut s)
+        assert s.search_hits.len() == 0
+        t.close()?
+    }
+}
+
 test "main: workspace switch clears proposal, base, and armed confirm" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-main-")?
@@ -664,6 +717,29 @@ test "main: workspace switch clears proposal, base, and armed confirm" {
         agent_apply_flow(mut s)
         assert read_file(s.root, ".env").is_none()
         assert (read_file(ws1, ".env") ?? "") == "SECRET=1\n"
+        t.close()?
+    }
+}
+
+test "main: search pick opens file and selects the hit" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "sub/b.txt", "first\nxx needle yy\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.search_query = "needle"
+        run_search(mut s)
+        assert s.search_hits.len() == 1
+        assert s.search_hits[0].line == 1 && s.search_hits[0].col == 3
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SearchPick { ix: 0 }, move cmds)
+        assert s.tabs.len() == 1
+        assert s.tabs[0].path == "sub/b.txt"
+        assert s.tabs[0].buf.selected_text() == "needle"
+        // Out-of-range pick is a no-op, not a trap.
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SearchPick { ix: 99 }, move cmds2)
+        assert s.tabs.len() == 1
         t.close()?
     }
 }
@@ -782,6 +858,120 @@ test "main: sensitive open file needs a second Send before context ships" {
         }
         assert s.agent_context_armed_path.is_empty()
         assert s.tabs.len() == 1
+        t.close()?
+    }
+}
+
+test "main: quit guard asks when dirty, quits when clean or saved" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "a.txt", "saved\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("saved\n"),
+        })
+        // Clean: QuitRequest emits exactly the Quit effect.
+        let cmds = ui.Cmds.new<Msg>()
+        let out = handle(mut s, .QuitRequest, move cmds)
+        assert !s.quit_confirm
+        assert out.len() == 1
+        assert out.pop() is .Some(.Quit)
+        // Dirty: guard goes up, no Quit effect.
+        s.tabs[0].buf.set_caret(0, 5, false)
+        s.tabs[0].buf.insert("!")
+        assert dirty_count(s) == 1
+        let cmds2 = ui.Cmds.new<Msg>()
+        let out2 = handle(mut s, .QuitRequest, move cmds2)
+        assert s.quit_confirm
+        assert out2.is_empty()
+        // Cancel keeps editing.
+        let cmds3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .QuitCancel, move cmds3)
+        assert !s.quit_confirm
+        // Save-all writes the file, then quits.
+        let cmds4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .QuitRequest, move cmds4)
+        let cmds5 = ui.Cmds.new<Msg>()
+        let out5 = handle(mut s, .QuitSaveAll, move cmds5)
+        assert !s.quit_confirm
+        assert out5.pop() is .Some(.Quit)
+        assert (read_file(root, "a.txt") ?? "") == "saved!\n"
+        assert dirty_count(s) == 0
+        t.close()?
+    }
+}
+
+test "main: quit save-all failure stays open with guard up" {
+    provide { std.sys.Host } {
+        let s = State {
+            root: "/nonexistent-vein-test",
+            workspace_input: "/nonexistent-vein-test",
+        }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("draft\n"),
+        })
+        s.tabs[0].buf.set_caret(0, 5, false)
+        s.tabs[0].buf.insert("!")
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .QuitRequest, move cmds)
+        assert s.quit_confirm
+        let cmds2 = ui.Cmds.new<Msg>()
+        let out = handle(mut s, .QuitSaveAll, move cmds2)
+        // Save could not land: no Quit effect, guard stays, tab dirty.
+        assert out.is_empty()
+        assert s.quit_confirm
+        assert s.status.contains("not quitting")
+        assert s.tabs[0].buf.dirty()
+        // Discard is the explicit way out.
+        let cmds3 = ui.Cmds.new<Msg>()
+        let out3 = handle(mut s, .QuitDiscard, move cmds3)
+        assert out3.pop() is .Some(.Quit)
+    }
+}
+
+test "main: render search panel and quit confirm headless" {
+    let s = State { root: ".", workspace_input: "." }
+    s.tabs.push(Tab {
+        path: "a.txt",
+        buf: vein.core.Buffer.from_text("needle\n"),
+    })
+    s.search_open = true
+    s.search_query = "needle"
+    s.search_note = "1 hit(s) in 1 file(s) — scanned 1 file(s)"
+    s.search_hits.push(vein.core.SearchHit {
+        path: "a.txt", line: 0, col: 0, line_text: "needle",
+    })
+    s.quit_confirm = true
+    maintest_render(s)
+}
+
+test "main: search pick after file deleted fails honestly" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, "gone.txt", "needle\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.search_query = "needle"
+        run_search(mut s)
+        assert s.search_hits.len() == 1
+        std.sys.Fs.remove("$root/gone.txt") ?? ()
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SearchPick { ix: 0 }, move cmds)
+        assert s.tabs.len() == 0
+        assert s.status.contains("Could not open gone.txt")
+        // Searching a nonexistent workspace: zero hits, honest note,
+        // no trap.
+        let s2 = State {
+            root: "/nonexistent-vein-test",
+            workspace_input: "/nonexistent-vein-test",
+        }
+        s2.search_query = "needle"
+        run_search(mut s2)
+        assert s2.search_hits.len() == 0
+        assert s2.search_note.contains("scanned 0")
         t.close()?
     }
 }
