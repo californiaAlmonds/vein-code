@@ -38,13 +38,23 @@ priv const HOST_DIFF_CAP: u64 = 262144 // 256 KiB git diff
 /// included; the caller filters with vein.core.is_ignored if it wants.
 /// Returns [] on any error or if `rel` escapes the workspace.
 pub fn list_dir(root: str, rel: str) -> Vec<vein.core.Entry> needs { std.sys.Fs } {
+    let (entries, _ok) = list_dir_result(root, rel)
+    entries
+}
+
+/// list_dir plus whether the listing actually succeeded, so the UI
+/// can tell "empty folder" apart from "could not read that folder"
+/// (missing, not a directory, escapes the workspace, IO error).
+pub fn list_dir_result(root: str, rel: str) -> (Vec<vein.core.Entry>, bool)
+    needs { std.sys.Fs }
+{
     let out: Vec<vein.core.Entry> = []
     let clean = host_trim_trailing_slash(rel)
     let dir = match host_guarded_dir(root, clean) {
         .Some(d) => d
-        .None => return out
+        .None => return (out, false)
     }
-    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return (out, false) }
     let depth = host_depth(clean)
     for entry in entries {
         let name = entry.name.clone()
@@ -59,7 +69,7 @@ pub fn list_dir(root: str, rel: str) -> Vec<vein.core.Entry> needs { std.sys.Fs 
         })
     }
     vein.core.sort_entries(mut out)
-    out
+    (out, true)
 }
 
 /// Read a workspace text file. None on error, path escape, symlink escape,
@@ -187,26 +197,148 @@ pub fn run_command(root: str, cmdline: str) -> (i64, str) needs { std.sys.Proces
     (code, host_cap(combined, HOST_OUTPUT_CAP))
 }
 
+/// True when `git --version` output names git >= 2.40, the first
+/// release with `--attr-source` / `GIT_ATTR_SOURCE`. Unparseable
+/// output is false (the caller then omits the flag rather than
+/// failing every git call on an old git).
+pub fn git_version_supports_attr_source(version: str) -> bool {
+    let text = version.trim()
+    if !text.starts_with("git version ") { return false }
+    let rest = text[12..text.len()].trim()
+    let parts = rest.split(".")
+    if parts.len() < 2 { return false }
+    let major = host_parse_uint(parts[0])
+    let minor = host_parse_uint(parts[1])
+    if major < 0 || minor < 0 { return false }
+    major > 2 || (major == 2 && minor >= 40)
+}
+
+/// Leading unsigned integer of `s` ("43" in "43.0", "0" in
+/// "0.windows.1"), or -1 when `s` does not start with a digit.
+priv fn host_parse_uint(s: str) -> i64 {
+    let value: i64 = 0
+    let seen = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { break }
+        seen = true
+        value = value * 10 + (b - '0').to_i64()
+        if value > 100000 { return value }
+    }
+    if seen { value } else { -1 }
+}
+
+/// The empty-tree object id for a repository object format, for
+/// `--attr-source=<empty tree>`: attributes are then read from a
+/// tree with no .gitattributes at all, so no in-tree attribute can
+/// select a filter (clean/smudge/process), diff, or textconv
+/// driver. The id differs per format; passing the SHA-1 id to a
+/// SHA-256 repo makes git fail outright, hence the probe in
+/// host_git_prefix.
+pub fn git_empty_tree(object_format: str) -> str {
+    if object_format.trim() == "sha256" {
+        "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    } else {
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    }
+}
+
+/// Hardened `git` argv prefix shared by git_status / git_diff.
+///
+/// Trust model: main.blood never runs git on workspace open — only
+/// after the user explicitly opens the GIT panel / refreshes /
+/// asks for a diff in that workspace (the trust gate). This prefix
+/// is the second layer, so even that explicit run does not turn a
+/// hostile repo into code execution:
+/// - `-c core.fsmonitor=` disables a repo-configured fsmonitor
+///   program (git would otherwise exec it during status);
+/// - `--attr-source=<empty tree>` (git >= 2.40) makes git read
+///   attributes from an empty tree instead of the worktree, so
+///   in-tree .gitattributes cannot select clean/smudge/process
+///   filter drivers (status hashes worktree files through the
+///   clean filter), diff drivers, or textconv programs. There is
+///   no wildcard `-c filter.*.clean=` override; this is the
+///   generic neutralizer. `-c core.attributesFile=` additionally
+///   drops the global/system attributes file (and any repo-config
+///   pointer to one). Trade-off, disclosed in the UI/docs: files
+///   normally normalized by a filter (e.g. Git LFS pointers) can
+///   show as modified, and diffs are the raw bytes.
+/// - `-c core.pager=cat -c diff.external=` plus the callers'
+///   `--no-ext-diff --no-textconv --ignore-submodules=all` keep
+///   pagers, external diff, and submodule recursion (a submodule
+///   is another repo with its own config) out of a preview;
+/// - `--no-optional-locks` keeps status from writing the index.
+///
+/// Residuals: `$GIT_DIR/info/attributes` is still consulted (it is
+/// local-only state, never cloned, and no flag overrides it), so a
+/// handed-over folder containing a crafted .git can still select a
+/// filter driver that way; on git < 2.40 `--attr-source` does not
+/// exist and in-tree attributes are read as usual. The trust gate
+/// is the control for both — only open the GIT panel in a
+/// workspace you trust.
+priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process } {
+    let args: Vec<str> = ["-C", root.clone()]
+    let (vcode, version, _) = host_run("git", ["--version"], "")
+    if vcode == 0 && git_version_supports_attr_source(version) {
+        // Object-format probe: reads repo config only, selects no
+        // attributes and runs no repo program (fsmonitor off).
+        let (fcode, format, _) = host_run(
+            "git",
+            ["-C", root.clone(), "-c", "core.fsmonitor=",
+             "rev-parse", "--show-object-format"],
+            root,
+        )
+        let empty_tree = if fcode == 0 {
+            git_empty_tree(format)
+        } else {
+            git_empty_tree("sha1")
+        }
+        args.push("--attr-source=${empty_tree}")
+    }
+    args.push("-c")
+    args.push("core.fsmonitor=")
+    args.push("-c")
+    args.push("core.pager=cat")
+    args.push("-c")
+    args.push("core.attributesFile=")
+    args.push("-c")
+    args.push("diff.external=")
+    args.push("--no-optional-locks")
+    args
+}
+
 /// `git status --porcelain=v1 --branch` in the workspace (first line is
 /// the branch header). "" if git is missing or root is not a repo.
+/// Only called after the user's explicit GIT-panel action (trust
+/// gate in main.blood); hardened per host_git_prefix.
 pub fn git_status(root: str) -> str needs { std.sys.Process } {
-    let (code, stdout, _) = host_run(
-        "git",
-        ["-C", root.clone(), "status", "--porcelain=v1", "--branch"],
-        root,
-    )
+    let args = host_git_prefix(root)
+    args.push("status")
+    args.push("--porcelain=v1")
+    args.push("--branch")
+    args.push("--ignore-submodules=all")
+    let (code, stdout, _) = host_run("git", args, root)
     if code != 0 { return "" }
     host_cap(stdout, HOST_OUTPUT_CAP)
 }
 
 /// `git diff` (unstaged, no color) for one workspace-relative path, or
 /// the whole workspace when `rel` is "". "" on error / path escape.
+/// Explicit user action only; hardened per host_git_prefix, plus
+/// `--no-ext-diff --no-textconv` so repo-configured external diff
+/// drivers and textconv filters never execute for a preview.
 pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process } {
-    let args: Vec<str> = ["-C", root.clone(), "diff", "--no-color", "--"]
-    if !rel.is_empty() {
-        if vein.core.join_rel(root, rel) is .None { return "" }
-        args.push(rel.clone())
+    if !rel.is_empty() && vein.core.join_rel(root, rel) is .None {
+        return ""
     }
+    let args = host_git_prefix(root)
+    args.push("diff")
+    args.push("--no-color")
+    args.push("--no-ext-diff")
+    args.push("--no-textconv")
+    args.push("--ignore-submodules=all")
+    args.push("--")
+    if !rel.is_empty() { args.push(rel.clone()) }
     let (code, stdout, _) = host_run("git", args, root)
     if code != 0 { return "" }
     host_cap(stdout, HOST_DIFF_CAP)

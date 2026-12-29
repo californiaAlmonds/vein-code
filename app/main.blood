@@ -37,6 +37,13 @@ pub struct State {
     run_output: str = ""
     git_output: str = ""
     git_is_diff: bool = false
+    // Git trust gate: git is NEVER run on workspace open/startup.
+    // git_trusted flips only on an explicit GIT-panel action in
+    // this workspace (open GIT tab, Refresh, diff, palette "Git
+    // status") and resets on workspace switch, so opening an
+    // untrusted folder cannot exec repo-configured git programs
+    // (fsmonitor, filter drivers) before the user opts in.
+    git_trusted: bool = false
     branch: str = ""
     status: str = "Ready"
     palette_open: bool = false
@@ -63,6 +70,19 @@ pub struct State {
     proposal_base_known: bool = false
     proposal_disk_known: bool = false
     proposal_sensitive_armed: bool = false
+    // True when the last tree listing failed (vs an empty folder).
+    tree_error: bool = false
+    // Sensitive-file agent-context confirm: the exact context the
+    // user armed by pressing Send once on a sensitive open file —
+    // path ("" = not armed), the trimmed ask, the buffer text, and
+    // the selection. A second Send proceeds only if ALL of it is
+    // unchanged; tab switch/close, editing the file or the ask, or
+    // clearing the panel disarms (see disarm_agent_context and the
+    // gate in handle's Agent branch). Empty input never arms.
+    agent_context_armed_path: str = ""
+    agent_context_armed_ask: str = ""
+    agent_context_armed_text: str = ""
+    agent_context_armed_selection: str = ""
 }
 
 pub enum Msg {
@@ -104,6 +124,12 @@ pub enum Msg {
     BottomTab { ix: u64 }
     RunInput { text: str }
     RunCmd
+    ClearRun
+    CycleTab { delta: i64 }
+    OpenReplace
+    ToggleRun
+    ToggleComment
+    GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
     GitDiffActive
@@ -121,12 +147,18 @@ priv fn palette_field_id() -> ui.Id {
 priv fn find_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("center").child("find").child("query")
 }
+priv fn replace_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("center").child("find").child("replace")
+}
 priv fn workspace_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("tree").child("wsrow").child("ws")
 }
 priv fn run_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("center").child("bottom")
         .child("runrow").child("cmd")
+}
+priv fn help_close_id() -> ui.Id {
+    ui.key("root").child("help").child("helpbox").child("closehelp")
 }
 priv fn agent_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("agent").child("panel")
@@ -164,7 +196,9 @@ priv fn visible_entries(move entries: Vec<vein.core.Entry>) -> Vec<vein.core.Ent
 }
 
 priv fn refresh_tree(mut s: State) needs { std.sys.Fs } {
-    let entries = visible_entries(list_dir(s.root, ""))
+    let (listed, ok) = list_dir_result(s.root, "")
+    s.tree_error = !ok
+    let entries = visible_entries(listed)
     vein.core.sort_entries(mut entries)
     for e in mut entries { e.depth = 0; e.expanded = false }
     s.tree = move entries
@@ -193,6 +227,9 @@ priv fn collect_files(mut s: State) needs { std.sys.Fs } {
 priv fn open_path(mut s: State, path: str) -> bool needs { std.sys.Fs } {
     for i in 0..s.tabs.len() {
         if s.tabs[i].path == path {
+            // Switching the active tab invalidates an armed
+            // sensitive-context confirm (even switching back).
+            if i != s.active { disarm_agent_context(mut s) }
             s.active = i
             s.status = path.clone()
             return true
@@ -200,6 +237,7 @@ priv fn open_path(mut s: State, path: str) -> bool needs { std.sys.Fs } {
     }
     match read_file(s.root, path) {
         .Some(text) => {
+            disarm_agent_context(mut s)
             s.tabs.push(Tab { path: path.clone(), buf: vein.core.Buffer.from_text(move text) })
             s.active = s.tabs.len() - 1
             s.status = path.clone()
@@ -227,6 +265,7 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
 }
 
 priv fn do_close_tab(mut s: State, ix: u64) {
+    disarm_agent_context(mut s)
     let old = std.mem.replace(mut s.tabs, [])
     let kept: Vec<Tab> = []
     let i = 0
@@ -261,6 +300,151 @@ priv fn branch_of(git_text: str) -> str {
         return words[0].clone()
     }
     ""
+}
+
+/// "1 match" / "N matches" for the find bar.
+pub fn find_count_label(count: u64) -> str {
+    if count == 1 { "1 match" } else { "${count} matches" }
+}
+
+/// Tab label: basename, disambiguated with as many parent
+/// directories as needed when another open tab shares the basename
+/// ("src/main.py" vs "tests/main.py"; "a/src/main.py" vs
+/// "b/src/main.py" when the parent alone still collides).
+pub fn tab_label(s: State, ix: u64) -> str {
+    let path = s.tabs[ix].path
+    let name = vein.core.base_name(path)
+    let dup = false
+    for i in 0..s.tabs.len() {
+        if i != ix && vein.core.base_name(s.tabs[i].path) == name { dup = true }
+    }
+    if !dup { return name }
+    let parts = path.split("/")
+    // Grow the suffix (parent/name, grandparent/parent/name, ...)
+    // until no other tab shares it, or the whole path is shown.
+    let depth: u64 = 2
+    while depth < parts.len() {
+        let candidate = path_suffix(parts, depth)
+        let clash = false
+        for i in 0..s.tabs.len() {
+            if i != ix && path_suffix(s.tabs[i].path.split("/"), depth) == candidate {
+                clash = true
+            }
+        }
+        if !clash { return candidate }
+        depth += 1
+    }
+    path.clone()
+}
+
+/// Last `depth` segments of a split path joined with "/" (the whole
+/// path when it has fewer segments).
+pub fn path_suffix(parts: Vec<str>, depth: u64) -> str {
+    let start = if parts.len() > depth { parts.len() - depth } else { 0 }
+    let out = ""
+    for i in start..parts.len() {
+        if !out.is_empty() { out.push("/") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// Immediate parent directory name of a workspace-relative path
+/// ("" for a top-level file).
+pub fn parent_dir_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 2 { return "" }
+    parts[parts.len() - 2].clone()
+}
+
+/// Path from a `git status --porcelain` change line (" M src/x.py",
+/// "?? new.txt", "R  old -> new"): the (new) workspace-relative path,
+/// or "" when the line is not a change line or the path is quoted
+/// (git quotes paths with special chars; those stay diff-only).
+pub fn git_change_path(line: str) -> str {
+    if line.len() <= 3 || !line.is_char_boundary(3) || line.starts_with("##") {
+        return ""
+    }
+    let rest = line[3..line.len()].trim()
+    if rest.is_empty() || rest.starts_with("\"") { return "" }
+    let arrow = rest.split(" -> ")
+    if arrow.len() > 1 { return arrow[arrow.len() - 1].trim() }
+    rest
+}
+
+/// Line-comment token for a file by extension, or "" when the
+/// syntax is not known — Ctrl+/ is then a no-op with a status note
+/// instead of guessing "//" into a file that may not have line
+/// comments at all (JSON, CSS, plain text, ...).
+pub fn comment_prefix(path: str) -> str {
+    let base = proposal_lower(vein.core.base_name(path))
+    if base == "dockerfile" || base == "makefile" || base == "cmakelists.txt"
+        || base == ".gitignore" || base == ".gitattributes"
+        || base == ".dockerignore" || base == ".env" || base == ".envrc" {
+        return "#"
+    }
+    let ext = vein.core.ext_of(path)
+    if ext == "py" || ext == "sh" || ext == "bash" || ext == "zsh"
+        || ext == "yaml" || ext == "yml" || ext == "toml" || ext == "rb"
+        || ext == "pl" || ext == "pm" || ext == "r" || ext == "jl"
+        || ext == "ex" || ext == "exs" || ext == "nim" || ext == "cr"
+        || ext == "ps1" || ext == "mk" || ext == "conf" || ext == "cfg" {
+        "#"
+    } else if ext == "blood" || ext == "rs" || ext == "js" || ext == "ts"
+        || ext == "jsx" || ext == "tsx" || ext == "mjs" || ext == "cjs"
+        || ext == "c" || ext == "h" || ext == "cpp" || ext == "cc"
+        || ext == "cxx" || ext == "hpp" || ext == "cs" || ext == "java"
+        || ext == "go" || ext == "swift" || ext == "kt" || ext == "kts"
+        || ext == "scala" || ext == "php" || ext == "dart" || ext == "zig"
+        || ext == "proto" || ext == "scss" || ext == "less" || ext == "groovy"
+        || ext == "gradle" {
+        "//"
+    } else if ext == "sql" || ext == "lua" || ext == "hs" || ext == "lhs" {
+        "--"
+    } else {
+        ""
+    }
+}
+
+/// "+N -M" label for a proposed edit's diff preview header.
+pub fn diff_stats_label(old: str, new: str) -> str {
+    let (added, removed) = vein.core.diff_stats(old, new)
+    "+${added} -${removed}"
+}
+
+/// Drop every trace of the agent proposal and its captured base.
+/// Called on workspace switch: a proposal (and especially an armed
+/// sensitive-path confirm) captured against one workspace must never
+/// be applicable in another, where the same relative path is a
+/// different file. The whole panel resets — transcript turns may
+/// quote the old workspace's files too.
+pub fn clear_agent_state(mut s: State) {
+    s.agent = AgentPanel {}
+    s.proposal_base = ""
+    s.proposal_disk_base = ""
+    s.proposal_base_path = ""
+    s.proposal_base_known = false
+    s.proposal_disk_known = false
+    s.proposal_sensitive_armed = false
+    disarm_agent_context(mut s)
+}
+
+/// Drop an armed sensitive-context confirm. Called on tab
+/// switch/close, file edit, ask edit, panel Clear, and workspace
+/// switch: the confirm is for one exact (path, ask, text,
+/// selection) and must never carry over to a different context.
+pub fn disarm_agent_context(mut s: State) {
+    s.agent_context_armed_path = ""
+    s.agent_context_armed_ask = ""
+    s.agent_context_armed_text = ""
+    s.agent_context_armed_selection = ""
+}
+
+/// Workspace label for the top bar / explorer: basename only (the
+/// full path lives in the workspace field). "." stays ".".
+pub fn workspace_label(root: str) -> str {
+    let base = vein.core.base_name(root)
+    if base.is_empty() { root.clone() } else { base }
 }
 
 priv fn palette_commands_list() -> Vec<str> {
@@ -298,15 +482,56 @@ priv fn jump_to_match(mut s: State, forward: bool) {
     s.status = "Match ${s.find_ix + 1} of ${matches.len()}"
 }
 
+/// Total run-history cap. Each run's output is already capped at
+/// 64 KiB by host.run_command, but history appended forever would
+/// grow without bound in a long session; keep the newest ~256 KiB
+/// (the panel renders the last 400 lines anyway).
+pub const RUN_OUTPUT_CAP: u64 = 262144
+
+pub fn cap_run_output(text: str) -> str {
+    if text.len() <= RUN_OUTPUT_CAP { return text.clone() }
+    let note = "[earlier run output trimmed]\n"
+    let keep_from = text.len() - (RUN_OUTPUT_CAP - note.len())
+    // Start at the next line boundary so no partial line survives.
+    let start = keep_from
+    while start < text.len() && text.byte(start) != '\n' { start += 1 }
+    if start < text.len() { start += 1 }
+    let start = ceil_char_boundary(text, start)
+    let out = note.clone()
+    out.push(text[start..text.len()])
+    out
+}
+
 priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process } {
     let (code, out) = run_command(s.root, cmdline)
-    s.run_output = "$ ${cmdline}\n[exit ${code}]\n${out}"
+    // History: append, never replace — earlier runs stay scrollable
+    // (the panel renders the tail, so the newest run is in view),
+    // bounded in total by cap_run_output.
+    let entry = "$ ${cmdline}\n[exit ${code}]\n${out}"
+    if s.run_output.is_empty() {
+        s.run_output = move entry
+    } else {
+        if !s.run_output.ends_with("\n") { s.run_output.push("\n") }
+        s.run_output.push(entry)
+    }
+    s.run_output = cap_run_output(s.run_output)
     s.show_bottom = true
     s.bottom_tab = 0
     s.status = "Exited ${code}: ${cmdline}"
 }
 
+/// Refresh git status — but ONLY once the user has trusted this
+/// workspace for git (git_trusted, set by trust_git_and_refresh on
+/// an explicit GIT-panel action). The guard lives here, not just
+/// at call sites, so no present or future auto-run path (startup,
+/// workspace switch) can exec git in an untrusted folder.
 priv fn refresh_git(mut s: State) needs { std.sys.Process } {
+    if !s.git_trusted {
+        s.git_output = ""
+        s.git_is_diff = false
+        s.branch = ""
+        return
+    }
     s.git_output = git_status(s.root)
     s.git_is_diff = false
     s.branch = branch_of(s.git_output)
@@ -315,6 +540,63 @@ priv fn refresh_git(mut s: State) needs { std.sys.Process } {
     } else {
         s.status = "Git status refreshed"
     }
+}
+
+/// Explicit user opt-in to running git in this workspace, then
+/// refresh. Called from the GIT tab, Refresh button, diff actions,
+/// and the palette "Git status" command — never automatically.
+priv fn trust_git_and_refresh(mut s: State) needs { std.sys.Process } {
+    s.git_trusted = true
+    refresh_git(mut s)
+}
+
+/// Sensitive-context Send gate. Returns false when this Send only
+/// armed the confirm (caller must not proceed); true when the send
+/// may go to the panel (which itself no-ops on empty/busy).
+///
+/// A sensitive open file (.env, keys, ...) is the agent context, so
+/// the first Send only arms and warns — nothing leaves the
+/// machine. A second Send proceeds only for the EXACT armed
+/// context (same path, trimmed ask, buffer text, and selection);
+/// any change re-arms with a fresh warning instead of sending.
+/// Empty input (or a busy panel) never arms: there is no ask to
+/// confirm, and arming then would let a later, different ask ride
+/// the confirm. Input is preserved while armed. Tab switch/close,
+/// edits, ask changes, and panel Clear disarm elsewhere
+/// (disarm_agent_context call sites); the snapshot comparison here
+/// is the backstop for every other mutation path.
+priv fn agent_context_send_allowed(mut s: State) -> bool needs { std.sys.Fs } {
+    let ask = s.agent.input.trim()
+    if ask.is_empty() || s.agent.busy {
+        disarm_agent_context(mut s)
+        return true
+    }
+    if !has_tab(s) {
+        disarm_agent_context(mut s)
+        return true
+    }
+    let path = s.tabs[s.active].path.clone()
+    if !proposal_is_sensitive(s, path) {
+        disarm_agent_context(mut s)
+        return true
+    }
+    let text = s.tabs[s.active].buf.text()
+    let selection = s.tabs[s.active].buf.selected_text()
+    let armed_matches = s.agent_context_armed_path == path
+        && s.agent_context_armed_ask == ask
+        && s.agent_context_armed_text == text
+        && s.agent_context_armed_selection == selection
+    if armed_matches {
+        disarm_agent_context(mut s)
+        return true
+    }
+    s.agent_context_armed_path = path.clone()
+    s.agent_context_armed_ask = ask.clone()
+    s.agent_context_armed_text = move text
+    s.agent_context_armed_selection = move selection
+    s.status = "Sensitive file ${path} — its contents would be sent as agent context. Press Send again to confirm."
+    agent_panel_note(mut s.agent, s.status.clone())
+    false
 }
 
 // ---------------------------------------------------------------- update
@@ -347,7 +629,16 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
                         let _ = skipping
                         s.tree = move kept
                     } else {
-                        let children = visible_entries(list_dir(s.root, path))
+                        // A subdirectory that cannot be listed must
+                        // say so, not expand to a misleading empty
+                        // folder (list_dir alone cannot tell the two
+                        // apart).
+                        let (listed, list_ok) = list_dir_result(s.root, path)
+                        if !list_ok {
+                            s.status = "Could not read folder ${path}"
+                            return move cmds
+                        }
+                        let children = visible_entries(listed)
                         vein.core.sort_entries(mut children)
                         for e in mut children { e.depth = depth + 1; e.expanded = false }
                         let old = std.mem.replace(mut s.tree, [])
@@ -389,19 +680,30 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
                 if any_dirty {
                     s.status = "Save or close dirty tabs before switching workspace"
                 } else {
+                    // A proposal/base/armed-confirm from the old
+                    // workspace must not survive into the new one.
+                    clear_agent_state(mut s)
                     s.root = move path
                     s.tabs = []
                     s.active = 0
+                    // New workspace = new trust decision: git does
+                    // not run until the user opens the GIT panel
+                    // here, even if it was trusted in the old one.
+                    s.git_trusted = false
                     s.git_output = ""
+                    s.git_is_diff = false
                     s.branch = ""
+                    s.run_output = ""
+                    s.find_open = false
+                    s.find_query = ""
                     refresh_tree(mut s)
-                    refresh_git(mut s)
-                    s.status = "Workspace: ${s.root}"
+                    s.status = "Workspace: ${s.root} — git not run yet (open the GIT panel to run it)"
                 }
             }
         }
         .TabClick { ix } => {
             if ix < s.tabs.len() {
+                if ix != s.active { disarm_agent_context(mut s) }
                 s.active = ix
                 cmds.focus(editor_id())
             }
@@ -419,6 +721,7 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
         .CancelClose => s.confirm_close = -1
         .EditorText { text } => {
             if has_tab(s) && !s.palette_open {
+                disarm_agent_context(mut s)
                 s.tabs[s.active].buf.insert(move text)
                 ensure_visible(mut s)
             }
@@ -470,12 +773,21 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
         .ToggleBottom => {
             s.show_bottom = !s.show_bottom
             if s.show_bottom && s.bottom_tab == 0 { cmds.focus(run_field_id()) }
+            // Explicitly opening the panel on the GIT tab is the
+            // trust opt-in for this workspace.
+            if s.show_bottom && s.bottom_tab == 1 { trust_git_and_refresh(mut s) }
         }
         .ToggleAgent => {
             s.show_agent = !s.show_agent
             if s.show_agent { cmds.focus(agent_field_id()) }
         }
-        .ToggleHelp => s.show_help = !s.show_help
+        .ToggleHelp => {
+            s.show_help = !s.show_help
+            // Focus the Close button so Esc/Enter work while the
+            // overlay holds input; back to the editor on close.
+            if s.show_help { cmds.focus(help_close_id()) }
+            else { cmds.focus(editor_id()) }
+        }
         .OpenPalette => {
             collect_files(mut s)
             s.palette_open = true
@@ -563,6 +875,7 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
         .ReplaceInput { text } => s.replace_query = move text
         .ReplaceAll => {
             if has_tab(s) && !s.find_query.is_empty() {
+                disarm_agent_context(mut s)
                 let n = s.tabs[s.active].buf.replace_all(s.find_query, s.replace_query.clone())
                 s.status = "Replaced ${n} occurrence(s)"
                 ensure_visible(mut s)
@@ -571,26 +884,83 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
         .EscapeGlobal => {
             if s.show_help {
                 s.show_help = false
+                cmds.focus(editor_id())
             } else if s.palette_open {
                 s.palette_open = false
                 cmds.focus(editor_id())
             } else if s.find_open {
                 s.find_open = false
                 cmds.focus(editor_id())
+            } else if has_tab(s) {
+                // No overlay: Esc clears the editor selection (same
+                // effect as the editor-focus Esc handler, so the
+                // result does not depend on which layer got the key).
+                let (line, col) = s.tabs[s.active].buf.caret()
+                s.tabs[s.active].buf.set_caret(line, col, false)
             }
+        }
+        .ClearRun => {
+            s.run_output = ""
+            s.status = "Run output cleared"
+        }
+        .CycleTab { delta } => {
+            if s.tabs.len() > 1 {
+                disarm_agent_context(mut s)
+                let n = s.tabs.len().to_i64()
+                let next = (s.active.to_i64() + delta) % n
+                s.active = if next < 0 { (next + n).to_u64() } else { next.to_u64() }
+                s.status = s.tabs[s.active].path.clone()
+                cmds.focus(editor_id())
+            }
+        }
+        .OpenReplace => {
+            s.find_open = true
+            // With no find query yet, focus Find first — typing the
+            // replacement before the search text helps no one.
+            if s.find_query.is_empty() {
+                cmds.focus(find_field_id())
+            } else {
+                cmds.focus(replace_field_id())
+            }
+        }
+        .ToggleRun => {
+            if s.show_bottom && s.bottom_tab == 0 {
+                s.show_bottom = false
+            } else {
+                s.show_bottom = true
+                s.bottom_tab = 0
+                cmds.focus(run_field_id())
+            }
+        }
+        .ToggleComment => {
+            if has_tab(s) {
+                let prefix = comment_prefix(s.tabs[s.active].path)
+                if prefix.is_empty() {
+                    s.status = "No line-comment syntax known for ${s.tabs[s.active].path} — Ctrl+/ did nothing"
+                } else {
+                    disarm_agent_context(mut s)
+                    s.tabs[s.active].buf.toggle_comment(prefix)
+                    ensure_visible(mut s)
+                }
+            }
+        }
+        .GitOpenPath { path } => {
+            if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
         .BottomTab { ix } => {
             s.bottom_tab = ix
             s.show_bottom = true
-            if ix == 1 { refresh_git(mut s) }
+            // Opening the GIT tab is the explicit trust opt-in.
+            if ix == 1 { trust_git_and_refresh(mut s) }
         }
         .RunInput { text } => s.run_input = move text
         .RunCmd => {
             let cmdline = s.run_input.trim()
             if !cmdline.is_empty() { run_into_panel(mut s, cmdline) }
         }
-        .GitRefresh => refresh_git(mut s)
+        .GitRefresh => trust_git_and_refresh(mut s)
         .GitDiffPath { path } => {
+            s.git_trusted = true
             s.git_output = git_diff(s.root, path)
             s.git_is_diff = true
             s.show_bottom = true
@@ -605,6 +975,15 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
             }
         }
         .Agent(m) => {
+            // Editing the ask or clearing the panel invalidates an
+            // armed sensitive-context confirm: it was for the old
+            // ask / a context the user just threw away.
+            if m is .InputChanged || m is .Clear {
+                disarm_agent_context(mut s)
+            }
+            if m is .Send && !agent_context_send_allowed(mut s) {
+                return move cmds
+            }
             let action = agent_panel_handle(mut s.agent, move m)
             match move action {
                 .None => {}
@@ -1024,6 +1403,17 @@ priv fn agent_send_flow(mut s: State, ask: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env }
 {
     let cfg = load_agent_config()
+    agent_send_flow_with_config(mut s, ask, cfg)
+}
+
+/// agent_send_flow with the config supplied — the seam that lets
+/// tests exercise the second-Send path with an empty config (no
+/// endpoint, no network) instead of whatever the developer's
+/// machine happens to have configured.
+priv fn agent_send_flow_with_config(
+    mut s: State, ask: str, cfg: vein.core.AgentConfig,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+{
     if !vein.core.config_ready(cfg) {
         s.agent.busy = false
         agent_panel_note(mut s.agent,
@@ -1044,6 +1434,8 @@ priv fn agent_send_flow(mut s: State, ask: str)
         capture_proposal_base(mut s)
         s.agent.diff_text = vein.core.unified_diff(
             s.proposal_base, s.agent.proposal.new_text, s.agent.proposal.path)
+        s.agent.diff_stats = diff_stats_label(
+            s.proposal_base, s.agent.proposal.new_text)
         if !s.agent.proposal.valid {
             s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
             agent_panel_note(mut s.agent, s.status.clone())
@@ -1184,6 +1576,7 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
     }
     s.agent.proposal.has_edit = false
     s.agent.diff_text = ""
+    s.agent.diff_stats = ""
     s.proposal_sensitive_armed = false
     s.proposal_base_path = ""
     if !s.agent.proposal.has_command { s.agent.has_proposal = false }
@@ -1215,18 +1608,26 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
     } else if name == "Git status" {
         s.show_bottom = true
         s.bottom_tab = 1
-        refresh_git(mut s)
+        trust_git_and_refresh(mut s)
     } else if name == "Open workspace folder" {
         s.show_tree = true
         cmds.focus(workspace_field_id())
     } else if name == "Keyboard shortcuts" {
-        s.show_help = true
+        if !s.show_help { cmds.send(.ToggleHelp) }
     }
 }
 
 priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, mut cmds: ui.Cmds<Msg>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
 {
+    // Editing the buffer (incl. undo/redo) invalidates an armed
+    // sensitive-context confirm — it named the pre-edit text. The
+    // armed-text snapshot in the Send gate is the backstop for
+    // every other mutation path (apply, replace-all, ...).
+    if key is .Enter || key is .Backspace || key is .Delete
+        || key is .Space || (key is .Tab && !cmd) {
+        disarm_agent_context(mut s)
+    }
     if cmd {
         match key {
             .Char { ch } => {
@@ -1238,7 +1639,10 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 else if ch == 98 { s.show_tree = !s.show_tree }
                 else if ch == 106 { cmds.send(.ToggleBottom) }
                 else if ch == 108 { cmds.send(.ToggleAgent) }
-                else if ch == 47 { s.show_help = !s.show_help }
+                else if ch == 47 { cmds.send(.ToggleComment) }
+                else if ch == 63 { cmds.send(.ToggleHelp) }
+                else if ch == 96 { cmds.send(.ToggleRun) }
+                else if ch == 104 { cmds.send(.OpenReplace) }
                 else if has_tab(s) && ch == 97 { s.tabs[s.active].buf.select_all() }
                 // Editor clipboard (Cmd/Ctrl+C/X/V) BLOCKED upstream,
                 // not faked: ui.Effect (pkg/ui/app.blood) has no
@@ -1255,10 +1659,12 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 // or even be inspected on window close. Run-command
                 // timeout likewise lives in host.blood's run_command
                 // (std.sys.Process.run_status takes no timeout).
-                else if has_tab(s) && ch == 122 && shift { let _ = s.tabs[s.active].buf.redo() }
-                else if has_tab(s) && ch == 122 { let _ = s.tabs[s.active].buf.undo() }
-                else if has_tab(s) && ch == 121 { let _ = s.tabs[s.active].buf.redo() }
+                else if has_tab(s) && ch == 122 && shift { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.redo() }
+                else if has_tab(s) && ch == 122 { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.undo() }
+                else if has_tab(s) && ch == 121 { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.redo() }
             }
+            .Tab => cmds.send(.CycleTab { delta: if shift { -1 } else { 1 } })
+            .F { n } => if n == 1u8 { cmds.send(.ToggleHelp) }
             .Home => if has_tab(s) { s.tabs[s.active].buf.set_caret(0, 0, shift) }
             .End => if has_tab(s) {
                 let last = s.tabs[s.active].buf.line_count() - 1
@@ -1272,6 +1678,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
         return
     }
     match key {
+        .F { n } => if n == 1u8 { cmds.send(.ToggleHelp) }
         .Enter => if has_tab(s) { s.tabs[s.active].buf.newline() }
         .Backspace => if has_tab(s) { s.tabs[s.active].buf.backspace() }
         .Delete => if has_tab(s) { s.tabs[s.active].buf.delete_forward() }
@@ -1294,7 +1701,11 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
             s.tabs[s.active].buf.set_caret(line + page, col, shift)
         }
         .Escape => {
+            // Same priority as the global EscapeGlobal handler, so
+            // Esc does one thing regardless of which layer (editor
+            // focus vs fields/buttons) the engine routes it to.
             if s.show_help { s.show_help = false }
+            else if s.palette_open { s.palette_open = false }
             else if s.find_open { s.find_open = false }
             else if has_tab(s) {
                 let (line, col) = s.tabs[s.active].buf.caret()
@@ -1318,8 +1729,11 @@ priv struct Styles {
     type_: ui.StyleId
     punct: ui.StyleId
     caret: ui.StyleId
+    caret_bg: ui.StyleId
     selection: ui.StyleId
+    selection_bg: ui.StyleId
     find: ui.StyleId
+    find_bg: ui.StyleId
     gutter: ui.StyleId
 }
 
@@ -1361,8 +1775,13 @@ priv fn draw_line(
     let spans = vein.core.highlight_line(text, ext)
     let (caret_line, caret_col) = s.tabs[tab].buf.caret()
     let sel = s.tabs[tab].buf.selection()
-    v.row_at("line", vis_ix, ui.Box { h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
+    // gap 0: highlight segments must butt together exactly, or the
+    // line reads "def greet ( name )" and click columns drift.
+    // The 8pt gutter gap is an explicit spacer (52 + 8 = the 60pt
+    // text origin EditorClick maps against).
+    v.row_at("line", vis_ix, ui.Box { h: .Fixed { pt: 18.0 }, gap: 0.0, align: .Center }) { mut v =>
         v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: 52.0 }, .Fixed { pt: 18.0 }, st.gutter)
+        v.spacer("guttergap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         // Boundary-split rendering: span edges + caret + selection + find
         // edges on this line, so each segment has exactly one style.
         let cuts: Vec<u64> = [0, text.len()]
@@ -1411,19 +1830,46 @@ priv fn draw_line(
             if a >= b || a >= text.len() { continue }
             let bb = if b <= text.len() { b } else { text.len() }
             let piece = text[a..bb].clone().replace("\t", "    ")
-            let style = segment_style(st, spans, a, line_ix, caret_line, caret_col,
+            let (style, bg) = segment_style(st, spans, a, line_ix, caret_line, caret_col,
                 has_sel, sel_lo, sel_hi, matches, s.find_query.len())
-            v.text("s${seg}", piece, style)
+            draw_segment(mut v, seg, piece, style, bg)
             seg += 1
         }
         if caret_line == line_ix && caret_col >= text.len() {
-            v.text("caret-eol", " ", st.caret)
+            draw_segment(mut v, seg, " ", st.caret, .Some(st.caret_bg))
+        } else if text.is_empty() && has_sel {
+            // Selected empty line still shows the selection block.
+            draw_segment(mut v, seg, " ", st.selection, .Some(st.selection_bg))
         } else if text.is_empty() {
             v.text("empty", " ", st.plain)
         }
     }
 }
 
+/// One editor segment. Highlighted segments (caret / selection /
+/// find) are wrapped in a hug-width row carrying the background
+/// style: `v.text` nodes paint NO surface in Blood 0.0.23's ui
+/// (encode.blood: Kind.Text has_surface=false), so a bg on the text
+/// style alone never renders — the char under the caret just changed
+/// colour and vanished. The wrapper row is the surface.
+priv fn draw_segment(
+    mut v: ui.View<Msg>, seg: u64, piece: str,
+    style: ui.StyleId, bg: Option<ui.StyleId>,
+) {
+    if bg is .Some(bg_style) {
+        v.row_at("hl", seg, ui.Box {
+            w: .Hug, h: .Fixed { pt: 18.0 }, gap: 0.0, align: .Center,
+            style: bg_style,
+        }) { mut v =>
+            v.text("t", piece, style)
+        }
+    } else {
+        v.text("s${seg}", piece, style)
+    }
+}
+
+/// (text style, background style) for the segment starting at `at`.
+/// Priority: caret > selection > find > syntax.
 priv fn segment_style(
     st: Styles,
     spans: Vec<vein.core.Span>,
@@ -1436,18 +1882,26 @@ priv fn segment_style(
     sel_hi: u64,
     matches: Vec<(u64, u64)>,
     find_len: u64,
-) -> ui.StyleId {
-    if line_ix == caret_line && at == caret_col { return st.caret }
-    if has_sel && at >= sel_lo && at < sel_hi { return st.selection }
+) -> (ui.StyleId, Option<ui.StyleId>) {
+    if line_ix == caret_line && at == caret_col {
+        return (st.caret, .Some(st.caret_bg))
+    }
+    if has_sel && at >= sel_lo && at < sel_hi {
+        return (st.selection, .Some(st.selection_bg))
+    }
     if find_len > 0 {
         for m in matches {
-            if m.0 == line_ix && at >= m.1 && at < m.1 + find_len { return st.find }
+            if m.0 == line_ix && at >= m.1 && at < m.1 + find_len {
+                return (st.find, .Some(st.find_bg))
+            }
         }
     }
     for sp in spans {
-        if at >= sp.start && at < sp.end { return kind_style(st, sp.kind) }
+        if at >= sp.start && at < sp.end {
+            return (kind_style(st, sp.kind), .None)
+        }
     }
-    st.plain
+    (st.plain, .None)
 }
 
 priv fn draw(s: State, mut v: ui.View<Msg>) {
@@ -1478,41 +1932,71 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         punct: v.style(ui.Style {
             color: .Some(th_syn_punct()), font: mono, pad: ui.Insets.zero(),
         })
-        // Caret: bright blood block, near-black glyph (6.1:1).
+        // Caret: bright accent block, near-black glyph. The bg lives
+        // on caret_bg (wrapper row surface, see draw_segment).
         caret: v.style(ui.Style {
-            bg: .Some(th_accent_bright()),
             color: .Some(th_on_bright()),
             font: mono, pad: ui.Insets.zero(),
         })
-        // Selection: translucent blood red over the editor bg.
+        caret_bg: v.style(ui.Style {
+            bg: .Some(th_accent_bright()), pad: ui.Insets.zero(),
+        })
+        // Selection: translucent accent over the editor bg.
         selection: v.style(ui.Style {
-            bg: .Some(th_accent().with_alpha(0.38)),
             color: .Some(th_text()), font: mono, pad: ui.Insets.zero(),
         })
+        selection_bg: v.style(ui.Style {
+            bg: .Some(th_accent().with_alpha(0.38)), pad: ui.Insets.zero(),
+        })
         // Find match: amber with dark text — never confused with the
-        // red selection (8.4:1).
+        // red selection.
         find: v.style(ui.Style {
-            bg: .Some(th_find_bg()),
             color: .Some(th_on_find()),
             font: mono, pad: ui.Insets.zero(),
+        })
+        find_bg: v.style(ui.Style {
+            bg: .Some(th_find_bg()), pad: ui.Insets.zero(),
         })
         gutter: v.style(ui.Style {
             color: .Some(th_gutter()), font: gutter_font, pad: ui.Insets.zero(),
         })
     }
 
-    // Global shortcuts (editor on_input sees chords first when focused;
-    // these cover fields/buttons). Ctrl maps to cmd on Linux/Windows.
-    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
-    v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseActive)
-    v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true }, .OpenPalette)
-    v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, .OpenCommands)
-    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind)
-    v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
-    v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
-    v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
-    v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleHelp)
-    v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeGlobal)
+    // Global shortcuts (editor on_input sees chords first when the
+    // editor is focused, with identical effects; these cover text
+    // fields and buttons). Ctrl maps to cmd on Linux/Windows.
+    // Exactly ONE registration per chord: registering Ctrl+? both
+    // with and without Shift made both match the shifted '?' char,
+    // so the help overlay toggled twice and never closed that way.
+    // While an overlay is open, app chords behind it are not
+    // registered at all — Ctrl+W in the palette must not close a
+    // tab behind the overlay; only the overlay's own keys live.
+    if s.show_help {
+        // No global keys while help is open: the help overlay's own
+        // on_key handlers (draw_help) are the single handler for
+        // Esc/F1/Ctrl+? — global registrations do not fire while
+        // the overlay's Close button holds focus, and registering
+        // both layers is what double-toggled.
+    } else if s.palette_open {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeGlobal)
+    } else {
+        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
+        v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseActive)
+        v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true }, .OpenPalette)
+        v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, .OpenCommands)
+        v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind)
+        v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
+        v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
+        v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
+        v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleComment)
+        v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { cmd: true, shift: true }, .ToggleHelp)
+        v.key(ui.KeyIn.F { n: 1u8 }, ui.Mods {}, .ToggleHelp)
+        v.key(ui.KeyIn.Char { ch: '`' }, ui.Mods { cmd: true }, .ToggleRun)
+        v.key(ui.KeyIn.Char { ch: 'h' }, ui.Mods { cmd: true }, .OpenReplace)
+        v.key(ui.KeyIn.Tab, ui.Mods { cmd: true }, .CycleTab { delta: 1 })
+        v.key(ui.KeyIn.Tab, ui.Mods { cmd: true, shift: true }, .CycleTab { delta: -1 })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .EscapeGlobal)
+    }
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: th.root }) { mut v =>
         v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -1521,13 +2005,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center, style: th.bar,
             }) { mut v =>
                 vein_logo(mut v, th)
-                v.text("rootpath", s.root, th.mono_muted)
+                v.text("rootpath", workspace_label(s.root), th.mono_muted)
                 v.space()
                 v.button_styled("btn-tree", "Tree", th.ghost_btn, .ToggleTree)
-                v.button_styled("btn-pal", "Open…", th.secondary_btn, .OpenPalette)
-                v.button_styled("btn-save", "Save", th.primary_btn, .Save)
+                v.button_styled("btn-pal", "Open", th.ghost_btn, .OpenPalette)
+                if has_tab(s) && s.tabs[s.active].buf.dirty() {
+                    v.text("savedot", "●", th.dirty_dot)
+                }
+                v.button_styled("btn-save", "Save", th.ghost_btn, .Save)
                 v.button_styled("btn-bottom", "Panel", th.ghost_btn, .ToggleBottom)
-                v.button_styled("btn-agent", "● Agent", th.secondary_btn, .ToggleAgent)
+                v.button_styled("btn-agent", "Agent", th.ghost_btn, .ToggleAgent)
                 v.button_styled("btn-help", "?", th.ghost_btn, .ToggleHelp)
             }
             // ---- body
@@ -1544,7 +2031,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                         }) { mut v =>
                             v.text("qdot", "●", th.dirty_dot)
                             v.text("q", "Unsaved changes in ${s.tabs[ix].path} — close anyway?", th.text)
-                            v.button_styled("saveclose", "Save & close", th.primary_btn, .SaveAndClose)
+                            v.button_styled("saveclose", "Save & close", th.secondary_btn, .SaveAndClose)
                             v.button_styled("discard", "Discard", th.secondary_btn, .ConfirmClose)
                             v.button_styled("keep", "Keep editing", th.ghost_btn, .CancelClose)
                         }
@@ -1583,7 +2070,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 v.space()
                 v.text("status", s.status, th.mono_small)
-                v.text("hint", "Cmd/Ctrl+/ shortcuts", th.mono_small)
+                v.text("hint", "Ctrl+/ comment · Ctrl+? shortcuts", th.mono_small)
             }
         }
         if s.palette_open {
@@ -1600,7 +2087,7 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
         w: .Fixed { pt: 248.0 }, h: .Fill, gap: 6.0, style: th.sidebar,
     }) { mut v =>
         v.row("treehead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text("title", "EXPLORER", th.label)
+            v.text("title", "EXPLORER — ${workspace_label(s.root)}", th.label)
             v.space()
             v.button_styled("refresh", "Refresh", th.ghost_btn, .RefreshTree)
         }
@@ -1614,7 +2101,11 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
         }
         v.scroll("treescroll", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
             if s.tree.len() == 0 {
-                v.text("empty", "No entries. Check the folder path above.", th.muted)
+                v.text("empty", if s.tree_error {
+                    "Could not read that folder. Check the path above."
+                } else {
+                    "Empty folder."
+                }, th.muted)
             }
             for i in 0..s.tree.len() {
                 let e = s.tree[i]
@@ -1640,16 +2131,13 @@ priv fn draw_tabs(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
     v.row("tabs", ui.Box {
         h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center, style: th.bar,
     }) { mut v =>
-        if s.tabs.len() == 0 {
-            v.text("none", "vein.code — the lightweight agentic IDE written in Blood", th.muted)
-        }
         for i in 0..s.tabs.len() {
-            let name = vein.core.base_name(s.tabs[i].path)
+            let name = tab_label(s, i)
             v.row_at("tab", i, ui.Box { w: .Hug, gap: 1.0, align: .Center }) { mut v =>
                 if s.tabs[i].buf.dirty() {
                     v.text("dot", "●", th.dirty_dot)
                 } else {
-                    v.text("dot", "●", th_dot_style(th, name))
+                    v.text("dot", "●", th_dot_style(th, s.tabs[i].path))
                 }
                 if i == s.active {
                     v.button_styled("open", name, th.active_tab, .TabClick { ix: i })
@@ -1678,16 +2166,36 @@ priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
         let count = if has_tab(s) && !s.find_query.is_empty() {
             s.tabs[s.active].buf.find_all(s.find_query).len()
         } else { 0 }
-        v.text("count", "${count} matches", th.amber)
+        v.text("count", find_count_label(count), th.mono_muted)
         v.button_styled("next", "Next ↓", th.secondary_btn, .FindNext)
         v.button_styled("prev", "Prev ↑", th.secondary_btn, .FindPrev)
         v.field("replace", "Replace with", s.replace_query,
             ui.FieldSpec { w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 30.0 } }) { move t =>
             .ReplaceInput { text: move t }
         }
-        v.button_styled("replaceall", "Replace all", th.primary_btn, .ReplaceAll)
+        v.button_styled("replaceall", "Replace all", th.secondary_btn, .ReplaceAll)
         v.button_styled("close", "×", th.ghost_btn, .CloseFind)
         v.space()
+    }
+}
+
+/// One welcome action row: label left, shortcut right, hairline
+/// above. The whole row is the click target.
+priv fn welcome_action(
+    mut v: ui.View<Msg>, th: VeinStyles, key: str,
+    label: str, shortcut: str, move msg: Msg,
+) {
+    v.rect("${key}-rule", ui.Box {
+        w: .Fixed { pt: 480.0 }, h: .Fixed { pt: 1.0 }, style: th.hairline,
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: 480.0 }, h: .Fixed { pt: 36.0 },
+        gap: 8.0, align: .Center,
+    }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, th.text)
+        v.space()
+        v.text("shortcut", shortcut, th.mono_small)
     }
 }
 
@@ -1701,16 +2209,32 @@ priv fn draw_editor(
 ) {
     v.col("editor", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: th.editor }) { mut v =>
         if !has_tab(s) {
-            // Empty state: branching-vein motif + logo + the three keys
-            // that matter. Static canvas, no animation.
-            v.col("welcome", ui.Box { gap: 10.0, align: .Center, style: th.editor }) { mut v =>
-                v.spacer("top", .Fill, .Fixed { pt: 36.0 })
-                vein_branches(mut v, "veins", 520.0, 230.0)
-                vein_logo(mut v, th)
-                v.text("tag", "the lightweight agentic IDE written in Blood", th.muted)
-                v.text("w1", "Open a file from the tree, or press Ctrl/Cmd+P.", th.text)
-                v.text("w2", "Ctrl/Cmd+Shift+P lists commands. Ctrl/Cmd+L opens the agent.", th.muted)
-                v.text("w3", "The agent proposes edits as diffs — nothing is written without Apply.", th.muted)
+            // Empty state: left-aligned wordmark + hairline action
+            // rows with shortcuts. No tagline (the top bar carries
+            // the brand), no motif blob.
+            v.row("welcome", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: th.editor }) { mut v =>
+                v.spacer("wleft", .Fixed { pt: 64.0 }, .Fixed { pt: 1.0 })
+                v.col("wcol", ui.Box { w: .Fixed { pt: 480.0 }, gap: 0.0 }) { mut v =>
+                    v.spacer("wtop", .Fixed { pt: 1.0 }, .Fixed { pt: 72.0 })
+                    vein_logo(mut v, th)
+                    v.spacer("wgap1", .Fixed { pt: 1.0 }, .Fixed { pt: 28.0 })
+                    welcome_action(mut v, th, "wa-open", "Quick open file",
+                        "Ctrl+P", .OpenPalette)
+                    welcome_action(mut v, th, "wa-cmds", "Command palette",
+                        "Ctrl+Shift+P", .OpenCommands)
+                    welcome_action(mut v, th, "wa-agent", "Agent panel",
+                        "Ctrl+L", .ToggleAgent)
+                    welcome_action(mut v, th, "wa-help", "Keyboard shortcuts",
+                        "Ctrl+?", .ToggleHelp)
+                    v.rect("wa-rule-end", ui.Box {
+                        w: .Fixed { pt: 480.0 }, h: .Fixed { pt: 1.0 },
+                        style: th.hairline,
+                    })
+                    v.spacer("wgap2", .Fixed { pt: 1.0 }, .Fixed { pt: 20.0 })
+                    v.text("wnote",
+                        "The agent proposes edits as diffs — nothing is written without Apply.",
+                        th.muted)
+                }
             }
         } else {
             let chrome = 38.0 + 36.0 + 26.0
@@ -1776,15 +2300,18 @@ priv fn draw_bottom(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
                     .RunInput { text: move t }
                 }
                 v.on_key(.Enter, ui.Mods {}, .RunCmd)
-                v.button_styled("run", "▶ Run", th.primary_btn, .RunCmd)
+                v.button_styled("run", "▶ Run", th.secondary_btn, .RunCmd)
+                v.button_styled("clearrun", "Clear", th.ghost_btn, .ClearRun)
             }
             v.scroll("runscroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 if s.run_output.is_empty() {
                     v.text("hint", "Runs exactly what you type, in the workspace. Not a PTY in v0.1.", th.mono_muted)
                 }
+                // Render the tail: newest output in view, history
+                // above it (scroll up). Cap keeps layout cheap.
                 let lines = s.run_output.split("\n")
-                for i in 0..lines.len() {
-                    if i >= 400 { break }
+                let first = if lines.len() > 400 { lines.len() - 400 } else { 0 }
+                for i in first..lines.len() {
                     // Semantic exit colour; the [exit N] text carries
                     // the meaning without relying on colour alone.
                     let line_style = if lines[i].starts_with("[exit 0]") {
@@ -1803,22 +2330,26 @@ priv fn draw_bottom(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
             v.row("gitrow", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 v.button_styled("refresh", "Refresh status", th.secondary_btn, .GitRefresh)
                 v.button_styled("diffactive", "Diff active file", th.secondary_btn, .GitDiffActive)
-                v.text("githint", "Click “diff” on a changed file.", th.muted)
+                v.text("githint", "Click a file to open it, “diff” to preview.", th.muted)
                 v.space()
             }
             v.scroll("gitscroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                if s.git_output.is_empty() {
-                    v.text("hint", "No git output yet — Refresh status.", th.mono_muted)
+                if !s.git_trusted {
+                    // Trust gate, stated where the user acts: git
+                    // has not run in this workspace yet.
+                    v.text("hint1", "Git has not run in this workspace yet.", th.mono)
+                    v.text("hint2", "Refresh status runs git here — only do that for a workspace you trust.", th.mono_muted)
+                    v.text("hint3", "Repo filter/textconv drivers are neutralized on git 2.40+; filtered files (e.g. LFS) may show as modified.", th.mono_muted)
+                } else if s.git_output.is_empty() {
+                    v.text("hint", "No git output — not a git repository (or git unavailable).", th.mono_muted)
                 }
                 let lines = s.git_output.split("\n")
                 for i in 0..lines.len() {
                     if i >= 400 { break }
                     let line = lines[i]
-                    let is_change = !s.git_is_diff && line.len() > 3
-                        && line.is_char_boundary(3)
-                        && !line.starts_with("##")
+                    let path = if s.git_is_diff { "" } else { git_change_path(line) }
+                    let is_change = !path.is_empty()
                     if is_change {
-                        let path = line[3..line.len()].trim()
                         // Status code carries meaning; colour is a hint:
                         // ?? untracked amber, D removed red, A added green.
                         let line_style = if line.starts_with("??") {
@@ -1831,7 +2362,9 @@ priv fn draw_bottom(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
                             th.mono
                         }
                         v.row_at("gitline", i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                            v.text("txt", line, line_style)
+                            v.text("code", line[0..2].clone(), line_style)
+                            v.button_styled("open", path.clone(), th.ghost_btn,
+                                .GitOpenPath { path: path.clone() })
                             v.button_styled("diff", "diff", th.ghost_btn, .GitDiffPath { path })
                         }
                     } else if s.git_is_diff {
@@ -1853,7 +2386,7 @@ priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
             w: .Fixed { pt: 580.0 }, gap: 6.0, style: th.palette_box,
         }) { mut v =>
             v.row("palhead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                vein_drop(mut v, "paldrop", 12.0, 15.0)
+                vein_branch_mark(mut v, "palmark", 14.0, 14.0)
                 v.text("title", if s.palette_commands { "COMMANDS" } else { "QUICK OPEN" }, th.label)
             }
             v.field("query",
@@ -1876,7 +2409,7 @@ priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
             for i in 0..results.len() {
                 if i >= 14 { break }
                 let label = results[i].clone()
-                v.button_styled("r${i}", label,
+                v.button_box("r${i}", label, .Fill, .Hug,
                     if i == s.palette_sel { th.sel_row } else { th.row_btn },
                     if s.palette_commands {
                         .PalettePickCmd { name: label.clone() }
@@ -1897,7 +2430,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
             w: .Fixed { pt: 520.0 }, gap: 4.0, style: th.palette_box,
         }) { mut v =>
             v.row("helphead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                vein_drop(mut v, "helpdrop", 12.0, 15.0)
+                vein_branch_mark(mut v, "helpmark", 14.0, 14.0)
                 v.text("title", "KEYBOARD SHORTCUTS  (Cmd on macOS, Ctrl on Linux/Windows)", th.label)
             }
             let rows = [
@@ -1905,12 +2438,16 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+Shift+P  command palette",
                 "Cmd/Ctrl+S        save",
                 "Cmd/Ctrl+W        close tab (asks if unsaved)",
+                "Cmd/Ctrl+Tab      next tab (Shift: previous)",
                 "Cmd/Ctrl+F        find in file (Enter next, Shift+Enter prev)",
+                "Cmd/Ctrl+H        find & replace",
+                "Cmd/Ctrl+/        toggle line comment",
                 "Cmd/Ctrl+B        toggle file tree",
                 "Cmd/Ctrl+J        toggle run/git panel",
+                "Cmd/Ctrl+`        toggle run panel",
                 "Cmd/Ctrl+L        toggle agent panel",
                 "Cmd/Ctrl+A/Z/Y    select all / undo / redo",
-                "Cmd/Ctrl+/        this help",
+                "Cmd/Ctrl+? / F1   this help",
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
                 "Esc               close overlay / find / clear selection",
@@ -1919,7 +2456,18 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
             for i in 0..rows.len() {
                 v.text("h${i}", rows[i], th.mono)
             }
-            v.button_styled("closehelp", "Close", th.primary_btn, .ToggleHelp)
+            v.button_styled("closehelp", "Close", th.secondary_btn, .ToggleHelp)
+            // THE single Esc/F1/Ctrl+? handler while help is open
+            // (draw registers no global keys in this state, and the
+            // editor behind the overlay cannot hold focus). Having
+            // these on both layers double-toggled depending on
+            // focus; having them only globally never fired while
+            // the Close button was focused — screenshot-verified
+            // both ways under Xvfb.
+            v.on_key(.Escape, ui.Mods {}, .EscapeGlobal)
+            v.on_key(.F { n: 1u8 }, ui.Mods {}, .ToggleHelp)
+            v.on_key(ui.KeyIn.Char { ch: '?' },
+                ui.Mods { cmd: true, shift: true }, .ToggleHelp)
         }
     }
 }
@@ -1959,9 +2507,12 @@ pub fn main() -> u8 {
         }
         let state = State { root: root.clone(), workspace_input: root.clone() }
         refresh_tree(mut state)
-        refresh_git(mut state)
+        // No refresh_git here: git never runs on startup/workspace
+        // open. The GIT panel is the explicit trust opt-in.
         if state.tree.len() == 0 {
-            state.status = "Workspace ${root}: no entries (check the path)"
+            state.status = "Workspace ${root}: no entries (check the path) — git not run yet"
+        } else {
+            state.status = "Ready — git not run yet (open the GIT panel to run it)"
         }
         ui.run(vein.core.name(), 1280.0, 800.0, move state, draw,
             { mut s, move msg, move cmds => handle(mut s, move msg, move cmds) })
