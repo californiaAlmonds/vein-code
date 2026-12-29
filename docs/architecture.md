@@ -145,7 +145,34 @@ API is shaped so the shell could swap renderers.
   `vein.core.is_sensitive_path`, plus the resolved symlink target
   where detectable) show an in-card warning, and the first Apply
   click only arms the confirmation; a second click is required to
-  actually write.
+  actually write. The same applies to *sending* a sensitive open
+  file as agent context: the first Send only arms a confirm for
+  the exact (path, ask, buffer text, selection), a second Send on
+  that exact context proceeds, empty input never arms, and tab
+  switch/close, file or ask edits, and panel Clear all disarm.
+- **Git never runs on workspace open.** Opening a folder (startup
+  or workspace switch) runs no git at all; the GIT panel / Refresh
+  / diff / palette "Git status" is an explicit per-workspace trust
+  opt-in, reset on every workspace switch. That explicit run is
+  additionally hardened so a hostile repo does not turn it into
+  code execution: `-c core.fsmonitor=` (no repo-configured
+  fsmonitor program), `--attr-source=<empty tree>` on git ≥ 2.40
+  (attributes are read from a tree with no .gitattributes, so
+  in-tree attributes cannot select clean/smudge/process filter
+  drivers — status hashes worktree files through the clean
+  filter — diff drivers, or textconv programs; there is no
+  wildcard `-c filter.*.clean=` override), `-c
+  core.attributesFile=` (no global/system attributes file),
+  `-c core.pager=cat -c diff.external=`, `--no-ext-diff
+  --no-textconv --ignore-submodules=all --no-optional-locks`.
+  Trade-off: files normally normalized by a filter (e.g. Git LFS
+  pointers) can show as modified and diffs are raw bytes.
+  Residuals, stated plainly: `$GIT_DIR/info/attributes` is still
+  consulted (local-only state, never cloned, no flag overrides
+  it), and git < 2.40 has no `--attr-source` so in-tree
+  attributes are read as usual there — the trust opt-in is the
+  control for both: only open the GIT panel in a workspace you
+  trust.
 - **Vein's own file writes** are confined to the opened workspace
   (normalized path must stay under the workspace root; `..`, absolute
   escapes and symlink escapes are rejected where detectable) — with
@@ -237,10 +264,12 @@ the claim narrowed to match.
   component was swapped, that rename happens in the attacker's
   directory). Closing this needs descriptor-relative child opens
   the Blood 0.0.23 Fs API does not expose for mutation.
-- **`list_dir` errors read as empty.** An error listing a directory
-  is treated as an empty directory, so in a write-only (or otherwise
-  unlistable) directory an existing file can look missing to the
-  existence check.
+- **`list_dir` errors read as empty in the existence check.** The
+  tree UI distinguishes "could not read that folder" from empty
+  (`list_dir_result`, root and subdirectories), but the proposal
+  existence search still treats a failed listing as no entries, so
+  in a write-only (or otherwise unlistable) directory an existing
+  file can look missing to that check.
 - **Chunked agent responses.** curl `--max-filesize` (4 MiB) bounds
   responses with a known `Content-Length`; a chunked response from a
   hostile endpoint declares no length, so it can buffer in memory
