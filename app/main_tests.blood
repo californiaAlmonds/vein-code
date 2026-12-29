@@ -38,6 +38,22 @@ priv fn maintest_binary(root: str, rel_dir: str, name: str)
     assert (std.sys.Fs.read_text("$root/$rel_dir/$name") ?? "") == "a\0b"
 }
 
+/// Hermetic git repo setup: runner global/system git config,
+/// templates, and hooks must not leak into tests (a hostile or
+/// merely unusual runner config made `git init` exit 1 on Linux
+/// CI while the same setup passed locally). POSIX pins config
+/// files to /dev/null and hooks off; cmd.exe has no VAR=val
+/// prefix, so Windows keeps plain git (it passed CI as-is).
+priv fn maintest_git_init(root: str) -> bool needs { std.sys.Process } {
+    let cmd = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath NUL"
+    } else {
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --template= && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath /dev/null"
+    }
+    let (code, _) = run_command(root, cmd)
+    code == 0
+}
+
 priv fn maintest_render(s: State) {
     let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
     let sh = ui.FakeShell {}
@@ -867,11 +883,7 @@ test "main: git trust gate — no git until explicit GIT panel, resets on switch
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-main-")?
         let root = t.path()
-        let (c1, _) = run_command(
-            root,
-            "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false",
-        )
-        assert c1 == 0
+        assert maintest_git_init(root)
         assert write_file(root, "tracked.txt", "one\n")
         let (c2, _) = run_command(root, "git add tracked.txt && git commit -qm init")
         assert c2 == 0
