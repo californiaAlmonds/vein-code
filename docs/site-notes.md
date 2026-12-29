@@ -2,7 +2,9 @@
 
 **Vein — the lightweight agentic IDE written in Blood.** Independent
 project, not affiliated with Anomaly or other projects named "Vein".
-v0.1 is in development, not released — site copy must keep saying so.
+`0.1.0-dev`, unreleased — site copy must keep saying so, even though the
+editor/agent/CI now work in the dev build (present tense is fine for
+landed features; release/download claims are not).
 
 ## Hosting decision (2026-12-28)
 
@@ -11,8 +13,10 @@ v0.1 is in development, not released — site copy must keep saying so.
 - **Site = GitHub Pages** from the public repo `californiaAlmonds/vein-code`:
   **https://californiaalmonds.github.io/vein-code/**
 - `site/index.html` is the showcase page; `.github/workflows/pages.yml`
-  deploys it. The page is self-contained (no extra CSS/asset files);
-  keep it that way until real assets exist.
+  deploys **only the `site/` directory**. Screenshots therefore live in
+  `site/assets/` (duplicated from repo-root `assets/`, which the README
+  references) — a root-`assets/`-only image would 404 on Pages. Keep the
+  two copies identical when refreshing captures.
 
 ## Canonical URL: keep it configurable
 
@@ -31,19 +35,20 @@ v0.1 is in development, not released — site copy must keep saying so.
 Only real evidence — no mockups presented as product, no invented
 benchmarks, user counts, testimonials, or download claims.
 
-1. **Real screenshots** of the actual v0.1 window (Linux + macOS),
-   captured from a verified build: editor + file tree, command
-   palette, agent diff-approval moment. Caption each with OS + build
-   state ("v0.1 development build, unsigned").
+1. **Real screenshots — done for Linux dev build** (welcome, editor
+   find, agent panel; software Vulkan/lavapipe under Xvfb, captioned as
+   such). Still wanted: a macOS capture and an agent diff-approval
+   moment. Caption each with OS + build state.
 2. **A short real screen capture** (the Ship or Slop ep2 demo footage
    can double here) — actual typing, save, agent proposal, Apply.
 3. **Install/build instructions** linked to CONTRIBUTING.md, with the
    honest prerequisites (Blood 0.0.23 pre-alpha, Clang ≥ 19 + wgpu v29
    on Linux, Xcode CLT ≥ 16.3 on macOS, Windows experimental).
-4. **CI status badge** once the first Actions run is green on
-   Linux/macOS (Windows badge, if shown, labelled experimental).
+4. **CI status badge** — CI is now green on Linux/macOS/Windows
+   (Windows continue-on-error, experimental upstream). A badge is
+   possible; not added in the site-refresh proposal — Deepak's call.
 5. **Release/download section only when a release exists.** Until
-   then: "v0.1 in development — build from source" with the repo link.
+   then: "0.1.0-dev, unreleased — build from source" with the repo link.
    CI artifacts are unsigned/unnotarized development builds, not
    downloads to promote.
 

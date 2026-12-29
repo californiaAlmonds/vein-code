@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vein.code — Vein, the lightweight agentic IDE being built in Blood</title>
-<meta name="description" content="Vein is a lightweight code + agentic-AI IDE being built in Blood: designed as a native GPU window, no Electron, with an agent designed to propose diffs you approve. v0.1 is in development — not released, no downloads yet.">
+<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood: native GPU window, no Electron, agent proposes diffs you approve. 0.1.0-dev, unreleased — build from source, no downloads yet.">
 <meta name="theme-color" content="#0a0a0a">
 <!-- Canonical/OG base URL — update both together if a custom domain is added. -->
 <link rel="canonical" href="https://californiaalmonds.github.io/vein-code/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="vein.code">
 <meta property="og:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
-<meta property="og:description" content="Designed as a native GPU window, no Electron. The agent will propose diffs; you approve them. v0.1 in development, building in public — not released yet.">
+<meta property="og:description" content="Native GPU window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev in development, building in public — not released yet.">
 <meta property="og:url" content="https://californiaalmonds.github.io/vein-code/">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
-<meta name="twitter:description" content="Designed as a native window, no Electron. The agent will propose diffs; you approve them. v0.1 in development — no downloads yet.">
+<meta name="twitter:description" content="Native window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev — no downloads yet.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230a0a0a'/%3E%3Cg fill='none' stroke='%238a8a8a' stroke-width='3'%3E%3Cpath d='M32 54V18M32 34c0-9 7-13 14-19M32 40c0-8-6-11-12-16'/%3E%3C/g%3E%3Ccircle cx='32' cy='54' r='4' fill='%23e5484d'/%3E%3C/svg%3E" type="image/svg+xml">
 <style>
   /* Banner A palette: flat near-black, hairlines, one red accent */
@@ -108,6 +108,10 @@
   code{font:13.5px/1.7 var(--mono);color:var(--text)}
   p code,li code,td code{border:1px solid var(--line-soft);padding:0 5px;font-size:.92em}
   .cmt{color:var(--faint)}
+  .shots{margin:0}
+  .shots figure{margin:0 0 32px}
+  .shots img{display:block;width:100%;height:auto;border:1px solid var(--line)}
+  .shots figcaption{color:var(--faint);font-size:13px;margin-top:8px}
   .placeholder{border:1px dashed var(--line);padding:24px}
   .placeholder h3{font-size:15px;margin-bottom:10px}
   .placeholder p{color:var(--muted);margin:0 0 18px;max-width:72ch}
@@ -158,17 +162,16 @@
 
   <section class="hero" aria-labelledby="hero-title">
     <div>
-      <p class="eyebrow">v0.1 in development · not released</p>
+      <p class="eyebrow">0.1.0-dev · not released</p>
       <h1 id="hero-title">vein<span>.code</span></h1>
       <p class="subtitle">Vein — the lightweight agentic IDE being built in Blood.</p>
       <p class="tagline">Code flows. Agents assist. Nothing ships without your say-so.</p>
       <p class="body">
         A lightweight code editor with an agentic AI panel, in the spirit of Zed
         and VS Code — but written in <a href="https://github.com/anomalyco/blood">Blood</a>,
-        the pre-alpha systems language, designed to render as a native GPU
-        window. The agent is being built to see the file you are editing and
-        propose changes as a diff;
-        <strong>nothing will be written or run until you approve it.</strong>
+        the pre-alpha systems language, rendering as a native GPU window.
+        The agent sees the file you are editing and proposes changes as a diff;
+        <strong>nothing is written or run until you approve it.</strong>
       </p>
       <div class="cta">
         <a class="btn" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
@@ -176,20 +179,22 @@
         <a class="btn ghost" href="https://www.youtube.com/@ShipOrSlopAI">Building in public</a>
       </div>
       <ul class="pills" aria-label="Project facts">
-        <li><b>Not released</b> — no downloads yet</li>
+        <li><b>Not released</b> — 0.1.0-dev, no downloads yet</li>
+        <li>153 tests · CI green on Linux, macOS, Windows*</li>
         <li>Blood 0.0.23 · pre-alpha</li>
-        <li>Windows · Linux · macOS targets</li>
         <li>MIT licensed</li>
       </ul>
-      <p class="note" role="note"><b>v0.1 in development — not ready yet.</b>
-      Core and agent code is written locally; QA fixes and integration are in
-      progress, and the app shell is still being built. Windows is
-      experimental upstream in Blood, and v0.1 builds will be unsigned.</p>
+      <p class="note" role="note"><b>Dev build, not a release.</b>
+      The editor, agent panel, run and git panels work and are
+      screenshot-verified on Linux; there are still no published binaries,
+      documented security residuals block a release claim, and dev builds
+      are unsigned. *Windows CI is continue-on-error while upstream Blood
+      <code>ui</code> is experimental there.</p>
     </div>
     <div class="hero-visual">
       <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="#3d3d3d" stroke-width="2"><path d="M32 54V14M32 32c0-10 8-14 16-20M32 40c0-9-7-12-14-17"/></g><circle cx="32" cy="54" r="3.5" fill="#e5484d"/><circle cx="48" cy="12" r="3" fill="#3d3d3d"/><circle cx="18" cy="23" r="3" fill="#3d3d3d"/><circle cx="32" cy="14" r="3" fill="#3d3d3d"/></svg>
       <ol class="approval" aria-label="How agent approval works">
-        <li><span><b>The agent will propose.</b> A diff for your current file, or a command shown verbatim.</span></li>
+        <li><span><b>The agent proposes.</b> A diff for your current file, or a command shown verbatim.</span></li>
         <li><span><b>You review.</b> Read exactly what would change before anything happens.</span></li>
         <li><span><b>You decide.</b> Apply or reject. By design, it never silently writes or runs anything.</span></li>
       </ol>
@@ -205,14 +210,14 @@
     <div class="grid">
       <article class="card">
         <h3>Native GPU window, no Electron</h3>
-        <p>Vein is being written in Blood, designed to draw as a native GPU
-        window. No Electron, no web wrapper — the editor surface, file tree,
-        tabs and panels are all being built as native UI.</p>
+        <p>Vein is written in Blood and draws as a native GPU window.
+        No Electron, no web wrapper — the editor surface, file tree,
+        tabs and panels are all native UI.</p>
       </article>
       <article class="card">
         <h3>Agent proposes, human approves</h3>
-        <p>Proposed edits will arrive as a diff you apply or reject.
-        Agent-proposed commands will be shown verbatim and run only on
+        <p>Proposed edits arrive as a diff you apply or reject.
+        Agent-proposed commands are shown verbatim and run only on
         explicit approval. Approval is not a sandbox: an approved command
         starts in your workspace but runs with your privileges, so read it
         first. There is no auto-apply mode, by design.</p>
@@ -226,47 +231,52 @@
       </article>
     </div>
     <p class="scope">
-      <b>v0.1 scope (in development):</b> open a workspace folder, file tree, tabs,
-      multiline editing with dirty indicators and save, find in file, syntax
-      highlighting, quick file switch, a keyboard-first command palette, the agent
-      panel, a run panel (stdout / stderr / exit code), and a git panel
-      (branch, changed files, diff view).
+      <b>Working in 0.1.0-dev:</b> open a workspace folder, file tree, tabs,
+      multiline editing with dirty indicators and save, find/replace in file,
+      find in files (Ctrl/Cmd+Shift+F), syntax highlighting, quick file switch,
+      a keyboard-first command palette, the agent panel, a run panel
+      (stdout / stderr / exit code, 60s deadline), a git panel (branch,
+      changed files, diff view), and a dirty-quit guard. Not yet: editor
+      clipboard, streaming, async agent/run — blocked on upstream Blood
+      <code>ui</code>.
     </p>
   </section>
 
   <section id="status" aria-labelledby="status-title">
     <h2 id="status-title"><span class="tick" aria-hidden="true">02 ·</span> Status — honestly</h2>
     <p class="lede">
-      Vein v0.1 is in active development and Blood itself is pre-alpha
+      Vein is at <code>0.1.0-dev</code> and Blood itself is pre-alpha
       (0.0.23, no backward compatibility promised before 1.0). Expect sharp
       edges, and do not use Vein in production yet.
       <strong>There is no release and there are no downloads yet</strong> —
-      the code is landing via pull request and a fresh clone is not runnable
-      yet.
+      build from source (below) if you want to try the dev build.
     </p>
     <div class="table-scroll">
       <table>
-        <caption>v0.1 progress, as tracked in the repo</caption>
+        <caption>0.1.0-dev state, as tracked in the repo</caption>
         <thead>
           <tr><th scope="col">Piece</th><th scope="col">State</th></tr>
         </thead>
         <tbody>
           <tr><td>Workspace scaffold, architecture, API contract</td><td class="state done">✓ done</td></tr>
           <tr><td>Blood <code>ui</code> spike (typecheck + headless test)</td><td class="state done">✓ verified</td></tr>
-          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state building">written locally; QA fixes + integration in progress</td></tr>
-          <tr><td>Native shell: tabs, editor surface, command palette</td><td class="state building">building</td></tr>
-          <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state building">written locally; QA fixes + integration in progress</td></tr>
-          <tr><td>Run panel + git panel</td><td class="state building">building</td></tr>
-          <tr><td>CI: Windows / Linux / macOS</td><td class="state building">workflow written; first run pending</td></tr>
-          <tr><td>First release</td><td class="state later">after v0.1 verification</td></tr>
+          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state done">✓ done — 91 core tests</td></tr>
+          <tr><td>Native shell: tabs, editor surface, command palette, find</td><td class="state done">✓ working; GUI screenshot-verified on Linux</td></tr>
+          <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state done">✓ working; synchronous, no streaming yet</td></tr>
+          <tr><td>Run panel + git panel</td><td class="state done">✓ working; 60s run deadline</td></tr>
+          <tr><td>Find in files, dirty-quit guard</td><td class="state done">✓ working</td></tr>
+          <tr><td>Tests</td><td class="state done">✓ 153 passing (91 core + 62 app)</td></tr>
+          <tr><td>CI: Linux / macOS / Windows</td><td class="state done">✓ green on all three (Windows experimental upstream, continue-on-error)</td></tr>
+          <tr><td>Editor clipboard, async agent/run</td><td class="state building">blocked on upstream Blood <code>ui</code></td></tr>
+          <tr><td>First release</td><td class="state later">not yet — security residuals first</td></tr>
         </tbody>
       </table>
     </div>
     <p class="note">
-      In short: core and agent code is written locally, with QA fixes and
-      integration in progress; the CI workflow is written with its first run
-      still pending, and the native shell is still being built. Independent
-      QA found v0.1 not ready yet.
+      In short: the dev build works end to end and CI is green, but it is
+      unreleased, unsigned, and carries documented security residuals that
+      block a release claim. Detail in
+      <a href="https://github.com/californiaAlmonds/vein-code/blob/main/STATUS.md">STATUS.md</a>.
       Follow along in the
       <a href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>.
     </p>
@@ -274,27 +284,36 @@
 
   <section id="screenshots" aria-labelledby="screenshots-title">
     <h2 id="screenshots-title"><span class="tick" aria-hidden="true">03 ·</span> Screenshots</h2>
-    <div class="placeholder">
-      <h3>No screenshots yet — on purpose.</h3>
-      <p>
-        Real screenshots of the actual v0.1 window land here with v0.1
-        verification, captioned with the OS and build state. Until then there
-        is no mockup dressed up as product. What you can inspect today is the
-        public repo and docs; the v0.1 source is landing via pull request.
-      </p>
-      <pre><code><span class="cmt"># Your endpoint, your key — stays on your machine</span>
-export VEIN_AGENT_BASE_URL="https://api.openai.com/v1"  <span class="cmt"># any OpenAI-compatible API</span>
-export VEIN_AGENT_MODEL="your-model"
-export VEIN_AGENT_API_KEY="…"                           <span class="cmt"># yours, never committed</span></code></pre>
+    <p class="lede">
+      Real captures of the <code>0.1.0-dev</code> window on Linux, rendered
+      with software Vulkan (lavapipe) under Xvfb — not a mockup, and not a
+      GPU desktop. The workspace shown is a throwaway test folder.
+    </p>
+    <div class="shots">
+      <figure>
+        <img src="assets/screenshot-welcome.png" width="1280" height="800" loading="lazy"
+             alt="Vein welcome screen: file tree, quick-open and command-palette shortcuts, and the approval-first agent note">
+        <figcaption>Welcome — 0.1.0-dev, Linux, software Vulkan (Xvfb/lavapipe) capture.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/screenshot-editor-find.png" width="1280" height="800" loading="lazy"
+             alt="Vein editor with syntax highlighting and the find bar showing two matches">
+        <figcaption>Editor + find — same dev build and capture setup.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/screenshot-agent.png" width="1280" height="800" loading="lazy"
+             alt="Vein editor with the agent panel open: proposes, you approve">
+        <figcaption>Agent panel — proposals wait for your click. Same dev build and capture setup.</figcaption>
+      </figure>
     </div>
   </section>
 
   <section id="platforms" aria-labelledby="platforms-title">
     <h2 id="platforms-title"><span class="tick" aria-hidden="true">04 ·</span> Platforms</h2>
     <p class="lede">
-      Windows, Linux and macOS are the targets — with the caveats stated plainly.
-      v0.1 binaries will be <strong>unsigned / unnotarized</strong>; we will say
-      exactly what CI proves per platform, nothing more.
+      CI builds and tests all three platforms — with the caveats stated plainly.
+      Dev/CI builds are <strong>unsigned / unnotarized</strong>, and there is
+      no release build yet.
     </p>
     <div class="table-scroll">
       <table>
@@ -315,7 +334,7 @@ export VEIN_AGENT_API_KEY="…"                           <span class="cmt"># yo
           <tr>
             <td><strong>Windows</strong></td>
             <td><strong>Experimental upstream</strong> in Blood (Win32 / Direct3D 12 / DirectWrite).
-            The CI workflow is written (first run pending); it will get honest labelling, not parity promises.</td>
+            CI is green there too, but the job is continue-on-error — honest labelling, not parity promises.</td>
           </tr>
         </tbody>
       </table>
@@ -325,27 +344,30 @@ export VEIN_AGENT_API_KEY="…"                           <span class="cmt"># yo
   <section id="build" aria-labelledby="build-title">
     <h2 id="build-title"><span class="tick" aria-hidden="true">05 ·</span> Build from source</h2>
     <p class="lede">
-      <strong>Not runnable from a fresh clone yet</strong> — the v0.1 code is
-      landing via pull request. Once it has landed, you will need the
+      You need the
       <a href="https://github.com/anomalyco/blood">Blood 0.0.23 toolchain</a>
       and the platform dependencies above. Then:
     </p>
     <pre><code>git clone https://github.com/californiaAlmonds/vein-code.git
 cd vein-code
 
-<span class="cmt"># Linux:</span>
-BLOOD_CC=scripts/blood-cc blood check
-BLOOD_CC=scripts/blood-cc blood test
-
-<span class="cmt"># macOS / Windows:</span>
 blood check
-blood test
-<span class="cmt"># Run/launch instructions land once the app shell is verified.</span></code></pre>
+blood test core/
+blood test app/
+blood build vein.main --release -o dist/vein  <span class="cmt"># dist/vein.exe on Windows</span>
+./dist/vein [WORKSPACE_FOLDER]</code></pre>
     <p class="note">
       On Linux, commands that compile the <code>ui</code> host C need Vein's compiler
-      wrapper (<code>BLOOD_CC=scripts/blood-cc</code>). Without the renderer pieces,
-      headless tests still run; opening a native window does not.
+      wrapper (<code>BLOOD_CC=scripts/blood-cc</code>, plus a wgpu-aware clang
+      shim) — see
+      <a href="https://github.com/californiaAlmonds/vein-code/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>
+      for the exact setup. Without the renderer pieces, headless tests still
+      run; opening a native window does not.
     </p>
+    <p class="note">Agent setup (bring your own key — stays on your machine):</p>
+    <pre><code>export VEIN_AGENT_BASE_URL="https://api.openai.com/v1"  <span class="cmt"># any OpenAI-compatible API</span>
+export VEIN_AGENT_MODEL="your-model"
+export VEIN_AGENT_API_KEY="…"</code></pre>
   </section>
 
   <section id="architecture" aria-labelledby="architecture-title">
@@ -362,23 +384,23 @@ blood test
     <div class="grid">
       <article class="card">
         <h3>Pure core, native shell</h3>
-        <p><code>core/</code> is designed as pure logic with no host capabilities — buffer
+        <p><code>core/</code> is pure logic with no host capabilities — buffer
         and undo, file-tree model, search, syntax lexer, diff generation and patch
         apply/reject, the path-traversal guard — all headless-testable.
-        <code>app/</code> is the native shell being built around it, where every host
-        effect will live.</p>
+        <code>app/</code> is the native shell around it, where every host
+        effect lives.</p>
       </article>
       <article class="card">
         <h3>Vein's own writes, workspace-guarded</h3>
-        <p>Vein's own file writes are designed to be confined to the opened
-        workspace; <code>..</code>, absolute escapes and symlink escapes are
-        rejected where detectable.
+        <p>Vein's own file writes are confined to the opened workspace;
+        <code>..</code>, absolute escapes and symlink escapes are rejected
+        where detectable (residuals are listed in STATUS.md).
         Approved agent commands are not sandboxed, though — they run with
         your privileges, which is why you read them before approving.</p>
       </article>
       <article class="card">
         <h3>Honest transport</h3>
-        <p>Agent transport uses the system <code>curl</code> in v0.1, because Blood's
+        <p>Agent transport uses the system <code>curl</code>, because Blood's
         TLS is unaudited upstream. The request body and a curl config file
         carrying the <code>Authorization</code> header are written to OS temp files
         created exclusively (O_EXCL) with mode 0600 and deleted after the
@@ -402,26 +424,26 @@ blood test
     <p class="lede">Intent, not a promise — upstream Blood capabilities decide several of these.</p>
     <div class="roadmap">
       <article class="card">
-        <h3>v0.1</h3>
+        <h3>Now — 0.1.0-dev</h3>
         <ul>
           <li>Editor, command palette, agent diffs</li>
-          <li>Run + git panels</li>
-          <li>CI artifacts (unsigned)</li>
+          <li>Run + git panels, find in files, dirty-quit guard</li>
+          <li>153 tests, 3-OS CI (unsigned dev builds)</li>
         </ul>
       </article>
       <article class="card">
-        <h3>v0.2</h3>
+        <h3>Next</h3>
         <ul>
-          <li>LSP support</li>
-          <li>Real terminal</li>
-          <li>Themes and settings UI</li>
+          <li>Close or re-scope security residuals</li>
+          <li>Editor clipboard, async agent/run (upstream-blocked)</li>
+          <li>Streaming agent replies</li>
         </ul>
       </article>
       <article class="card">
         <h3>Later</h3>
         <ul>
+          <li>LSP, real terminal, themes and settings UI</li>
           <li>Extensions, debugger, multi-root workspaces</li>
-          <li>Streaming agent replies</li>
           <li>Signed / notarized releases</li>
         </ul>
       </article>
@@ -454,8 +476,8 @@ blood test
     <p>
       Vein (vein.code) is an <strong>independent project</strong>. It is not affiliated
       with Anomaly (Blood's authors) or with other projects named “Vein” in the
-      Blood ecosystem. v0.1 is in development and not released; nothing on this
-      page is a download, a benchmark, or a promise.
+      Blood ecosystem. Vein is at 0.1.0-dev and not released; nothing on this page
+      is a download, a benchmark, or a promise.
     </p>
     <p>Licensed under the <a href="https://github.com/californiaAlmonds/vein-code/blob/main/LICENSE">MIT License</a> © Deepak Kumar.</p>
     <ul>

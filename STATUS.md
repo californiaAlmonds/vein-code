@@ -1,6 +1,6 @@
 # Vein — project status
 
-Updated: 2026-12-28. Version: **0.1.0-dev** (unreleased).
+Updated: 2026-12-30. Version: **0.1.0-dev** (unreleased).
 
 Vein (brand **vein.code**) is a lightweight agentic IDE being built in
 [Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
@@ -14,10 +14,11 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-The v0.1 core and native shell are written and integrated on a feature
-branch, pending merge. This is a development landing, **not a release**:
-no binaries are published, and the documented security residuals below
-remain blocking for any release or security claim.
+The core, native shell and the first post-v0.1 features (find-in-files,
+run deadline, dirty-quit guard) are merged on `main`. This is still a
+development build, **not a release**: no binaries are published, and the
+documented security residuals below remain blocking for any release or
+security claim.
 
 What exists:
 
@@ -33,9 +34,13 @@ What exists:
   proposed edits render as a diff and are written only on Apply;
   proposed commands are shown verbatim and run only on Approve.
 - **CI:** GitHub Actions matrix for Linux, macOS (Apple Silicon), and
-  Windows (experimental upstream), installing Blood 0.0.23 from
-  official release assets. The workflow is written; its first real
-  Actions run is the platform verification.
+  Windows (experimental upstream, continue-on-error), installing Blood
+  0.0.23 from official release assets. **Green on all three OSes**
+  (check + core/app tests + release build per OS); the Windows result is
+  proven less strongly because that job cannot fail the workflow.
+- **Screenshots:** real dev-build captures (welcome, editor find, agent
+  panel) in `assets/` and `site/assets/`, taken on Linux with software
+  Vulkan (lavapipe) under Xvfb. No macOS/Windows capture yet.
 
 ## Verified
 
@@ -94,10 +99,11 @@ guards, and re-review fixes until they pass.
   non-blocking residual was noted (the path-search budget bounds
   listing count, not entries per listing).
 
-## Known limits (v0.1)
+## Known limits (0.1.0-dev)
 
 - Find-in-files UI is wired (Ctrl/Cmd+Shift+F; bounded walk, dirty
-  buffers searched, case/whole-word toggles, click a hit to jump).
+  buffers searched, case/whole-word toggles, click a hit to jump) —
+  landed, listed here only because older docs called it missing.
 - No editor clipboard (text fields only): upstream `ui` exposes the
   clipboard only via a `Window` handle the `ui.run` callbacks never
   receive, and `ui.Effect` has no clipboard variant.
@@ -142,10 +148,8 @@ security-hardened claim**:
 
 ## Next steps
 
-1. Merge the v0.1 core/shell branch; first CI run verifies
-   Linux/macOS/Windows builds.
-2. Close or explicitly re-scope the security residuals before any
+1. Close or explicitly re-scope the security residuals before any
    release claim.
-3. Editor clipboard and window-close veto (both wait on upstream
+2. Editor clipboard and window-close veto (both wait on upstream
    `ui` surface); async agent/run with mid-run cancellation.
-4. Signed/notarized builds and a first release once the above hold.
+3. Signed/notarized builds and a first release once the above hold.
