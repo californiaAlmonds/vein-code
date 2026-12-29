@@ -40,10 +40,10 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **145 tests pass** (91 core + 54 app), headless.
+- **153 tests pass** (91 core + 62 app), headless.
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
-- v0.1 polish pass (`feat/v0.1-polish`, local, unmerged): editor
+- v0.1 polish pass: editor
   caret/selection/find backgrounds actually render (highlight
   segments are wrapped in surface rows — `v.text` paints no
   background in Blood 0.0.23) with exact segment spacing; Banner A
@@ -96,15 +96,20 @@ guards, and re-review fixes until they pass.
 
 ## Known limits (v0.1)
 
-- No find-in-files UI (workspace search core exists, shell wiring
-  pending); find-in-file only.
-- No editor clipboard (text fields only).
+- Find-in-files UI is wired (Ctrl/Cmd+Shift+F; bounded walk, dirty
+  buffers searched, case/whole-word toggles, click a hit to jump).
+- No editor clipboard (text fields only): upstream `ui` exposes the
+  clipboard only via a `Window` handle the `ui.run` callbacks never
+  receive, and `ui.Effect` has no clipboard variant.
+- Dirty-quit guard covers Ctrl/Cmd+Q and palette Quit (save-all /
+  discard / keep editing); the window close button still cannot be
+  vetoed — `ui.run` has no close-request hook upstream.
 - Run panel renders the last 400 output lines (newest in view);
   there is no true scroll-to-end or command-history recall yet.
-- No dirty-quit guard: quitting with unsaved changes does not warn.
 - Agent and run panel are synchronous: the UI freezes during a call
-  (agent up to the 120s curl timeout; run commands have no timeout).
-  No streaming.
+  (agent up to the 120s curl timeout; run/approved commands are
+  killed at a 60s deadline, git at 30s). No streaming, no mid-run
+  cancel button yet.
 - Windows support is experimental upstream in Blood; v0.1 builds will
   be unsigned/unnotarized.
 
@@ -141,6 +146,6 @@ security-hardened claim**:
    Linux/macOS/Windows builds.
 2. Close or explicitly re-scope the security residuals before any
    release claim.
-3. Wire workspace search into the shell; editor clipboard;
-   dirty-quit guard; async agent/run with cancellation.
+3. Editor clipboard and window-close veto (both wait on upstream
+   `ui` surface); async agent/run with mid-run cancellation.
 4. Signed/notarized builds and a first release once the above hold.

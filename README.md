@@ -58,14 +58,16 @@ Built in public on [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI).
 What v0.1 is being built to include:
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
-  dirty indicators, save, find in file, syntax highlighting, quick file switch.
+  dirty indicators, save, find in file, find in files (Ctrl/Cmd+Shift+F),
+  syntax highlighting, quick file switch.
 - **Command palette** — keyboard-first actions, like you'd expect.
 - **Agent panel** — bring your own key (any OpenAI-compatible endpoint).
   Chat with the current file/selection as context; proposed edits will arrive as a
   diff you apply or reject. Agent-proposed commands are shown verbatim and run
   only on explicit approval (see the security model — approval is not a
   sandbox).
-- **Run panel** — run a command in the workspace, see stdout/stderr/exit code.
+- **Run panel** — run a command in the workspace, see stdout/stderr/exit code;
+  commands are killed after a 60s deadline (synchronous, no mid-run cancel yet).
 - **Git panel** — branch, changed files, diff view.
 
 ### Why Vein owns its buffer
