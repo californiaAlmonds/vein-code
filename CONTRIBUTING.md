@@ -19,7 +19,7 @@ because `ui`'s `SharedDocument` cannot expose edited text in 0.0.23).
 
 | Path | What |
 |---|---|
-| `core/` | Package `vein.core`, `caps: []`. Pure logic, headless tests: buffer/edit ops + undo, file-tree model, find-in-file + workspace-search core (`search.blood`, core-ready, not yet UI-wired — no find-in-files in the v0.1 shell), fuzzy match, syntax lexer, unified diff + patch apply/reject, path-traversal guard, agent config/request/response handling, branding constants. No fs/process/env/net here — ever. |
+| `core/` | Package `vein.core`, `caps: []`. Pure logic, headless tests: buffer/edit ops + undo, file-tree model, find-in-file + workspace-search core (`search.blood`, wired into the shell's find-in-files panel), fuzzy match, syntax lexer, unified diff + patch apply/reject, path-traversal guard, agent config/request/response handling, branding constants. No fs/process/env/net here — ever. |
 | `app/` | Package `vein`, entry `vein.main`. Native Blood `ui` shell: window, file tree, tabs, editor surface, command palette, find-in-file bar, agent panel, run panel, git panel. All host effects live here. |
 | `site/` | Static showcase site (GitHub Pages). No framework, no build step. |
 | `docs/` | Architecture, roadmap, shorts plan, site notes. |
@@ -186,9 +186,10 @@ These are the product, not bureaucracy:
    explicitly approved), starting in the workspace directory (cwd
    only — not confined, rule 2), showing stdout/stderr/exit code. No
    hidden shell wrapping that changes what runs. Known v0.1 limits to
-   keep honest in copy: synchronous execution with no timeout (UI
-   freezes; agent calls up to the 120s curl timeout), no editor
-   clipboard, no dirty-quit guard, no find-in-files UI yet.
+   keep honest in copy: synchronous execution (UI freezes; agent
+   calls up to the 120s curl timeout, run commands killed at 60s,
+   no mid-run cancel), no editor clipboard, dirty-quit guard for
+   Ctrl/Cmd+Q but not the window close button.
 
 ## Pull requests
 

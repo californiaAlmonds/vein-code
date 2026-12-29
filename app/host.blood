@@ -30,6 +30,13 @@ namespace vein
 priv const HOST_READ_CAP: u64 = 2097152 // 2 MiB
 priv const HOST_OUTPUT_CAP: u64 = 65536 // 64 KiB combined command output
 priv const HOST_DIFF_CAP: u64 = 262144 // 256 KiB git diff
+/// Default run-panel / approved-command budget. The call is still
+/// synchronous (the UI waits), but a hanging command is now killed at
+/// this deadline instead of freezing Vein forever. Exit code -2 from
+/// run_command means "timed out and killed" (see run_command).
+pub const RUN_TIMEOUT_SECS: u64 = 60
+priv const HOST_GIT_TIMEOUT_NS: u64 = 30000000000 // 30s
+priv const HOST_AGENT_TIMEOUT_NS: u64 = 130000000000 // curl's own cap is 120s
 
 /// One level of directory listing. `rel` is workspace-relative ("" = root,
 /// "/" separators). Entries carry workspace-relative paths and the depth
@@ -171,24 +178,44 @@ pub fn resolved_is_sensitive(root: str, rel: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Run a shell command line in the workspace root: `sh -c` on Unix,
-/// `cmd /C` on Windows (detected via std.path.host_flavor()).
-/// Returns (exit code, combined stdout+stderr capped at 64 KiB).
-/// Exit code is -1 if the shell could not be started, 128+signal if the
-/// command was killed by a signal. Synchronous: callers should show a
-/// busy indicator / run off the UI path for long commands.
-/// Only ever call with user-typed text or an explicitly approved
-/// agent-proposed command.
-/// Residual: the 64 KiB cap is POST-capture — std.sys.Process
-/// .run_status buffers the command's full stdout/stderr in memory
-/// before host_cap truncates, and it takes no timeout, so a command
-/// printing unbounded output (or never exiting) can balloon memory /
-/// hang the caller. No timeout wrapper this round; only user-typed
-/// or explicitly approved commands reach here.
+/// `cmd /C` on Windows (detected via std.path.host_flavor()), with the
+/// default RUN_TIMEOUT_SECS budget. See run_command_with_timeout.
 pub fn run_command(root: str, cmdline: str) -> (i64, str) needs { std.sys.Process } {
+    run_command_with_timeout(root, cmdline, RUN_TIMEOUT_SECS)
+}
+
+/// As run_command, with an explicit budget in seconds (0 = no budget;
+/// only tests should pass 0 — the UI always passes a finite budget).
+/// Returns (exit code, combined stdout+stderr capped at 64 KiB).
+/// Exit code is -1 if the shell could not be started, -2 if the
+/// budget expired and the command was killed (output written before
+/// the kill is lost — std.sys.Command.timeout_ns discards it), and
+/// 128+signal if the command was killed by a signal. Synchronous:
+/// the caller waits, but at most `timeout_secs`. There is no
+/// mid-run cancel button yet (that needs async execution); the
+/// deadline is the cancel. Only ever call with user-typed text or an
+/// explicitly approved agent-proposed command.
+/// Residual: the 64 KiB cap is POST-capture — run_status buffers the
+/// command's full stdout/stderr in memory before host_cap truncates,
+/// so a command printing unbounded output can balloon memory until
+/// the deadline kills it. The deadline kills the shell; a command
+/// that detached its own background grandchildren may leave them
+/// running (no process-group kill on this path).
+pub fn run_command_with_timeout(
+    root: str,
+    cmdline: str,
+    timeout_secs: u64,
+) -> (i64, str) needs { std.sys.Process } {
     let windows = std.path.host_flavor() == std.path.PathFlavor.Windows
     let prog = if windows { "cmd" } else { "sh" }
     let flag = if windows { "/C" } else { "-c" }
-    let (code, stdout, stderr) = host_run(prog, [flag, cmdline.clone()], root)
+    // Clamp before the ns multiply so a huge budget cannot wrap.
+    let budget_secs = if timeout_secs > 86400 { 86400 } else { timeout_secs }
+    let (code, stdout, stderr) = host_run(
+        prog, [flag, cmdline.clone()], root, budget_secs * 1000000000)
+    if code == -2 {
+        return (-2, "[timed out after ${budget_secs}s — command killed; output before the kill is not shown]")
+    }
     let combined = stdout.clone()
     if !stderr.is_empty() {
         if !combined.is_empty() && !combined.ends_with("\n") { combined.push("\n") }
@@ -278,7 +305,7 @@ pub fn git_empty_tree(object_format: str) -> str {
 /// workspace you trust.
 priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process } {
     let args: Vec<str> = ["-C", root.clone()]
-    let (vcode, version, _) = host_run("git", ["--version"], "")
+    let (vcode, version, _) = host_run("git", ["--version"], "", HOST_GIT_TIMEOUT_NS)
     if vcode == 0 && git_version_supports_attr_source(version) {
         // Object-format probe: reads repo config only, selects no
         // attributes and runs no repo program (fsmonitor off).
@@ -287,6 +314,7 @@ priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process } {
             ["-C", root.clone(), "-c", "core.fsmonitor=",
              "rev-parse", "--show-object-format"],
             root,
+            HOST_GIT_TIMEOUT_NS,
         )
         let empty_tree = if fcode == 0 {
             git_empty_tree(format)
@@ -317,7 +345,7 @@ pub fn git_status(root: str) -> str needs { std.sys.Process } {
     args.push("--porcelain=v1")
     args.push("--branch")
     args.push("--ignore-submodules=all")
-    let (code, stdout, _) = host_run("git", args, root)
+    let (code, stdout, _) = host_run("git", args, root, HOST_GIT_TIMEOUT_NS)
     if code != 0 { return "" }
     host_cap(stdout, HOST_OUTPUT_CAP)
 }
@@ -339,7 +367,7 @@ pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process } {
     args.push("--ignore-submodules=all")
     args.push("--")
     if !rel.is_empty() { args.push(rel.clone()) }
-    let (code, stdout, _) = host_run("git", args, root)
+    let (code, stdout, _) = host_run("git", args, root, HOST_GIT_TIMEOUT_NS)
     if code != 0 { return "" }
     host_cap(stdout, HOST_DIFF_CAP)
 }
@@ -468,7 +496,7 @@ pub fn agent_ask(
         "--",
         url,
     ]
-    let (code, stdout, _) = host_run("curl", args, "")
+    let (code, stdout, _) = host_run("curl", args, "", HOST_AGENT_TIMEOUT_NS)
     std.sys.Fs.remove(body_path) ?? ()
     std.sys.Fs.remove(cfg_path) ?? ()
     if code == 63 || stdout.len() > 4194304 {
@@ -750,12 +778,22 @@ priv fn host_norm(p: str) -> str {
 
 /// Run a program directly (no shell), capturing stdout/stderr separately.
 /// Returns (exit code, stdout, stderr); exit code -1 = could not start,
-/// 128+signal = killed by signal. `cwd` "" means inherit.
-priv fn host_run(prog: str, args: Vec<str>, cwd: str) -> (i64, str, str) needs { std.sys.Process } {
+/// -2 = timeout_ns budget expired and the child was killed (captured
+/// output is discarded by the runtime on timeout), 128+signal =
+/// killed by signal. `cwd` "" means inherit; timeout_ns 0 = no budget.
+priv fn host_run(
+    prog: str,
+    args: Vec<str>,
+    cwd: str,
+    timeout_ns: u64,
+) -> (i64, str, str) needs { std.sys.Process } {
     let cmd = std.sys.command(prog)
     cmd.args = args.clone()
     cmd.cwd = cwd.clone()
-    let ran = try { std.sys.Process.run_status(cmd)? } catch { _ => return (-1, "", "") }
+    cmd.timeout_ns = timeout_ns
+    let ran = try { std.sys.Process.run_status(cmd)? } catch {
+        e => return (if e.kind is .TimedOut { -2 } else { -1 }, "", "")
+    }
     let code = match ran.status {
         .Code { code } => code.to_i64()
         .Signal { number } => 128 + number.to_i64()

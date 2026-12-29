@@ -54,9 +54,8 @@ API is shaped so the shell could swap renderers.
 
 - `core/` — package `vein.core`, `caps: []`. Pure logic, headless tests:
   buffer/edit ops + undo, file-tree model, find-in-file helpers,
-  workspace search core (`search.blood`, 15 tests — core-ready, **not yet
-  wired into the UI**; there is no find-in-files feature in the v0.1
-  shell), fuzzy match, syntax
+  workspace search core (`search.blood`, 15 tests — wired into the
+  shell's find-in-files panel on the v0.2 branch), fuzzy match, syntax
   lexer (spans), unified-diff generation + patch apply/reject, path-traversal
   guard, agent config parsing, OpenAI-compatible request building + response
   parsing, branding constants.
@@ -204,17 +203,36 @@ API is shaped so the shell could swap renderers.
 
 ## Known v0.1 limits (honest list)
 
-- **No find-in-files UI.** `core/search.blood` (workspace search/replace
-  core, 15 tests) is core-ready but not wired into the shell; v0.1 has
-  find-in-file only.
+- **Find-in-files UI wired** (v0.2 branch): Ctrl/Cmd+Shift+F panel over
+  `core/search.blood`; bounded walk (2000 files / 32 MiB read budget,
+  truncation reported), dirty buffers searched instead of disk,
+  case/whole-word toggles, click a hit to open + select it. Results
+  are from the last explicit search, not live-updated.
 - **No editor clipboard.** Copy/paste works in text fields; the editor
-  surface itself has no clipboard integration yet.
-- **No dirty-quit guard.** Closing a dirty tab asks, but quitting the
-  app with unsaved changes does not warn — unsaved work can be lost.
-- **Synchronous agent and run panel.** The agent call blocks the UI
-  until the reply lands or the 120s curl timeout fires; run-panel /
-  approved commands likewise block, with no timeout — a hanging command
-  freezes the UI. No streaming, no async cancellation in v0.1.
+  surface has none. Upstream evidence (0.0.23): `ui.Effect`
+  (`pkg/ui/app.blood`) has no clipboard variant, `ui.run` /
+  `Window.run_with` callbacks receive no `Window`, and the only API
+  is `Window.clipboard_read/write` (`pkg/ui/window/core.blood`),
+  which needs that handle. Owning the event loop
+  (`Window.open` + `poll_inputs_with` + `Scene.step_host_with`)
+  could reach it, but replaces the tested `ui.run` loop with a
+  hand-rolled one that cannot be exercised headless — not landed
+  blind.
+- **Dirty-quit guard, partial.** Closing a dirty tab asks, and
+  Ctrl/Cmd+Q / palette Quit now ask too (save-all & quit, discard,
+  keep editing; a failed save-all stays open). The window close
+  button still does not warn: `ui.run` / `Window.run_with` have no
+  close-request/on-quit hook and `EV_QUIT` ends the loop with state
+  moved in, so unsaved work can still be lost that way.
+- **Synchronous agent and run panel, with deadlines.** The agent call
+  blocks the UI until the reply lands or the 120s curl timeout
+  fires; run-panel / approved commands block but are killed at a
+  60s deadline (`std.sys.Command.timeout_ns`; exit code -2 in the
+  panel, output before the kill is discarded by the runtime), git
+  calls at 30s. No streaming and no mid-run cancel button: async
+  execution needs a result channel back into shell state that
+  `ui.run` does not provide (no inbox; linear thread/child handles
+  do not fit the by-value `State` draw/update shape).
 
 ### Security residuals (known, accepted for 0.1.0-dev only)
 

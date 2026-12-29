@@ -19,8 +19,8 @@ Scope (matches architecture.md):
   public accessor), so an IDE built on it could not save files.
 - **Workspace basics:** open a folder, file tree, tabs, open/edit/save
   with dirty state, find in file, fuzzy file open (command palette).
-  Find-in-files is **not** in the v0.1 shell: `core/search.blood`
-  (15 tests) is core-ready, UI wiring pending.
+  Find-in-files landed in v0.2 over `core/search.blood`
+  (Ctrl/Cmd+Shift+F).
 - **Syntax highlighting:** line-local lexer spans (generic + common
   languages by extension). Block comments/strings across lines are a
   known v0.1 limit.
@@ -45,11 +45,12 @@ Scope (matches architecture.md):
   v0.1**.
 - **Run panel:** executes exactly what the user typed, starting in the
   workspace directory (cwd only, not confined — see above), showing
-  stdout/stderr/exit code. Synchronous, no timeout: a hanging command
-  freezes the UI. A command runner, not a PTY terminal.
-- **Known v0.1 limits:** no find-in-files UI (core-ready only), no
-  editor clipboard (text fields only), no dirty-quit guard (quitting
-  with unsaved changes does not warn), synchronous agent/run (above).
+  stdout/stderr/exit code. Synchronous; v0.2 adds a 60s deadline
+  (git 30s) so a hanging command is killed. A command runner, not a
+  PTY terminal.
+- **Known limits:** find-in-files UI and dirty-quit guard landed in
+  v0.2; still no editor clipboard (text fields only), synchronous
+  agent/run (above).
   See architecture.md.
 - **Git panel:** status/diff basics via the system `git` (read-mostly;
   mutations stay explicit user actions).
@@ -72,9 +73,13 @@ architecture.md intact.
 ## v0.2+ — candidates, roughly in order
 
 - **Wire up what v0.1 lacks:** find-in-files UI over the existing
-  `core/search.blood`, editor clipboard, dirty-quit guard, and
-  async agent/run execution with timeout + cancellation (so the UI
-  stops freezing for up to 120s per agent call).
+  `core/search.blood` (landed on the v0.2 branch), run-command
+  deadline (landed: 60s kill; git 30s), dirty-quit guard for
+  Ctrl/Cmd+Q + palette Quit (landed; window-close veto waits on an
+  upstream close-request hook), editor clipboard (waits on upstream
+  `ui` exposing clipboard to `ui.run` callbacks), and async
+  agent/run execution with mid-run cancellation (so the UI stops
+  freezing for up to 120s per agent call).
 - **Streaming agent responses** via Blood `http` SSE / `ui.inbox` once
   the upstream http/tls stack is auditable enough to replace the curl
   transport (or alongside it). Token-by-token prose; edit proposals
