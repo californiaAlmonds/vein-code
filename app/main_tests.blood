@@ -38,6 +38,22 @@ priv fn maintest_binary(root: str, rel_dir: str, name: str)
     assert (std.sys.Fs.read_text("$root/$rel_dir/$name") ?? "") == "a\0b"
 }
 
+/// Hermetic git repo setup: runner global/system git config,
+/// templates, and hooks must not leak into tests (a hostile or
+/// merely unusual runner config made `git init` exit 1 on Linux
+/// CI while the same setup passed locally). POSIX pins config
+/// files to /dev/null and hooks off; cmd.exe has no VAR=val
+/// prefix, so Windows keeps plain git (it passed CI as-is).
+priv fn maintest_git_init(root: str) -> bool needs { std.sys.Process } {
+    let cmd = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath NUL"
+    } else {
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --template= && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath /dev/null"
+    }
+    let (code, _) = run_command(root, cmd)
+    code == 0
+}
+
 priv fn maintest_render(s: State) {
     let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
     let sh = ui.FakeShell {}
@@ -607,4 +623,424 @@ test "main: capture bounds self-symlink branching, deep legit path ok" {
             == "deeper\n"
         t.close()?
     }
+}
+
+test "main: workspace switch clears proposal, base, and armed confirm" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let ws1 = t.path()
+        std.sys.Fs.make_dir_all("$ws1/other") ?? ()
+        assert write_file(ws1, ".env", "SECRET=1\n")
+        let s = State { root: ws1.clone(), workspace_input: ws1.clone() }
+        // Sensitive proposal in ws1, Apply armed by the first click.
+        s.agent.has_proposal = true
+        s.agent.proposal = vein.core.Proposal {
+            has_edit: true, path: ".env", new_text: "SECRET=2\n",
+        }
+        capture_proposal_base(mut s)
+        agent_apply_flow(mut s)
+        assert s.proposal_sensitive_armed
+        assert s.proposal_base_path == ".env"
+        agent_panel_note(mut s.agent, "transcript from ws1")
+        s.agent_context_armed_path = ".env"
+        // Switch workspace: nothing agent-shaped may survive.
+        s.workspace_input = "$ws1/other"
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenWorkspace, move cmds)
+        assert s.root == "$ws1/other"
+        assert !s.agent.has_proposal
+        assert !s.agent.proposal.has_edit
+        assert s.agent.turns.is_empty()
+        assert s.agent.diff_text.is_empty()
+        assert s.agent.diff_stats.is_empty()
+        assert s.proposal_base_path.is_empty()
+        assert s.proposal_base.is_empty()
+        assert !s.proposal_base_known
+        assert !s.proposal_disk_known
+        assert !s.proposal_sensitive_armed
+        assert s.agent_context_armed_path.is_empty()
+        // Apply after the switch is a no-op: no .env appears in ws2,
+        // ws1's .env is untouched.
+        agent_apply_flow(mut s)
+        assert read_file(s.root, ".env").is_none()
+        assert (read_file(ws1, ".env") ?? "") == "SECRET=1\n"
+        t.close()?
+    }
+}
+
+test "main: sensitive open file needs a second Send before context ships" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert write_file(root, ".env", "SECRET=1\n")
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.tabs.push(Tab {
+            path: ".env",
+            buf: vein.core.Buffer.from_text("SECRET=1\n"),
+        })
+        // Empty input never arms (and disarms): an armed confirm
+        // must not be rideable by a later, different ask.
+        s.agent.input = "   "
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .Agent(.Send), move cmds)
+        assert s.agent_context_armed_path.is_empty()
+        assert s.agent.turns.is_empty()
+        assert !s.agent.busy
+
+        s.agent.input = "what does this do?"
+        // First Send: armed + warned, input preserved, nothing sent
+        // (no "you" turn, panel not busy).
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .Agent(.Send), move cmds)
+        assert s.agent_context_armed_path == ".env"
+        assert s.agent_context_armed_ask == "what does this do?"
+        assert s.agent_context_armed_text == "SECRET=1\n"
+        assert s.status.contains("Sensitive file .env")
+        assert s.agent.input == "what does this do?"
+        assert s.agent.turns.len() == 1
+        assert s.agent.turns[0].role == "system"
+        assert !s.agent.busy
+
+        // Ask change disarms; the next Send re-arms instead of
+        // sending under the old confirm.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .Agent(.InputChanged { text: "different ask" }), move cmds)
+        assert s.agent_context_armed_path.is_empty()
+        assert !agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_ask == "different ask"
+
+        // Editing the file disarms (EditorText path).
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EditorText { text: "X" }, move cmds)
+        assert s.agent_context_armed_path.is_empty()
+        assert s.tabs[0].buf.text() == "XSECRET=1\n"
+        assert !agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_text == "XSECRET=1\n"
+        // Even a mutation that bypasses the disarm call sites is
+        // caught by the armed-text snapshot: gate re-arms, no send.
+        s.tabs[0].buf.insert("Y")
+        assert !agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_text == "XYSECRET=1\n"
+
+        // Tab switch disarms, switching back does not revive it.
+        s.tabs.push(Tab {
+            path: "main.py",
+            buf: vein.core.Buffer.from_text("x = 1\n"),
+        })
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TabClick { ix: 1 }, move cmds)
+        assert s.agent_context_armed_path.is_empty()
+        // A non-sensitive file never arms.
+        assert agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_path.is_empty()
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TabClick { ix: 0 }, move cmds)
+        assert s.agent_context_armed_path.is_empty()
+
+        // Panel Clear disarms.
+        assert !agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_path == ".env"
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .Agent(.Clear), move cmds)
+        assert s.agent_context_armed_path.is_empty()
+        s.agent.input = "different ask"
+
+        // Second Send on the exact armed context proceeds. Driven
+        // through the gate + panel + flow with an EMPTY config, so
+        // no endpoint is contacted whatever this machine has
+        // configured: the ask is consumed, the reply is the local
+        // "not configured" note, and the confirm is spent.
+        assert !agent_context_send_allowed(mut s)
+        assert agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_path.is_empty()
+        let action = agent_panel_handle(mut s.agent, .Send)
+        match move action {
+            .Send { ask } => {
+                assert ask == "different ask"
+                agent_send_flow_with_config(mut s, ask, vein.core.AgentConfig {})
+            }
+            _ => assert false
+        }
+        assert s.agent.input.is_empty()
+        assert !s.agent.busy
+        // Arm warning (system) + ask (you) + local not-configured
+        // note (system); nothing reached a network endpoint.
+        assert s.agent.turns.len() == 3
+        assert s.agent.turns[1].role == "you"
+        assert s.agent.turns[2].text.contains("not configured")
+
+        // Closing the sensitive tab disarms too.
+        s.agent.input = "again?"
+        assert !agent_context_send_allowed(mut s)
+        assert s.agent_context_armed_path == ".env"
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TabClose { ix: 0 }, move cmds)
+        // Dirty buffer: close asks first; confirm the discard.
+        if s.confirm_close >= 0 {
+            let cmds = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ConfirmClose, move cmds)
+        }
+        assert s.agent_context_armed_path.is_empty()
+        assert s.tabs.len() == 1
+        t.close()?
+    }
+}
+
+test "main: tab labels disambiguate duplicates, find grammar, git paths" {
+    let s = State { root: ".", workspace_input: "." }
+    s.tabs.push(Tab { path: "src/main.py", buf: vein.core.Buffer.from_text("a") })
+    s.tabs.push(Tab { path: "tests/main.py", buf: vein.core.Buffer.from_text("b") })
+    s.tabs.push(Tab { path: "util.py", buf: vein.core.Buffer.from_text("c") })
+    assert tab_label(s, 0) == "src/main.py"
+    assert tab_label(s, 1) == "tests/main.py"
+    assert tab_label(s, 2) == "util.py"
+    assert parent_dir_name("a/b/c.txt") == "b"
+    assert parent_dir_name("c.txt") == ""
+    assert workspace_label("/tmp/vein-ws2") == "vein-ws2"
+    assert workspace_label(".") == "."
+    assert find_count_label(0) == "0 matches"
+    assert find_count_label(1) == "1 match"
+    assert find_count_label(2) == "2 matches"
+    assert git_change_path(" M src/main.py") == "src/main.py"
+    assert git_change_path("?? new.txt") == "new.txt"
+    assert git_change_path("R  old.py -> new.py") == "new.py"
+    assert git_change_path("## main...origin/main") == ""
+    assert git_change_path(" M \"quoted name.txt\"") == ""
+    assert git_change_path("") == ""
+    assert comment_prefix("a.py") == "#"
+    assert comment_prefix("a.sh") == "#"
+    assert comment_prefix("a.blood") == "//"
+    assert comment_prefix("a.rs") == "//"
+    assert comment_prefix("a.sql") == "--"
+    assert comment_prefix("Dockerfile") == "#"
+    assert comment_prefix(".gitignore") == "#"
+    // Unknown syntax: no-op token, never a guessed "//".
+    assert comment_prefix("a.json") == ""
+    assert comment_prefix("a.css") == ""
+    assert comment_prefix("a.txt") == ""
+    assert comment_prefix("LICENSE") == ""
+    // Deeper duplicate: parent alone collides, grow the suffix.
+    let deep = State { root: ".", workspace_input: "." }
+    deep.tabs.push(Tab { path: "a/src/main.py", buf: vein.core.Buffer.from_text("a") })
+    deep.tabs.push(Tab { path: "b/src/main.py", buf: vein.core.Buffer.from_text("b") })
+    deep.tabs.push(Tab { path: "a/src/util.py", buf: vein.core.Buffer.from_text("c") })
+    assert tab_label(deep, 0) == "a/src/main.py"
+    assert tab_label(deep, 1) == "b/src/main.py"
+    assert tab_label(deep, 2) == "util.py"
+    assert diff_stats_label("a\nb\n", "a\nB\nc\n") == "+2 -1"
+    assert diff_stats_label("same\n", "same\n") == "+0 -0"
+}
+
+test "main: cycle tab, toggle comment, run history and clear" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        s.tabs.push(Tab { path: "a.py", buf: vein.core.Buffer.from_text("x = 1\n") })
+        s.tabs.push(Tab { path: "b.py", buf: vein.core.Buffer.from_text("y = 2\n") })
+        s.tabs.push(Tab { path: "c.py", buf: vein.core.Buffer.from_text("z = 3\n") })
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CycleTab { delta: 1 }, move cmds)
+        assert s.active == 1
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CycleTab { delta: -1 }, move cmds)
+        assert s.active == 0
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CycleTab { delta: -1 }, move cmds)
+        assert s.active == 2
+        // Ctrl+/ path: ToggleComment uses the # token for .py.
+        s.active = 0
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleComment, move cmds)
+        assert s.tabs[0].buf.text() == "# x = 1\n"
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleComment, move cmds)
+        assert s.tabs[0].buf.text() == "x = 1\n"
+        // Run history appends; Clear empties.
+        if std.path.host_flavor() != std.path.PathFlavor.Windows {
+            run_into_panel(mut s, "echo first-run")
+            run_into_panel(mut s, "echo second-run")
+            assert s.run_output.contains("first-run")
+            assert s.run_output.contains("second-run")
+            assert s.show_bottom && s.bottom_tab == 0
+            let cmds = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ClearRun, move cmds)
+            assert s.run_output.is_empty()
+        }
+        // ToggleRun opens the run tab, then closes the panel.
+        s.show_bottom = false
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleRun, move cmds)
+        assert s.show_bottom && s.bottom_tab == 0
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleRun, move cmds)
+        assert !s.show_bottom
+        t.close()?
+    }
+}
+
+test "main: git trust gate — no git until explicit GIT panel, resets on switch" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        assert maintest_git_init(root)
+        assert write_file(root, "tracked.txt", "one\n")
+        let (c2, _) = run_command(root, "git add tracked.txt && git commit -qm init")
+        assert c2 == 0
+        std.sys.Fs.make_dir_all("$root/other") ?? ()
+
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        // Startup state: not trusted, nothing refreshed, and even a
+        // direct refresh_git call is a no-op behind the gate.
+        assert !s.git_trusted
+        assert s.git_output.is_empty() && s.branch.is_empty()
+        refresh_git(mut s)
+        assert s.git_output.is_empty() && s.branch.is_empty()
+
+        // Explicitly opening the GIT tab trusts + refreshes.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .BottomTab { ix: 1 }, move cmds)
+        assert s.git_trusted
+        assert s.git_output.starts_with("## ")
+        assert !s.branch.is_empty()
+        assert s.show_bottom && s.bottom_tab == 1
+
+        // Workspace switch resets trust: git does not run in the
+        // new workspace until the user opts in there too.
+        s.workspace_input = "$root/other"
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenWorkspace, move cmds)
+        assert !s.git_trusted
+        assert s.git_output.is_empty() && s.branch.is_empty()
+        assert s.status.contains("git not run yet")
+        refresh_git(mut s)
+        assert s.git_output.is_empty()
+        t.close()?
+    }
+}
+
+test "main: run output history is capped in total, tail kept" {
+    let line = "0123456789abcdefghijklmnopqrstuvwxyz\n"
+    let big = ""
+    for i in 0..20000 { big.push(line) }
+    assert big.len() > RUN_OUTPUT_CAP
+    let capped = cap_run_output(big)
+    assert capped.len() <= RUN_OUTPUT_CAP
+    assert capped.starts_with("[earlier run output trimmed]\n")
+    assert capped.ends_with(line)
+    // Under the cap: untouched.
+    assert cap_run_output("small\n") == "small\n"
+    assert cap_run_output("") == ""
+}
+
+test "main: Ctrl+H focuses find when query empty, replace otherwise" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab { path: "a.py", buf: vein.core.Buffer.from_text("x = 1\n") })
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = handle(mut s, .OpenReplace, move cmds)
+        assert s.find_open
+        let focused = ""
+        cmds.drain(|move e| {
+            match move e {
+                .Focus { key } => {
+                    if key == find_field_id() { focused = "find" }
+                    else if key == replace_field_id() { focused = "replace" }
+                }
+                _ => {}
+            }
+        })
+        assert focused == "find"
+        s.find_query = "x"
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = handle(mut s, .OpenReplace, move cmds)
+        let focused2 = ""
+        cmds.drain(|move e| {
+            match move e {
+                .Focus { key } => {
+                    if key == find_field_id() { focused2 = "find" }
+                    else if key == replace_field_id() { focused2 = "replace" }
+                }
+                _ => {}
+            }
+        })
+        assert focused2 == "replace"
+    }
+}
+
+test "main: expanding an unreadable subdir reports error, stays collapsed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        // Tree row for a directory that does not exist (deleted
+        // after listing, unreadable, ...): expansion must surface
+        // the error instead of opening an empty folder.
+        s.tree.push(vein.core.Entry {
+            name: "gone", path: "gone", is_dir: true, depth: 0, expanded: false,
+        })
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TreeClick { ix: 0 }, move cmds)
+        assert s.status.contains("Could not read folder gone")
+        assert s.tree.len() == 1
+        assert !s.tree[0].expanded
+        t.close()?
+    }
+}
+
+test "main: help toggle and Esc are single-effect transitions" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab { path: "a.py", buf: vein.core.Buffer.from_text("x = 1\n") })
+        // F1 / Ctrl+? path: ToggleHelp opens, ToggleHelp closes.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleHelp, move cmds)
+        assert s.show_help
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleHelp, move cmds)
+        assert !s.show_help
+        // Esc path: EscapeGlobal closes help and nothing else.
+        s.show_help = true
+        s.find_open = true
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EscapeGlobal, move cmds)
+        assert !s.show_help
+        assert s.find_open
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EscapeGlobal, move cmds)
+        assert !s.find_open
+    }
+}
+
+test "main: render welcome, palette, help, agent, find headless" {
+    let s = State { root: "/tmp/ws", workspace_input: "/tmp/ws" }
+    maintest_render(s)
+    s.palette_open = true
+    s.palette_files = ["src/main.py", "tests/main.py"]
+    maintest_render(s)
+    s.palette_open = false
+    s.show_help = true
+    maintest_render(s)
+    s.show_help = false
+    s.show_agent = true
+    s.agent.has_proposal = true
+    s.agent.proposal = vein.core.Proposal {
+        has_edit: true, path: ".env", new_text: "A=2\n",
+    }
+    s.agent.diff_text = "--- a/.env\n+++ b/.env\n-A=1\n+A=2\n"
+    s.agent.diff_stats = "+1 -1"
+    s.agent.sensitive = true
+    maintest_render(s)
+    s.tabs.push(Tab {
+        path: "main.py",
+        buf: vein.core.Buffer.from_text("def greet(name):\n    return name\n"),
+    })
+    s.find_open = true
+    s.find_query = "greet"
+    s.tabs[0].buf.set_caret(0, 4, false)
+    s.tabs[0].buf.set_caret(0, 9, true)
+    s.show_bottom = true
+    s.bottom_tab = 1
+    s.git_output = "## main\n M src/main.py\n?? new.txt\n"
+    maintest_render(s)
 }

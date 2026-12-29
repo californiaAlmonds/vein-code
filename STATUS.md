@@ -40,9 +40,36 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **131 tests pass** (90 core + 41 app), headless.
+- **145 tests pass** (91 core + 54 app), headless.
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
+- v0.1 polish pass (`feat/v0.1-polish`, local, unmerged): editor
+  caret/selection/find backgrounds actually render (highlight
+  segments are wrapped in surface rows — `v.text` paints no
+  background in Blood 0.0.23) with exact segment spacing; Banner A
+  neutral identity (branch mark, no blood-drop glyph, square
+  corners, ghost top-bar buttons); workspace switch clears the
+  agent proposal/base/armed confirm; git never runs on workspace
+  open — the GIT panel is an explicit per-workspace trust opt-in,
+  and that run is hardened (`-c core.fsmonitor=`,
+  `--attr-source=<empty tree>` on git ≥ 2.40 so in-tree
+  .gitattributes cannot select clean/smudge/process filter,
+  diff, or textconv drivers, `-c core.attributesFile=`,
+  `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=all`,
+  `--no-optional-locks`; residuals: `.git/info/attributes` is
+  still consulted and git < 2.40 has no `--attr-source`, so only
+  open the GIT panel in a workspace you trust; filtered files
+  such as LFS pointers may show as modified); sending a sensitive
+  open file (.env, keys) as agent context needs a second Send on
+  the exact armed context (empty input never arms; tab
+  switch/close, file/ask edits, and panel Clear disarm); primary
+  buttons are white on #b92e34 (6.0:1, WCAG AA); help Esc/F1/
+  Ctrl+? are single-handler; diff preview shows +N/-M;
+  Ctrl+Tab / Ctrl+H / Ctrl+` / Ctrl+/ (comment; help moved to
+  Ctrl+?/F1), agent Enter-to-send, duplicate-tab disambiguation,
+  run-output history with Clear, git filename click-to-open.
+  Verified by screenshot under Xvfb + lavapipe (welcome, caret,
+  selection, find, palette, help, agent, run/git panels).
 - Agent transport hardening is in code: HTTPS enforced (plain HTTP
   only for `127.0.0.1`/`localhost` with an exact host boundary,
   userinfo rejected), newlines/control characters rejected in
@@ -72,6 +99,8 @@ guards, and re-review fixes until they pass.
 - No find-in-files UI (workspace search core exists, shell wiring
   pending); find-in-file only.
 - No editor clipboard (text fields only).
+- Run panel renders the last 400 output lines (newest in view);
+  there is no true scroll-to-end or command-history recall yet.
 - No dirty-quit guard: quitting with unsaved changes does not warn.
 - Agent and run panel are synchronous: the UI freezes during a call
   (agent up to the 120s curl timeout; run commands have no timeout).

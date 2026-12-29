@@ -64,6 +64,9 @@ pub struct AgentPanel {
     /// Unified diff of proposal.new_text vs the current file, computed
     /// by main (the panel does not know the buffer). "" = not computed.
     pub diff_text: str = ""
+    /// "+N -M" line stats for the proposed edit, set by main alongside
+    /// diff_text (vein.core.diff_stats). "" = not computed.
+    pub diff_stats: str = ""
     pub status: str = ""
 }
 
@@ -115,6 +118,7 @@ pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction 
                 p.proposal.has_edit = false
                 p.sensitive = false
                 p.diff_text = ""
+    p.diff_stats = ""
                 if !p.proposal.has_command { p.has_proposal = false }
                 p.status = "Edit rejected. Nothing was written."
                 agent_panel_push(mut p, "system", "Proposed edit rejected; nothing was written.")
@@ -140,6 +144,7 @@ pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction 
             p.proposal = vein.core.Proposal {}
             p.sensitive = false
             p.diff_text = ""
+    p.diff_stats = ""
             p.status = ""
             .None
         }
@@ -169,6 +174,7 @@ pub fn agent_panel_on_reply(mut p: AgentPanel, reply: vein.core.AgentReply) {
     // Main sets p.sensitive (and p.diff_text) after this returns.
     p.sensitive = false
     p.diff_text = ""
+    p.diff_stats = ""
     p.status = if p.has_proposal && !p.proposal.valid {
         "Proposal invalid — Apply/Approve disabled. Reject it and ask the agent to re-send."
     } else if p.has_proposal {
@@ -195,6 +201,7 @@ pub fn agent_panel_clear_proposal(mut p: AgentPanel) {
     p.proposal = vein.core.Proposal {}
     p.sensitive = false
     p.diff_text = ""
+    p.diff_stats = ""
 }
 
 /// Draw the panel: transcript, proposal diff preview with Apply/Reject,
@@ -204,7 +211,7 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
     let th = vein_styles(mut v)
     v.col("agent-panel", ui.Box { h: .Fill, gap: 8.0, style: th.panel }) { mut v =>
         v.row("agent-header", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            vein_drop(mut v, "agent-drop", 13.0, 16.0)
+            vein_branch_mark(mut v, "agent-mark", 15.0, 15.0)
             v.text("agent-title", "AGENT", th.label)
             v.text("agent-sub", "proposes, you approve", th.muted)
             v.space()
@@ -212,9 +219,9 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
         }
         v.scroll("agent-transcript", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             if p.turns.len() == 0 {
-                vein_branches(mut v, "agent-veins", 260.0, 110.0)
-                v.text("empty1", "Ask about the open file. The agent proposes edits and", th.muted)
-                v.text("empty2", "commands; nothing is written or run without your click.", th.muted)
+                v.text("empty1", "Ask about the open file. The agent", th.muted)
+                v.text("empty2", "proposes edits and commands; nothing", th.muted)
+                v.text("empty3", "is written or run without your click.", th.muted)
             }
             for i in 0..p.turns.len() {
                 v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
@@ -226,15 +233,20 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
         }
         if p.has_proposal && p.proposal.has_edit {
             v.col("agent-edit", ui.Box { gap: 6.0, style: th.card }) { mut v =>
-                v.text("edit-title", "PROPOSED EDIT", th.label)
+                v.row("edit-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("edit-title", "PROPOSED EDIT", th.label)
+                    if !p.diff_stats.is_empty() {
+                        v.text("edit-stats", p.diff_stats, th.mono_small)
+                    }
+                }
                 v.text("edit-path", p.proposal.path, th.mono)
                 if !p.proposal.valid {
                     agent_panel_warning(mut v, th.remove, "edit-invalid",
-                        "⚠ Invalid proposal — Apply disabled: ${p.proposal.invalid_reason}")
+                        "[!] Invalid proposal — Apply disabled: ${p.proposal.invalid_reason}")
                 }
                 if p.sensitive || vein.core.is_sensitive_path(p.proposal.path) {
                     agent_panel_warning(mut v, th.amber, "edit-sensitive",
-                        "⚠ Sensitive path — Apply will ask for a second click to confirm. Check exactly what this changes before applying.")
+                        "[!] Sensitive path — Apply will ask for a second click to confirm. Check exactly what this changes before applying.")
                 }
                 v.scroll("agent-diff", ui.Box { gap: 1.0 }) { mut v =>
                     if p.diff_text.is_empty() {
@@ -257,7 +269,7 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                 v.text("cmd-title", "PROPOSED COMMAND", th.label)
                 if !p.proposal.valid {
                     agent_panel_warning(mut v, th.remove, "cmd-invalid",
-                        "⚠ Invalid proposal — Approve disabled: ${p.proposal.invalid_reason}")
+                        "[!] Invalid proposal — Approve disabled: ${p.proposal.invalid_reason}")
                 }
                 v.text("cmd-sub", "Runs via shell from the workspace root (not sandboxed), exactly as shown:", th.muted)
                 agent_panel_text_lines(mut v, th, p.proposal.command)
@@ -271,7 +283,7 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
         }
         if !p.status.is_empty() {
             v.row("agent-status-row", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-                v.text("status-dot", "●", th.dirty_dot)
+                v.text("status-dot", "●", th.dot_other)
                 v.text("status", p.status, th.muted)
             }
         }
@@ -283,8 +295,9 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                 ui.FieldSpec {},
                 { move text => AgentMsg.InputChanged { text } },
             )
+            v.on_key(.Enter, ui.Mods {}, .Send)
             v.button_styled("agent-send",
-                if p.busy { "Working..." } else { "Send →" }, th.primary_btn, .Send)
+                if p.busy { "Working..." } else { "Send →" }, th.secondary_btn, .Send)
         }
     }
 }

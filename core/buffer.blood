@@ -471,6 +471,71 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
 /// All non-overlapping occurrences of `needle` as (line, byte-column),
 /// case-sensitive. Empty needle matches nothing. A needle containing "\n"
 /// matches across lines and reports its starting position.
+/// Toggle line comments over the selection (or the caret line when
+/// nothing is selected). `prefix` is the comment token ("//", "#").
+/// If every non-blank line in range is already commented (token after
+/// the indent), the token — plus one following space — is removed;
+/// otherwise `prefix + " "` is inserted at each non-blank line's
+/// first non-space column. Blank lines are skipped both ways. One
+/// undo step; caret/selection lines are preserved (columns clamped).
+pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) {
+    if prefix.is_empty() { return }
+    let range = buf_range(b)
+    let (first, last) = if range is .Some(r) {
+        // A selection ending at column 0 does not touch that line.
+        let end_line = if r.1.1 == 0 && r.1.0 > r.0.0 { r.1.0 - 1 } else { r.1.0 }
+        (r.0.0, end_line)
+    } else {
+        (b.caret_line, b.caret_line)
+    }
+    let all_commented = true
+    let any_content = false
+    for i in first..last + 1 {
+        let line = b.lines[i]
+        let indent = buf_indent_of(line)
+        if indent >= line.len { continue }
+        any_content = true
+        if !line[indent..line.len].starts_with(prefix) { all_commented = false }
+    }
+    if !any_content { return }
+    buf_push_undo(mut b)
+    for i in first..last + 1 {
+        let line = b.lines[i].clone()
+        let indent = buf_indent_of(line)
+        if indent >= line.len { continue }
+        if all_commented {
+            let rest = line[indent + prefix.len..line.len].clone()
+            let rest = if rest.starts_with(" ") { rest[1..rest.len].clone() } else { rest }
+            let out = line[0..indent].clone()
+            out.push(rest)
+            b.lines[i] = move out
+        } else {
+            let out = line[0..indent].clone()
+            out.push(prefix)
+            out.push(" ")
+            out.push(line[indent..line.len])
+            b.lines[i] = move out
+        }
+    }
+    // Keep caret/anchor on their lines, clamped to the new lengths.
+    let caret = buf_clamp_pos(b.lines, b.caret_line, b.caret_col)
+    b.caret_line = caret.0
+    b.caret_col = caret.1
+    if b.has_anchor {
+        let anchor = buf_clamp_pos(b.lines, b.anchor_line, b.anchor_col)
+        b.anchor_line = anchor.0
+        b.anchor_col = anchor.1
+    }
+    b.goal_col = b.caret_col
+}
+
+/// Byte column of the first non-space/tab byte (line.len when blank).
+priv fn buf_indent_of(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    i
+}
+
 pub fn Buffer.find_all(b: Buffer, needle: str) -> Vec<(u64, u64)> {
     let hits: Vec<(u64, u64)> = []
     if needle.len == 0 { return hits }
@@ -759,4 +824,40 @@ test "buffer: unicode caret never splits a character" {
     let hits = d.find_all("héllo")
     assert hits.len() == 2
     assert hits[1].1 == 7
+}
+
+test "buffer: toggle_comment comments, uncomments, one undo step" {
+    let buf = Buffer.from_text("let x = 1\n    let y = 2\n\nlet z = 3\n")
+    buf.set_caret(0, 3, false)
+    buf.toggle_comment("//")
+    assert buf.text() == "// let x = 1\n    let y = 2\n\nlet z = 3\n"
+    buf.toggle_comment("//")
+    assert buf.text() == "let x = 1\n    let y = 2\n\nlet z = 3\n"
+    // Selection over lines 0-2 (ending at col 0 of line 3): blank
+    // line skipped, indent preserved.
+    buf.set_caret(0, 0, false)
+    buf.set_caret(3, 0, true)
+    buf.toggle_comment("#")
+    assert buf.text() == "# let x = 1\n    # let y = 2\n\nlet z = 3\n"
+    // One undo restores the whole toggle.
+    assert buf.undo()
+    assert buf.text() == "let x = 1\n    let y = 2\n\nlet z = 3\n"
+    assert buf.redo()
+    // Fully-commented range uncomments.
+    buf.set_caret(0, 0, false)
+    buf.set_caret(1, 13, true)
+    buf.toggle_comment("#")
+    assert buf.text() == "let x = 1\n    let y = 2\n\nlet z = 3\n"
+    // Mixed range (one commented, one not) comments everything.
+    buf.set_caret(0, 0, false)
+    buf.toggle_comment("#")
+    buf.set_caret(0, 0, false)
+    buf.set_caret(1, 13, true)
+    buf.toggle_comment("#")
+    assert buf.text() == "# # let x = 1\n    # let y = 2\n\nlet z = 3\n"
+    // Blank-only line is a no-op (no undo entry).
+    let buf2 = Buffer.from_text("   \n")
+    buf2.toggle_comment("//")
+    assert buf2.text() == "   \n"
+    assert !buf2.undo()
 }

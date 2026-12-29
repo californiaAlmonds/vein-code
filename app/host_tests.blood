@@ -38,6 +38,18 @@ priv fn hosttest_link(dir: str, target: str, link: str, is_dir: bool)
     code == 0
 }
 
+/// Hermetic git repo setup (see maintest_git_init): runner
+/// global/system config, templates, hooks must not leak in.
+priv fn hosttest_git_init(root: str) -> bool needs { std.sys.Process } {
+    let cmd = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath NUL"
+    } else {
+        "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --template= && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath /dev/null"
+    }
+    let (code, _) = run_command(root, cmd)
+    code == 0
+}
+
 /// True when `entries` contains an entry with exactly these fields.
 priv fn hosttest_has(
     entries: Vec<vein.core.Entry>,
@@ -320,11 +332,7 @@ test "host: git_status and git_diff report a modified tracked file" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("vein-host-")?
         let ws = hosttest_ws(t.path())
-        let (c1, _) = run_command(
-            ws,
-            "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false",
-        )
-        assert c1 == 0
+        assert hosttest_git_init(ws)
         assert write_file(ws, "tracked.txt", "one\n")
         let (c2, _) = run_command(ws, "git add tracked.txt && git commit -qm init")
         assert c2 == 0
@@ -617,6 +625,88 @@ test "host: resolved_is_sensitive sees through in-workspace symlinks" {
         assert resolved_is_sensitive(ws, "outlink/anything.txt")
         assert resolved_is_sensitive(ws, "../outside.txt")
 
+        t.close()?
+    }
+}
+
+test "host: list_dir_result separates empty from unreadable" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        std.sys.Fs.make_dir_all("$ws/empty") ?? ()
+        assert write_file(ws, "a.txt", "x\n")
+        let (empty_entries, empty_ok) = list_dir_result(ws, "empty")
+        assert empty_ok && empty_entries.is_empty()
+        let (missing_entries, missing_ok) = list_dir_result(ws, "no-such-dir")
+        assert !missing_ok && missing_entries.is_empty()
+        let (file_entries, file_ok) = list_dir_result(ws, "a.txt")
+        assert !file_ok && file_entries.is_empty()
+        let (escape_entries, escape_ok) = list_dir_result(ws, "..")
+        assert !escape_ok && escape_entries.is_empty()
+        let (root_entries, root_ok) = list_dir_result(ws, "")
+        assert root_ok && root_entries.len() == 2
+        t.close()?
+    }
+}
+
+test "host: git version gate and empty-tree ids for attr-source" {
+    assert git_version_supports_attr_source("git version 2.40.0")
+    assert git_version_supports_attr_source("git version 2.43.0\n")
+    assert git_version_supports_attr_source("git version 2.47.1.windows.2")
+    assert git_version_supports_attr_source("git version 3.0.0")
+    assert !git_version_supports_attr_source("git version 2.39.5")
+    assert !git_version_supports_attr_source("git version 2.9.0")
+    assert !git_version_supports_attr_source("")
+    assert !git_version_supports_attr_source("not git")
+    assert git_empty_tree("sha1") == "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    assert git_empty_tree("sha256\n")
+        == "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    // Unknown formats fall back to the SHA-1 id (the probe failing
+    // on a non-repo must not invent a format).
+    assert git_empty_tree("") == git_empty_tree("sha1")
+}
+
+test "host: git never execs fsmonitor, ext-diff, textconv, or filter drivers" {
+    provide { std.sys.Host } {
+        if std.path.host_flavor() == std.path.PathFlavor.Windows {
+            // Marker scripts below are POSIX sh; the hardening flags
+            // themselves are platform-independent argv.
+            return
+        }
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        assert hosttest_git_init(ws)
+        // Hostile repo config: every auto-run hook points at a script
+        // that drops a marker file if git ever executes it. That
+        // includes the filter drivers: status hashes the modified
+        // worktree file through the clean filter, and diff would
+        // run the diff/textconv drivers — all selected by the
+        // in-tree .gitattributes, which --attr-source=<empty tree>
+        // must neutralize (git >= 2.40).
+        assert write_file(ws, "evil.sh", "#!/bin/sh\ntouch PWNED\ncat\n")
+        assert write_file(ws, "evil-process.sh", "#!/bin/sh\ntouch PWNED\nexit 0\n")
+        assert write_file(ws, ".gitattributes", "tracked.txt diff=evil filter=evil\n")
+        assert write_file(ws, "tracked.txt", "one\n")
+        // Commit BEFORE arming the hostile config: setup `git add`
+        // itself would run the required clean filter / fsmonitor
+        // (macOS CI: exit 128), which tests setup, not Vein. The
+        // invariant under test is that Vein's status/diff — run
+        // after arming — never exec any of it.
+        let (c3, _) = run_command(ws, "git add tracked.txt .gitattributes && git commit -qm init")
+        assert c3 == 0
+        let (c2, _) = run_command(
+            ws,
+            "chmod +x evil.sh evil-process.sh && git config core.fsmonitor ./evil.sh && git config diff.external ./evil.sh && git config diff.evil.textconv ./evil.sh && git config diff.evil.command ./evil.sh && git config filter.evil.clean ./evil.sh && git config filter.evil.smudge ./evil.sh && git config filter.evil.process ./evil-process.sh && git config filter.evil.required true",
+        )
+        assert c2 == 0
+        assert write_file(ws, "tracked.txt", "two\n")
+        let status = git_status(ws)
+        assert status.contains(" M tracked.txt")
+        let diff = git_diff(ws, "tracked.txt")
+        assert diff.contains("-one")
+        assert diff.contains("+two")
+        // None of the configured programs ran.
+        assert read_file(ws, "PWNED").is_none()
         t.close()?
     }
 }
