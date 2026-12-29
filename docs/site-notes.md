@@ -73,9 +73,8 @@ benchmarks, user counts, testimonials, or download claims.
     the control. Only Vein's own file writes are workspace-guarded —
     keep that distinction sharp; a bare "workspace confinement"
     heading must say which half it means.
-  - No find-in-files feature in the v0.1 shell (`core/search.blood`
-    is core-ready, UI pending), no editor clipboard, no dirty-quit
-    guard, no streaming; agent/run are synchronous (UI freezes, agent
+  - Find-in-files and dirty-quit guard landed in v0.2; no editor
+    clipboard, no streaming; agent/run are synchronous (UI freezes, agent
     up to 120s). Don't imply any of these exist.
   - Version is `0.1.0-dev` until v0.1 actually releases; no bare
     "0.1.0" release implication.
