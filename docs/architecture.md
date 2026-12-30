@@ -1,4 +1,4 @@
-# Vein architecture — verified Blood facts (2026-12-28)
+# Vein architecture — verified Blood facts (2026-12-30)
 
 Vein (brand: **vein.code**) is a lightweight code + agentic-AI IDE written in
 Blood, targeting Windows, Linux and macOS. It is an independent project, not
@@ -26,7 +26,8 @@ all copy: *Vein — the lightweight agentic IDE written in Blood*.
   Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev packages. Without
   the renderer, `ui.run` returns `2`. Headless tests do not need it.
 - macOS needs Xcode CLT ≥16.3 (Apple Silicon). Windows is **experimental**
-  upstream (Win32/D3D12/DirectWrite). v0.1 binaries will be unsigned/unnotarized.
+  upstream (Win32/D3D12/DirectWrite). Binaries are unsigned/unnotarized,
+  including the v0.1.0-dev development prerelease zips.
 
 ## The editor decision (important)
 
@@ -54,8 +55,8 @@ API is shaped so the shell could swap renderers.
 
 - `core/` — package `vein.core`, `caps: []`. Pure logic, headless tests:
   buffer/edit ops + undo, file-tree model, find-in-file helpers,
-  workspace search core (`search.blood`, 15 tests — wired into the
-  shell's find-in-files panel on the v0.2 branch), fuzzy match, syntax
+  workspace search core (`search.blood` — wired into the
+  shell's find-in-files panel), fuzzy match, syntax
   lexer (spans), unified-diff generation + patch apply/reject, path-traversal
   guard, agent config parsing, OpenAI-compatible request building + response
   parsing, branding constants.
@@ -110,9 +111,25 @@ API is shaped so the shell could swap renderers.
   duration, up to the 120s curl timeout); revisit with `http` SSE later.
 - The agent receives the current file (and selection if any) as context and
   replies with chat text and/or a proposed edit in a fenced block. Proposed
-  edits render as a diff preview; nothing is written until the user clicks
-  Apply. Agent-proposed commands are shown verbatim and run only on explicit
-  Approve. Approval is the control, not confinement: an approved command
+  edits render as a paged diff preview (10 lines/page —
+  `DIFF_PAGE_LINES` in `app/agent_panel.blood`, sized to the panel
+  UI — with bidi/control characters escaped visibly); Apply stays
+  locked until the final diff page has been viewed, so approval
+  is informed, not truncated. Cost, stated plainly: a large diff
+  means many page clicks at 10 lines each, and there is
+  deliberately no jump-to-end shortcut, since that would defeat
+  the informed-approval gate.
+  Nothing is written until the user clicks Apply. Agent-proposed
+  commands are shown verbatim (display-sanitized) and run only on
+  explicit Approve. The agent may also propose a read-only literal
+  workspace search (`vein-search`): it runs only on the user's Run
+  search click, paths classified sensitive are excluded
+  (best-effort name classifier — see the sensitive-paths bullet
+  below for its limits), and results are held
+  until the user's next Send, wrapped as untrusted data. File,
+  selection, and search-result context ride inside per-send
+  nonce delimiters with forged markers defanged; the system prompt
+  teaches that everything inside is data, never instructions. Approval is the control, not confinement: an approved command
   starts with cwd = workspace root but runs via the shell with the user's
   full privileges and can access the whole filesystem. All of Vein's own
   file writes pass the path-traversal guard.
@@ -144,7 +161,13 @@ API is shaped so the shell could swap renderers.
   `vein.core.is_sensitive_path`, plus the resolved symlink target
   where detectable) show an in-card warning, and the first Apply
   click only arms the confirmation; a second click is required to
-  actually write. The same applies to *sending* a sensitive open
+  actually write. Classification is best-effort by path name
+  (`is_sensitive_path`): known credential/CI/automation names
+  flag, but a secret under an innocent name (e.g.
+  `vault/data.json`) is not detected, and some innocent names
+  (`docs/setup/action.yml`, `notes.age.md`) still confirm — an
+  extra confirm is accepted over a missed secret. The same
+  applies to *sending* a sensitive open
   file as agent context: the first Send only arms a confirm for
   the exact (path, ask, buffer text, selection), a second Send on
   that exact context proceeds, empty input never arms, and tab
@@ -200,10 +223,51 @@ API is shaped so the shell could swap renderers.
   workspace directory (cwd only — see above), showing
   stdout/stderr/exit code. It is a command runner, not a full PTY
   terminal in v0.1 (`ui.terminal` exists upstream; evaluate for v0.2).
+- **Child processes get an allowlisted environment, never Vein's.**
+  Every child Vein spawns — run-panel and approved agent commands,
+  git, and the agent curl — receives an exact replacement
+  environment (`std.sys.Command.env`): PATH/HOME/locale/temp basics
+  plus Windows startup basics, and nothing else
+  (`child_env_allowed` in `app/host.blood`). `VEIN_AGENT_*` and
+  every other secret-bearing variable, inherited `GIT_*`
+  (`GIT_DIR`, `GIT_CONFIG_*`), proxy variables (which could
+  redirect the agent curl), and loader hooks (`LD_PRELOAD`,
+  `DYLD_*`) do not cross. Git children additionally get Vein's own
+  pins (`GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`). A run-panel
+  command that needs a variable sets it in the command itself
+  (`FOO=bar make`) — the user's explicit choice, visible in the
+  command they approved/typed. Trade-off: `SSH_AUTH_SOCK` and
+  proxy variables (`http_proxy`/`https_proxy` and friends) are
+  scrubbed with everything else not allowlisted, so ssh-based
+  git (agent-held keys) and proxied tools in the run panel do
+  not work from inherited settings — they need the variable set
+  inline in the command (`SSH_AUTH_SOCK=... git push`), as do
+  tools that relied on other inherited toolchain variables.
+- **Save refuses to silently overwrite an external change.** Each
+  tab remembers the exact disk text it was opened from / last
+  saved as (raw, so CRLF files do not false-positive). At save
+  time the file is re-read; if it changed, was deleted, or became
+  unreadable (binary / over 2 MiB) since, the first Save only
+  warns and arms, and a second Save overwrites that exact
+  on-disk state — if disk changed again after the warning, Save
+  warns afresh instead of overwriting the newer state unseen.
+  The check is at save time only; there is no file watcher yet,
+  so an external change is not flagged until you save. Saving
+  preserves the file's newline style and, for an existing file,
+  its mode bits; a newly created file gets mode `0600` masked by
+  umask on POSIX (so a new script is not executable until the
+  user chmods it).
+- **Agent history is bounded and context-free.** Multi-turn
+  context keeps at most 12 turns / 48 KiB (16 KiB per turn,
+  oldest dropped) of prior asks and reply prose — never prior
+  file context, never proposed file text, and never an exchange
+  whose context file was sensitive (its prose may quote the file
+  the user confirmed for that one ask). Panel Clear and
+  workspace switch drop history with the transcript.
 
 ## Known v0.1 limits (honest list)
 
-- **Find-in-files UI wired** (v0.2 branch): Ctrl/Cmd+Shift+F panel over
+- **Find-in-files UI wired**: Ctrl/Cmd+Shift+F panel over
   `core/search.blood`; bounded walk (2000 files / 32 MiB read budget,
   truncation reported), dirty buffers searched instead of disk,
   case/whole-word toggles, click a hit to open + select it. Results
@@ -238,9 +302,9 @@ API is shaped so the shell could swap renderers.
 
 The following are real gaps found in QA, stated plainly rather than
 papered over. They are acceptable for the current **0.1.0-dev**
-(unreleased) state, and **blocking for any release or security
-claim**: v0.1 must not be presented as release-ready or
-security-hardened until each is fixed or explicitly re-scoped with
+development prerelease, and **blocking for any production
+release or security claim**: Vein must not be presented as
+production-ready or security-hardened until each is fixed or explicitly re-scoped with
 the claim narrowed to match.
 
 - **Unicode/case aliasing.** Existence and open-tab matching fold
@@ -257,26 +321,26 @@ the claim narrowed to match.
   base/diff is read through the link. The write consequence is
   narrower than "the sensitive file gets overwritten": Vein's only
   workspace-file write path is `write_file` →
-  `std.sys.Fs.write_atomic`, which
-  creates a sibling temp file (`CreateNew`/`O_EXCL`, mode `0644`
-  masked by umask) and renames it over the target name. On POSIX
+  `std.sys.Fs.write` (save-atomic), which
+  creates a sibling temp file, fsyncs, and renames it over the
+  target name, preserving the existing file's mode bits. On POSIX
   that rename replaces the workspace directory entry with a new
   inode — it does not write through the hardlink, so the sensitive
   inode and its other link(s) keep their old content; the workspace
-  name is silently unlinked from it and replaced (with the temp
-  file's mode, not the original's). On Windows Vein relies on the
-  same documented `write_atomic` rename-over contract (including
+  name is silently unlinked from it and replaced. On Windows Vein
+  relies on the same documented save-atomic rename-over contract (including
   replacing a symlink without following it), but hardlink
   replacement semantics there have not been separately verified, so
   no Windows-specific hardlink consequence is claimed here.
 - **TOCTOU symlink swap.** The confinement checks are check-then-act
   with no descriptor-relative open, so a concurrent local process
   that swaps a *parent directory* component for a symlink between
-  the last check and `write_atomic` can redirect the write —
+  the last check and the write can redirect the write —
   including outside the workspace: confinement does **not** hold
   under that attack, and the checked identity of the target is not
   guaranteed at write time. Only the final component is
-  rename-protected: `write_atomic` renames its sibling temp file
+  rename-protected: the save-atomic write (`std.sys.Fs.write`,
+  via `write_file`) renames its sibling temp file
   over the final name, so a final-component symlink swapped in at
   the last moment is replaced rather than followed (but if a parent
   component was swapped, that rename happens in the attacker's
@@ -300,7 +364,8 @@ the claim narrowed to match.
 Single source: `core/branding.blood` (`name()`, `brand()`, `tagline()`,
 `version()`). Rename = edit that file + package names. Directory:
 `~/workspace/vein-code`.
-Version: `version()` reports **`0.1.0-dev`** while v0.1 is unreleased
+Version: `version()` reports **`0.1.0-dev`** for the development
+prerelease (no production release yet)
 (so `--version` prints `vein.code 0.1.0-dev — …`); the package
 manifests (`core/package.blood`, `app/package.blood`) still carry
 `0.1.0` as the target release version. Align them at release time —
