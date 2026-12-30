@@ -198,6 +198,30 @@ priv fn seg_contains_ext(seg: str, ext: str) -> bool {
     false
 }
 
+/// Like seg_contains_ext, but the tail after `ext` may also start
+/// with "-", "_" or a digit ("appveyor.yml-bak", "buildkite.yml2",
+/// "appveyor.yaml_old"): backup/alternate spellings of a CI file.
+/// Used only for the Buildkite/AppVeyor file forms, whose stems are
+/// already boundary-matched, so ordinary names sharing a prefix
+/// ("appveyorfoo.yml") still do not match.
+priv fn seg_contains_ext_tail(seg: str, ext: str) -> bool {
+    if ext.len > seg.len { return false }
+    for i in 0..seg.len - ext.len + 1 {
+        if !seg.is_char_boundary(i) || !seg.is_char_boundary(i + ext.len) {
+            continue
+        }
+        if seg[i..i + ext.len] == ext {
+            let after: u64 = i + ext.len
+            if after == seg.len || seg.byte(after) == '.'
+                || seg.byte(after) == '-' || seg.byte(after) == '_'
+                || (seg.byte(after) >= '0' && seg.byte(after) <= '9') {
+                return true
+            }
+        }
+    }
+    false
+}
+
 /// True when `needle` occurs in `seg` at a name boundary: preceded
 /// by start-of-segment or "-", "_" or ".", and followed by
 /// end-of-segment, "-", "_", "." or a digit. So "my-kubeconfig",
@@ -271,6 +295,12 @@ priv fn seg_is_named_dir_variant(seg: str, base: str, is_last: bool) -> bool {
 /// compose/docker-compose YAML incl. digit/underscore variants,
 /// .circleci*/, YAML under .woodpecker/ and its dir variants,
 /// .woodpecker/.drone YAML incl. digit variants, .travis.yml,
+/// pipeline YAML at any depth under .buildkite/ and its dir
+/// variants, anything under a .buildkite/hooks/ dir (repo scripts
+/// the Buildkite agent executes), plus buildkite/.buildkite YAML
+/// files, appveyor.yml/yaml
+/// and .appveyor.yml/yaml files (both incl. digit/hyphen
+/// alternates and suffix-append tails like appveyor.yml.bak),
 /// Jenkinsfile, bitbucket-pipelines.yml, .husky*/ hooks,
 /// .vscode/tasks.json and launch.json), env / credential material
 /// (.env*, .envrc dir variants, *.pem, *.key, keystores, alternate
@@ -294,6 +324,8 @@ pub fn is_sensitive_path(rel: str) -> bool {
     let prev: str = ""
     let in_gitlab: bool = false
     let in_woodpecker: bool = false
+    let in_buildkite: bool = false
+    let in_buildkite_hooks: bool = false
     for i in 0..segs.len() {
         let raw: str = segs[i].clone()
         if raw.len == 0 || raw == "." || raw == ".." { continue }
@@ -370,6 +402,26 @@ pub fn is_sensitive_path(rel: str) -> bool {
         // .woodpecker/.drone YAML files incl. digit alternates
         // like .woodpecker2.yml/.drone2.yml; .woodpecker/
         // readme.md and .woodpeckerfoo/ci.yml stay ordinary).
+        // Buildkite: pipeline YAML at any depth under a
+        // .buildkite dir variant, plus buildkite/.buildkite YAML
+        // files. AppVeyor: appveyor/.appveyor YAML files. Both
+        // file forms take the same dir-variant boundary on the
+        // stem as compose (digit/hyphen/underscore alternates:
+        // buildkite2.yml, appveyor-old.yml) and YAML-ext
+        // matching, so suffix-append tails (appveyor.yml.bak,
+        // buildkite.yaml.orig) flag while docs/buildkite.md,
+        // my-appveyor-notes.md, appveyorfoo.yml and
+        // .buildkitefoo/ci.yml stay ordinary — the .travis/
+        // .woodpecker precedent: the CI file name flags, prose
+        // about the service and lookalike dirs do not. Unlike
+        // Woodpecker, Buildkite also executes repo hook scripts,
+        // so anything under a hooks/ dir inside a .buildkite
+        // variant flags too (hooks/pre-command, hooks/environment,
+        // like .husky* and .git/hooks); other non-YAML files
+        // under .buildkite/ (readme.md, pipeline.json) stay
+        // ordinary. Tails after the YAML extension may start
+        // with ".", "-", "_" or a digit (appveyor.yml-bak,
+        // buildkite.yml2, appveyor.yaml_old).
         if seg_contains_bounded(seg, "kubeconfig")
             || seg_contains_bounded(seg, "service-account")
             || seg_contains_bounded(seg, "service_account")
@@ -383,7 +435,19 @@ pub fn is_sensitive_path(rel: str) -> bool {
                     || seg_is_dir_variant(seg, ".drone"))
                 && (seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml")))
             || (in_woodpecker
-                && (seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml"))) {
+                && (seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml")))
+            || ((seg_is_dir_variant(seg, ".buildkite")
+                    || seg_is_dir_variant(seg, "buildkite")
+                    || seg_is_dir_variant(seg, "appveyor")
+                    || seg_is_dir_variant(seg, ".appveyor"))
+                && (seg_contains_ext_tail(seg, ".yml")
+                    || seg_contains_ext_tail(seg, ".yaml")))
+            || (in_buildkite
+                && (seg_contains_ext_tail(seg, ".yml")
+                    || seg_contains_ext_tail(seg, ".yaml")))
+            || in_buildkite_hooks
+            || (in_buildkite
+                && seg_is_named_dir_variant(seg, "hooks", is_last)) {
             return true
         }
         // GitLab CI includes live at any depth under .gitlab/
@@ -537,6 +601,10 @@ pub fn is_sensitive_path(rel: str) -> bool {
         }
         if seg_is_dir_variant(seg, ".gitlab") { in_gitlab = true }
         if seg_is_dir_variant(seg, ".woodpecker") { in_woodpecker = true }
+        if in_buildkite && seg_is_named_dir_variant(seg, "hooks", is_last) {
+            in_buildkite_hooks = true
+        }
+        if seg_is_dir_variant(seg, ".buildkite") { in_buildkite = true }
         prev = seg
     }
     false
@@ -991,4 +1059,86 @@ test "paths: is_sensitive_path re-QA round-3 neighbours stay ordinary" {
     assert !is_sensitive_path("envrc.local")
     assert !is_sensitive_path("envrc2")
     assert !is_sensitive_path(".envrcfoo")
+}
+
+test "paths: is_sensitive_path flags buildkite and appveyor ci" {
+    // Buildkite pipeline YAML under .buildkite/ at any depth,
+    // incl. dir variants; buildkite YAML files anywhere.
+    assert is_sensitive_path(".buildkite/pipeline.yml")
+    assert is_sensitive_path(".buildkite/pipeline.yaml")
+    assert is_sensitive_path(".buildkite/steps/deploy.yml")
+    assert is_sensitive_path("ci/.buildkite/a/b/c.yaml")
+    assert is_sensitive_path(".buildkite-old/pipeline.yml")
+    assert is_sensitive_path(".buildkite2/pipeline.yml")
+    assert is_sensitive_path(".BUILDKITE\\Pipeline.YML")
+    assert is_sensitive_path("buildkite.yml")
+    assert is_sensitive_path("buildkite.yaml")
+    assert is_sensitive_path(".buildkite.yml")
+    assert is_sensitive_path("config/buildkite.yml")
+    // Digit/hyphen alternates and suffix-append tails, same
+    // boundary conventions as compose/.woodpecker.
+    assert is_sensitive_path("buildkite2.yml")
+    assert is_sensitive_path("buildkite-prod.yaml")
+    assert is_sensitive_path("buildkite.yml.bak")
+    assert is_sensitive_path("buildkite.yaml.orig")
+    assert is_sensitive_path(".buildkite.yml.bak")
+    // AppVeyor config files, dotted and undotted.
+    assert is_sensitive_path("appveyor.yml")
+    assert is_sensitive_path("appveyor.yaml")
+    assert is_sensitive_path(".appveyor.yml")
+    assert is_sensitive_path(".appveyor.yaml")
+    assert is_sensitive_path("APPVEYOR.YML")
+    assert is_sensitive_path("ci/appveyor.yml")
+    assert is_sensitive_path("appveyor2.yml")
+    assert is_sensitive_path("appveyor-old.yml")
+    assert is_sensitive_path(".appveyor2.yaml")
+    assert is_sensitive_path("appveyor.yml.bak")
+    assert is_sensitive_path(".appveyor.yaml.bak.txt")
+    assert is_sensitive_path("appveyor.yml:stream")
+    // Suffix tails after the YAML extension (-, _, digit).
+    assert is_sensitive_path("appveyor.yml-bak")
+    assert is_sensitive_path("buildkite.yml2")
+    assert is_sensitive_path("appveyor.yaml_old")
+    assert is_sensitive_path(".buildkite/pipeline.yml-bak")
+    // Buildkite repo hooks: scripts the agent executes, any name,
+    // under hooks/ in a .buildkite variant.
+    assert is_sensitive_path(".buildkite/hooks/pre-command")
+    assert is_sensitive_path(".buildkite/hooks/post-checkout")
+    assert is_sensitive_path(".buildkite/hooks/environment")
+    assert is_sensitive_path(".buildkite-old/hooks/pre-command")
+    assert is_sensitive_path(".buildkite2/hooks/nested/run.sh")
+    assert is_sensitive_path("ci/.buildkite/hooks/pre-exit")
+    assert is_sensitive_path(".buildkite/hooks")
+}
+
+test "paths: is_sensitive_path buildkite/appveyor neighbours stay ordinary" {
+    // Prose about the services and lookalike names/dirs: the
+    // .travis/.woodpecker precedent (travis.yml undotted and
+    // .woodpeckerfoo/ stay ordinary).
+    assert !is_sensitive_path("docs/buildkite.md")
+    assert !is_sensitive_path("docs/appveyor.md")
+    assert !is_sensitive_path("my-appveyor-notes.md")
+    assert !is_sensitive_path("my-buildkite-notes.md")
+    assert !is_sensitive_path(".buildkitefoo/ci.yml")
+    assert !is_sensitive_path(".buildkitefoo.yml")
+    assert !is_sensitive_path("buildkitefoo.yml")
+    assert !is_sensitive_path("appveyorfoo.yml")
+    assert !is_sensitive_path(".appveyorfoo.yml")
+    assert !is_sensitive_path("my-appveyor.yml")
+    assert !is_sensitive_path("my-buildkite.yml")
+    // Hooks only count inside .buildkite; a hooks.md document
+    // under .buildkite is prose, not the hooks dir.
+    assert !is_sensitive_path(".buildkitefoo/hooks/pre-command")
+    assert !is_sensitive_path("docs/hooks/pre-command")
+    assert !is_sensitive_path(".buildkite/hooks.md")
+    assert !is_sensitive_path(".buildkite/hook/pre-command")
+    // YAML-only: other non-YAML content under .buildkite/ and
+    // non-YAML spellings of the file names stay ordinary.
+    assert !is_sensitive_path(".buildkite/readme.md")
+    assert !is_sensitive_path(".buildkite/pipeline.json")
+    assert !is_sensitive_path("buildkite.json")
+    assert !is_sensitive_path("appveyor.json")
+    assert !is_sensitive_path(".buildkite")
+    // A ".." that genuinely cancels the .buildkite segment.
+    assert !is_sensitive_path(".buildkite/../ci.yml")
 }
