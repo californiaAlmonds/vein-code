@@ -1,6 +1,6 @@
 # Vein — project status
 
-Updated: 2026-12-30. Version: **0.1.0-dev** (unreleased).
+Updated: 2026-12-30. Version: **0.1.0-dev** (development prerelease).
 
 Vein (brand **vein.code**) is a lightweight agentic IDE being built in
 [Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
@@ -14,11 +14,17 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-The core, native shell and the first post-v0.1 features (find-in-files,
-run deadline, dirty-quit guard) are merged on `main`. This is still a
-development build, **not a release**: no binaries are published, and the
-documented security residuals below remain blocking for any release or
-security claim.
+PRs #1–#6 are merged to `main`: the v0.1 core and native shell,
+find-in-files, the run-command deadline, the dirty-quit guard, and
+the README/site sync are on `main`, CI is green on Linux, macOS
+(Apple Silicon), and Windows, and screenshots live in `assets/`.
+A **v0.1.0-dev development prerelease is live** at
+https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
+with **unsigned** Linux/macOS/Windows binary zips attached
+(macOS also unnotarized). It is a development prerelease for
+trying the editor, **not a production or 1.0 release**, and the
+documented security residuals below remain blocking for any
+production or security-hardened claim.
 
 What exists:
 
@@ -27,25 +33,26 @@ What exists:
   guard, fuzzy match, workspace search core, agent proposal parsing.
 - **Native shell** (`app/`): window, file tree, tabs, editor surface
   (Vein owns its buffer — Blood 0.0.23's editor widget cannot expose
-  edited text to the app), command palette, find-in-file, agent panel,
-  run panel, git panel.
+  edited text to the app), command palette, find-in-file,
+  find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
   proposed edits render as a diff and are written only on Apply;
   proposed commands are shown verbatim and run only on Approve.
 - **CI:** GitHub Actions matrix for Linux, macOS (Apple Silicon), and
-  Windows (experimental upstream, continue-on-error), installing Blood
-  0.0.23 from official release assets. **Green on all three OSes**
-  (check + core/app tests + release build per OS); the Windows result is
-  proven less strongly because that job cannot fail the workflow.
-- **Screenshots:** real dev-build captures (welcome, editor find, agent
-  panel) in `assets/` and `site/assets/`, taken on Linux with software
-  Vulkan (lavapipe) under Xvfb. No macOS/Windows capture yet.
+  Windows (experimental upstream), installing Blood 0.0.23 from
+  official release assets; green on all three OSes.
+- **Roadmap hardening:** child-environment scrubbing,
+  the external-change save guard, bounded agent history, packaging
+  scripts, informed diff approval (paged diff, Apply locked until
+  fully viewed), per-send nonce delimiters around untrusted
+  context, save newline-style/mode preservation, approval-gated
+  read-only agent search, and render virtualization.
 
 ## Verified
 
 - `blood check` passes.
-- **153 tests pass** (91 core + 62 app), headless.
+- **182 tests pass** (107 core + 75 app, headless).
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - v0.1 polish pass: editor
@@ -75,6 +82,26 @@ What exists:
   run-output history with Clear, git filename click-to-open.
   Verified by screenshot under Xvfb + lavapipe (welcome, caret,
   selection, find, palette, help, agent, run/git panels).
+- Roadmap pass: child processes
+  (run/git/agent curl) inherit only an allowlisted environment —
+  the BYOK key and other secrets never reach a child; save
+  refuses to silently overwrite an external change (warn, then
+  confirm overwrites that exact state; deletion/unreadable
+  included); bounded multi-turn agent history (asks + prose
+  only, sensitive-context exchanges excluded, Clear/workspace
+  switch drop it); buffer dirty() is O(1) by revision (bench:
+  200k dirty() calls on a clean 5,000-line buffer, user time
+  18.6s -> 5.1s including test compile both sides); packaging
+  prep (scripts/package.sh/.ps1, checksums, install.sh/.ps1,
+  docs/packaging.md) with unsigned/unnotarized honesty intact.
+- Roadmap-next pass: diff preview
+  is paged with Apply locked until the full diff is viewed and
+  bidi/control characters escaped; agent context is wrapped in
+  per-send nonce untrusted-data delimiters; save preserves
+  newline style and file mode; approval-gated read-only agent
+  search (paths classified sensitive excluded — best-effort
+  name classifier, see Known limits — results held until next
+  Send); editor/tree/transcript/diff rendering virtualized.
 - Agent transport hardening is in code: HTTPS enforced (plain HTTP
   only for `127.0.0.1`/`localhost` with an exact host boundary,
   userinfo rejected), newlines/control characters rejected in
@@ -95,15 +122,16 @@ guards, and re-review fixes until they pass.
 - Rounds 2–4 landed fixes — transport hardening, proposal-fence
   gating, path canonicalization with a bounded, fail-closed search —
   each followed by independent re-review.
-- The latest re-review passed with no new bypass found; one
-  non-blocking residual was noted (the path-search budget bounds
-  listing count, not entries per listing).
+- A later blind QA round failed the roadmap hardening (an
+  install.sh checksum substring bypass, sensitive-path classifier
+  bypasses/false positives, and stale release copy). Each blind
+  re-QA round's findings are fixed in the tree and re-reviewed,
+  with merge gated on a passing round.
 
-## Known limits (0.1.0-dev)
+## Known limits (v0.1)
 
 - Find-in-files UI is wired (Ctrl/Cmd+Shift+F; bounded walk, dirty
-  buffers searched, case/whole-word toggles, click a hit to jump) —
-  landed, listed here only because older docs called it missing.
+  buffers searched, case/whole-word toggles, click a hit to jump).
 - No editor clipboard (text fields only): upstream `ui` exposes the
   clipboard only via a `Window` handle the `ui.run` callbacks never
   receive, and `ui.Effect` has no clipboard variant.
@@ -116,15 +144,48 @@ guards, and re-review fixes until they pass.
   (agent up to the 120s curl timeout; run/approved commands are
   killed at a 60s deadline, git at 30s). No streaming, no mid-run
   cancel button yet.
-- Windows support is experimental upstream in Blood; v0.1 builds will
-  be unsigned/unnotarized.
+- Windows support is experimental upstream in Blood; builds are
+  unsigned (macOS also unnotarized), including the v0.1.0-dev
+  prerelease zips.
+- **Sensitive-path classification is best-effort by name.**
+  `is_sensitive_path` flags known credential/CI/automation names
+  (`.env*`, `.envrc` and its boundary variants (`.envrc.local`,
+  `.envrc2`, `.envrc-old`), keys, `.git/` and its boundary
+  variants, workflows/actions dirs incl. alternate spellings
+  (`workflows2/`, `workflows-old/`) under `.github/`, `.gitea/`
+  and `.forgejo/`, `action.yml` anywhere, kubeconfig variants,
+  boundary-matched `service-account`/`service_account`,
+  `compose`/`docker-compose` YAML incl. digit/underscore variants
+  (`compose2.yml`, `docker-compose_prod.yml`), YAML under
+  `.woodpecker/` (and its dir variants) plus `.woodpecker.yml`/
+  `.drone.yml` incl. digit alternates (`.woodpecker2.yml`,
+  `.drone2.yml`), YAML at any depth under `.gitlab/`, alternate
+  credential homes `.ssh*`/`.aws*`/`.kube*`/`.gnupg*`/
+  `.circleci*`/`.husky*`/`.vein*`, ...), but a secret under an
+  innocent name — `vault/data.json`, `notes.txt` — is not detected,
+  so agent search exclusion and the Apply/Send confirms inherit
+  that limit. Conversely some innocent names still confirm
+  (`docs/setup/action.yml`, `docs/gh/hosts.yml`, `notes.age.md`):
+  an extra confirm is accepted, a missed secret is the failure
+  mode to watch. Exact public keys (`id_rsa.pub`) are exempt
+  unless under a `.ssh*` directory. `.git*` is not prefix-matched
+  (`.gitignore` and `.github/` issue templates are ordinary
+  names); only `.git` itself and its
+  `.`/`-`/`_`/digit variants (`.git.bak`, `.git-old`, `.git2`)
+  flag, and non-credential dirs (`.github`, `.docker`, `.gitlab`,
+  `.forgejo`, ...) likewise need a boundary, so `.githubfoo/` and
+  `.dockerignore/` stay ordinary.
+- Child processes get an allowlisted environment only (see
+  architecture.md): `SSH_AUTH_SOCK` and proxy variables are
+  scrubbed, so ssh-based git and proxied tools in the run panel
+  need those set inline in the command.
 
 ## Security residuals
 
 Real gaps, stated plainly (full detail in
 [docs/architecture.md](docs/architecture.md)). Acceptable for the
-current unreleased 0.1.0-dev state; **blocking for any release or
-security-hardened claim**:
+current 0.1.0-dev development prerelease; **blocking for any
+production release or security-hardened claim**:
 
 - **Temp-file key window.** The API key briefly sits in an OS temp
   config file (owner-only `0600` on POSIX; temp-dir ACLs on Windows),
@@ -149,7 +210,8 @@ security-hardened claim**:
 ## Next steps
 
 1. Close or explicitly re-scope the security residuals before any
-   release claim.
+   production/security-hardened claim.
 2. Editor clipboard and window-close veto (both wait on upstream
    `ui` surface); async agent/run with mid-run cancellation.
-3. Signed/notarized builds and a first release once the above hold.
+3. Signed/notarized builds and a production release once the
+   above hold.
