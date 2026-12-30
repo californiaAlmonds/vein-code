@@ -102,6 +102,111 @@ test "main: ceil_char_boundary snaps out of multi-byte chars" {
     assert ceil_char_boundary(t, 99) == t.len()
 }
 
+test "main: bracket highlight priority caret > selection > find > bracket" {
+    // Pair (0,1)-(0,3) as core reports it for caret on "f(x)".
+    let buf = vein.core.Buffer.from_text("f(x)")
+    buf.set_caret(0, 1, false)
+    let pair = vein.core.bracket_match(buf, "blood")
+    assert pair.is_some()
+    let no_matches: Vec<(u64, u64)> = []
+    // Bracket segments highlight; the char between them does not.
+    assert segment_highlight(1, 0, 0, 1, false, 0, 0, no_matches, 0, pair) == 1
+    assert segment_highlight(3, 0, 0, 1, false, 0, 0, no_matches, 0, pair) == 4
+    assert segment_highlight(2, 0, 0, 1, false, 0, 0, no_matches, 0, pair) == 0
+    // Selection and find repaint the bracket; caret beats both.
+    assert segment_highlight(3, 0, 0, 1, true, 0, 4, no_matches, 0, pair) == 2
+    let matches: Vec<(u64, u64)> = [(0, 3)]
+    assert segment_highlight(3, 0, 0, 1, false, 0, 0, matches, 1, pair) == 3
+    assert segment_highlight(1, 0, 0, 1, true, 0, 4, matches, 1, pair) == 1
+    // No pair (caret away from brackets) means no bracket highlight.
+    let none_pair: Option<vein.core.BracketPair> = .None
+    assert segment_highlight(3, 0, 0, 1, false, 0, 0, no_matches, 0, none_pair) == 0
+    // Rendering with the caret on a bracket does not trap.
+    let s = State { root: ".", workspace_input: "." }
+    s.tabs.push(Tab {
+        path: "main.blood",
+        buf: vein.core.Buffer.from_text("pub fn main() {\n    f(x)\n}\n"),
+    })
+    s.tabs[0].buf.set_caret(0, 14, false)
+    maintest_render(s)
+    s.tabs[0].buf.set_caret(2, 1, false)
+    maintest_render(s)
+}
+
+test "main: bracket cache refreshes on handle, draw does not scan" {
+    provide { std.sys.Host } {
+        // Two tabs at the same revision, caret and extension but
+        // with different text: per-tab caches must not cross over.
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.blood",
+            buf: vein.core.Buffer.from_text("f(x)"),
+        })
+        s.tabs.push(Tab {
+            path: "b.blood",
+            buf: vein.core.Buffer.from_text("f((x))"),
+        })
+        s.tabs[0].buf.set_caret(0, 1, false)
+        s.tabs[1].buf.set_caret(0, 1, false)
+        // Draw only reads the cache: rendering a directly-built
+        // state does not populate it (no per-frame scan).
+        maintest_render(s)
+        assert !s.tabs[0].bracket_cache.is_current(s.tabs[0].buf, "blood")
+        // Any handled message refreshes the active tab's cache.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleTree, move cmds)
+        assert s.tabs[0].bracket_cache.is_current(s.tabs[0].buf, "blood")
+        if s.tabs[0].bracket_cache.pair_for(s.tabs[0].buf, "blood") is .Some(p) {
+            assert p.close_col == 3
+        } else {
+            assert false
+        }
+        // Switching tabs refreshes that tab's own cache; the first
+        // tab keeps its own pair.
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TabClick { ix: 1 }, move cmds2)
+        assert s.tabs[1].bracket_cache.is_current(s.tabs[1].buf, "blood")
+        if s.tabs[1].bracket_cache.pair_for(s.tabs[1].buf, "blood") is .Some(p) {
+            assert p.close_col == 5
+        } else {
+            assert false
+        }
+        if s.tabs[0].bracket_cache.pair_for(s.tabs[0].buf, "blood") is .Some(p) {
+            assert p.close_col == 3
+        } else {
+            assert false
+        }
+        // Editing refreshes through the same path (caret lands
+        // after the inserted text, on the outer opener).
+        let cmds3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EditorText { text: "!" }, move cmds3)
+        assert s.tabs[1].buf.text() == "f!((x))"
+        assert s.tabs[1].bracket_cache.is_current(s.tabs[1].buf, "blood")
+        if s.tabs[1].bracket_cache.pair_for(s.tabs[1].buf, "blood") is .Some(p) {
+            assert p.open_col == 2 && p.close_col == 6
+        } else {
+            assert false
+        }
+        maintest_render(s)
+        // Workspace switch drops the tabs (and their caches) when
+        // nothing is dirty.
+        let s2 = State {
+            root: ".", workspace_input: "/nonexistent-vein-test",
+        }
+        s2.tabs.push(Tab {
+            path: "a.blood",
+            buf: vein.core.Buffer.from_text("f(x)"),
+        })
+        s2.tabs[0].buf.set_caret(0, 1, false)
+        let cmds4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s2, .ToggleTree, move cmds4)
+        assert s2.tabs[0].bracket_cache.is_current(s2.tabs[0].buf, "blood")
+        let cmds5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s2, .OpenWorkspace, move cmds5)
+        assert s2.tabs.len() == 0
+    }
+}
+
 test "main: apply decision refuses stale, invalid, unreadable" {
     // Happy path.
     assert apply_decision(true, true, "old", true, "old", false, false) is .Proceed
