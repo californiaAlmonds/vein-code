@@ -36,7 +36,7 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 236 tests pass (151 core + 85 app,
+with the Blood toolchain (below). 237 tests pass (151 core + 86 app,
 headless), and CI is green on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
@@ -79,8 +79,10 @@ workspace shown is a throwaway test folder.
   where a file type has no line comment), duplicate line(s)
   (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down), delete
   line(s) (Ctrl/Cmd+Shift+K), indent/outdent line(s)
-  (Ctrl/Cmd+] / Ctrl/Cmd+[, four-space unit matching Tab, blank
-  lines skipped), syntax
+  (Ctrl/Cmd+] / Ctrl/Cmd+[, Tab with a selection indents and
+  Shift+Tab outdents, Tab alone inserts spaces — Tab parity is
+  not in the v0.1.0-dev prerelease binary; four-space unit,
+  blank lines skipped), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
