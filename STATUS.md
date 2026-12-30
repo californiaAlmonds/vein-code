@@ -14,9 +14,9 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#6 are merged to `main`: the v0.1 core and native shell,
-find-in-files, the run-command deadline, the dirty-quit guard, and
-the README/site sync are on `main`, CI is green on Linux, macOS
+PRs #1–#7 are merged to `main`: the v0.1 core and native shell,
+find-in-files, the run-command deadline, the dirty-quit guard, the
+README/site sync, and the roadmap hardening are on `main`, CI is green on Linux, macOS
 (Apple Silicon), and Windows, and screenshots live in `assets/`.
 A **v0.1.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
@@ -30,7 +30,8 @@ What exists:
 
 - **Core logic** (`core/`, pure, no host capabilities): buffer with
   undo, file-tree model, syntax lexer, diff/patch, path-traversal
-  guard, fuzzy match, workspace search core, agent proposal parsing.
+  guard, fuzzy match, workspace search core, bracket matching,
+  agent proposal parsing.
 - **Native shell** (`app/`): window, file tree, tabs, editor surface
   (Vein owns its buffer — Blood 0.0.23's editor widget cannot expose
   edited text to the app), command palette, find-in-file,
@@ -52,7 +53,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **182 tests pass** (107 core + 75 app, headless).
+- **205 tests pass** (128 core + 77 app, headless).
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - v0.1 polish pass: editor
@@ -102,6 +103,52 @@ What exists:
   search (paths classified sensitive excluded — best-effort
   name classifier, see Known limits — results held until next
   Send); editor/tree/transcript/diff rendering virtualized.
+- Bracket matching: caret on or
+  immediately after `()`, `[]` or `{}` highlights the pair
+  (bright accent glyph on a weak accent tint; caret/selection/
+  find keep priority). Core scan is stack-based over all three
+  types (interleaved mismatch = no pair), multi-line, byte-column
+  coordinates, capped at 100,000 bytes scanned per recompute.
+  The result is cached per tab, keyed by buffer revision, caret
+  and extension, refreshed after each handled message; the draw
+  path only reads the cache, so frames never rescan (a recompute
+  still walks up to the cap once per caret/edit change — the cap
+  bounds it, it is not free). Brackets inside strings/comments
+  are inert, including same-line Rust raw strings (byte and
+  raw C-string `cr#"..."#` forms included), C++ raw strings,
+  Swift raw strings (`#"..."#`), and C/C++ multi-character
+  literals (`'a)'`); brackets inside JS/TS template and Blood
+  string interpolation count as code while the literal parts
+  stay inert; in Python f-strings the expression counts as
+  code, the format-spec literal part (fill brackets included)
+  stays inert, and nested fields inside the spec count as code
+  again; recognised JSX/TSX elements are tracked so apostrophes
+  and quotes in children text do not open a string while
+  attribute and expression-container strings stay inert;
+  HTML/XML, SQL `--` and JSONC comments are inert; prose files
+  (`.txt`/`.text`/`.log`) have no comments, and in prose, markup
+  text and YAML an apostrophe glued to a word (`don't`) does
+  not open a string while quoted spans stay inert (Markdown
+  keeps its own rules, double-backtick code spans included).
+  Classification is linear in line length (hash runs, nested
+  JSX attribute containers, backtick runs). Limits:
+  classification is per line, so brackets inside a block
+  comment, multi-line string/raw string/template on lines after
+  the opener line count as code (as do JS/Swift regex-literal
+  brackets); interpolation in other languages (C#
+  `$"..."`/verbatim `@"..."`, Kotlin/Scala/Ruby) is not
+  understood and Swift interpolation is inert whole with its
+  string; JSX children text on lines after the opening tag's
+  line is scanned as JS (a `don't`-style apostrophe still does
+  not open a string there, but `'tis (x)` can still mask a
+  pair), generic JSX components are not recognised, and JSX in
+  plain `.js`/`.ts` files is not tracked; unknown extensions
+  still treat `'` as a string opener. A line longer than the
+  cap (minified bundle) reports no pair and bracket matching
+  adds no classification work for it — but the renderer still
+  lexes each visible line
+  for highlighting every frame, minified lines included
+  (pre-existing, not bracket matching's doing).
 - Agent transport hardening is in code: HTTPS enforced (plain HTTP
   only for `127.0.0.1`/`localhost` with an exact host boundary,
   userinfo rejected), newlines/control characters rejected in
