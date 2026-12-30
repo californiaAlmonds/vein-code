@@ -3,10 +3,9 @@
 <img src="assets/banner.svg" alt="vein.code — the lightweight agentic IDE being built in Blood. Code flows, agents assist, you approve." width="880">
 
 [![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-8b0000?style=flat-square&labelColor=1a0505)](https://github.com/anomalyco/blood)
-[![Status: 0.1.0-dev prerelease](https://img.shields.io/badge/status-0.1.0--dev%20prerelease-b91c1c?style=flat-square&labelColor=1a0505)](#status)
+[![Status: v0.1 in development](https://img.shields.io/badge/status-v0.1%20in%20development-b91c1c?style=flat-square&labelColor=1a0505)](#status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8b0000?style=flat-square&labelColor=1a0505)](LICENSE)
 
-[Prerelease builds](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev) ·
 [Website](https://californiaalmonds.github.io/vein-code/) ·
 [Architecture](docs/architecture.md) ·
 [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI)
@@ -15,90 +14,68 @@
 
 ## What is Vein?
 
-Vein is a lightweight code editor with an agentic AI panel, in the spirit of
-Zed and VS Code — but written in
+Vein is being built as a lightweight code editor with an agentic AI panel, in
+the spirit of Zed and VS Code — but written in
 [Blood](https://github.com/anomalyco/blood), the pre-alpha systems language by
-Anomaly, rendering as a native GPU window. No Electron. No web wrapper.
+Anomaly, and designed to render as a native GPU window. No Electron. No web
+wrapper.
 
-The agent works *with* you, not instead of you: it sees the file you're
-editing, proposes changes as a diff, and **nothing is written or run until
-you approve it**. Your code, your keys, your call.
+The agent is designed to work *with* you, not instead of you: it will see the
+file you're editing, propose changes as a diff, and **nothing will be written
+or run until you approve it**. Your code, your keys, your call.
 
 > [!WARNING]
-> **Vein is early.** The current build reports `0.1.0-dev` — a development
-> prerelease with unsigned binaries on GitHub — and Blood itself is pre-alpha (0.0.23, no backward
-> compatibility promised before 1.0). Expect sharp edges. Do not use Vein —
-> or Blood's unaudited crypto/TLS — in production yet.
+> **Vein is early.** v0.1 is in active development and Blood itself is
+> pre-alpha (0.0.23, no backward compatibility promised before 1.0). Expect
+> sharp edges. Do not use Vein — or Blood's unaudited crypto/TLS — in
+> production yet.
 
 ## Status
 
-**`0.1.0-dev` — development prerelease, building in public. Unsigned
-builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
-this is not a production release.** The code is on `main`
-(branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 153 tests pass (91 core + 62 app,
-headless), and CI is green on Linux, macOS and Windows — the Windows job
-is continue-on-error while upstream Blood `ui` is experimental there, so
-Windows is proven less strongly than Linux/macOS. The native window has
-been rendered and screenshot-verified on Linux (software Vulkan under
-Xvfb/lavapipe — see Screenshots). Documented security residuals in
-[STATUS.md](STATUS.md) still block any production claim.
+**v0.1 — in development, building in public. Not released; no binaries yet.**
+
+Core and agent code is written locally; QA fixes and integration are in
+progress (`main` is branch-protected, so code lands via pull request). The CI
+workflow is written, with its first run still pending. Independent QA found
+v0.1 not ready yet, so there is nothing to download and a fresh clone is not
+runnable yet.
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard | Done; 91 core tests |
-| Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
-| Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
-| Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
-| Find in files (Ctrl/Cmd+Shift+F), dirty-quit guard | Done in dev build |
-| CI: Linux / macOS / Windows | Green on all three (Windows experimental upstream, continue-on-error) |
-| Editor clipboard, async agent/run | Blocked on upstream Blood `ui` surface |
-| First prerelease | 0.1.0-dev on GitHub (unsigned); production release after security residuals close or are re-scoped |
+| Workspace scaffold, architecture, API contract | Done |
+| Blood `ui` spike (typecheck + headless test) | Verified |
+| Core logic: buffer, file tree, search, diff/patch, path guard | Written locally; QA fixes + integration in progress |
+| Agent layer (BYOK, diff apply/reject) | Written locally; QA fixes + integration in progress |
+| CI: Windows / Linux / macOS | Workflow written; first run pending |
+| Native shell: tabs, editor surface, command palette | Building; QA fixes in progress |
+| Run panel + git panel | Building |
+| First release | After v0.1 verification |
 
 Built in public on [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI).
 
-## Screenshots
+## v0.1 scope
 
-Real captures of the `0.1.0-dev` window on Linux, rendered with software
-Vulkan (lavapipe) under Xvfb — not a mockup, and not a GPU desktop. The
-workspace shown is a throwaway test folder.
-
-![Vein welcome screen: file tree, quick-open and command-palette shortcuts, and the approval-first agent note](assets/screenshot-welcome.png)
-
-![Vein editor with syntax highlighting and the find bar showing two matches](assets/screenshot-editor-find.png)
-
-![Vein editor with the agent panel open: "proposes, you approve"](assets/screenshot-agent.png)
-
-## What works today (0.1.0-dev)
+What v0.1 is being built to include:
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
-  dirty indicators, save, find/replace in file, find in files
-  (Ctrl/Cmd+Shift+F), syntax highlighting, quick file switch, and a
-  dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
-  editing; the window close button cannot be vetoed yet — no upstream
-  close-request hook).
+  dirty indicators, save, find in file, find in files (Ctrl/Cmd+Shift+F),
+  go to line (Ctrl/Cmd+G),
+  syntax highlighting, quick file switch.
 - **Command palette** — keyboard-first actions, like you'd expect.
 - **Agent panel** — bring your own key (any OpenAI-compatible endpoint).
-  Chat with the current file/selection as context; proposed edits arrive as a
+  Chat with the current file/selection as context; proposed edits will arrive as a
   diff you apply or reject. Agent-proposed commands are shown verbatim and run
   only on explicit approval (see the security model — approval is not a
-  sandbox). Synchronous: the UI freezes during a call (120s timeout), no
-  streaming yet.
+  sandbox).
 - **Run panel** — run a command in the workspace, see stdout/stderr/exit code;
   commands are killed after a 60s deadline (synchronous, no mid-run cancel yet).
-- **Git panel** — branch, changed files, diff view. Explicit per-workspace
-  trust opt-in: git never runs just because you opened a folder.
-
-Known limits: no editor clipboard yet (text fields only — upstream `ui`
-does not expose the clipboard to `ui.run` callbacks), no streaming or
-mid-run cancel, and the window-close veto above. Full list in
-[STATUS.md](STATUS.md).
+- **Git panel** — branch, changed files, diff view.
 
 ### Why Vein owns its buffer
 
 Blood's `ui` editor widget can't yet expose edited text back to the app
 (verified in 0.0.23), and an IDE that can't read its own buffer can't save
-files. So Vein owns its buffer and renders visible lines itself —
+files. So Vein is being built to own its buffer and render visible lines itself —
 which also gives real per-span syntax highlighting. Details in
 [docs/architecture.md](docs/architecture.md).
 
@@ -114,8 +91,8 @@ in `app/` owns host effects; the agent is bring-your-own-key. Full detail in
 
 ## Platforms
 
-CI builds and tests Vein on all three platforms below. Only what CI
-actually proves is claimed per platform — nothing more.
+Vein targets the platforms below. Only what CI actually proves will be claimed
+per platform — nothing more.
 
 | Platform | Notes |
 | --- | --- |
@@ -123,33 +100,37 @@ actually proves is claimed per platform — nothing more.
 | **macOS** Apple Silicon | Xcode Command Line Tools ≥ 16.3 |
 | **Windows** | Experimental upstream in Blood (Win32 / Direct3D 12 / DirectWrite) |
 
-Prerelease builds are unsigned/unnotarized; there is no signed release build yet.
+v0.1 builds will be unsigned/unnotarized.
 
 ## Build from source
 
-You need the [Blood 0.0.23 toolchain](https://github.com/anomalyco/blood)
-installed, plus the platform dependencies above. Then:
+**Not runnable from a fresh clone yet.** The v0.1 code is landing via pull
+request; this section describes the build once it has landed.
+
+You will need the [Blood 0.0.23 toolchain](https://github.com/anomalyco/blood)
+installed. Then:
 
 ```sh
 git clone https://github.com/californiaAlmonds/vein-code.git
 cd vein-code
 
+# Linux:
+BLOOD_CC=scripts/blood-cc blood check
+BLOOD_CC=scripts/blood-cc blood test
+
+# macOS / Windows:
 blood check
-blood test core/
-blood test app/
-blood build vein.main --release -o dist/vein   # dist/vein.exe on Windows
-./dist/vein [WORKSPACE_FOLDER]
+blood test
 ```
 
-On Linux, commands that compile the `ui` host C need Vein's compiler wrapper
-(`BLOOD_CC=scripts/blood-cc`, plus a wgpu-aware clang shim) — follow
-[CONTRIBUTING.md](CONTRIBUTING.md) for the exact Linux setup and why the
-wrapper exists. Without the renderer pieces, headless tests still run;
-opening a native window does not.
+On Linux, commands that compile the `ui` host C need Vein's compiler wrapper:
+prefix them with `BLOOD_CC=scripts/blood-cc` (see
+[docs/architecture.md](docs/architecture.md) for why the wrapper exists).
+Run/launch instructions will be added once the app shell is verified working.
 
 ## Agent setup (BYOK)
 
-The approval flow:
+The approval flow v0.1 is being built around:
 
 1. **You prompt** — current file and selection go as context.
 2. **The agent replies** — chat and/or a proposed edit.
@@ -157,7 +138,7 @@ The approval flow:
 4. **Only then, disk** — rejecting writes nothing. Proposed commands are
    shown verbatim and run only on approval.
 
-Vein never ships with anyone's API key. Configure your own endpoint:
+Vein never ships with anyone's API key. Once v0.1 lands, configure your own endpoint:
 
 ```sh
 export VEIN_AGENT_BASE_URL="https://api.openai.com/v1"   # any OpenAI-compatible API
@@ -170,18 +151,17 @@ in the repo or the site.
 
 ## Security model
 
-- The agent **never silently writes files or runs commands**.
+- The agent is designed to **never silently write files or run commands**.
   Every mutation is a diff you apply; every command is shown verbatim for your
   explicit approval.
-- **Approved commands are not sandboxed.** They start
+- **Approved commands are not sandboxed.** They will start
   in the workspace directory but run with your user privileges and can reach
   anything your account can. Read every command before approving it —
   approval is the only gate.
-- Vein's own file writes are confined to the opened workspace;
-  path-traversal and symlink escapes are rejected where detectable
-  (residuals, including a check-then-act symlink-swap gap, are listed in
-  [STATUS.md](STATUS.md)).
-- Agent transport uses the system `curl` (Blood's TLS is
+- Vein's own file writes are designed to be confined to the opened
+  workspace; path-traversal and symlink escapes are rejected
+  where detectable.
+- Agent transport uses the system `curl` in v0.1 (Blood's TLS is
   unaudited upstream). The request body and a curl config file carrying the
   `Authorization` header are written to OS temp files created exclusively
   (`O_EXCL`) with mode `0600` and deleted after the call; the key is never
@@ -194,13 +174,10 @@ in the repo or the site.
 
 ## Roadmap
 
-- **Now (`0.1.0-dev`)** — editor, palette, agent diffs, run + git panels,
-  find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
-- **Next** — close or re-scope the security residuals; editor clipboard and
-  async agent/run with cancellation (both wait on upstream Blood `ui`);
-  streaming agent replies.
-- **Later** — LSP support, real terminal, themes/settings UI, extensions,
-  debugger, multi-root workspaces, signed/notarized releases.
+- **v0.1** — editor, palette, agent diffs, run + git panels, CI artifacts.
+- **v0.2** — LSP support, real terminal, themes, settings UI.
+- **Later** — extensions, debugger, multi-root workspaces, streaming agent
+  replies, signed/notarized releases.
 
 ## Independent project
 

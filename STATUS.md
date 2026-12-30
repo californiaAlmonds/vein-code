@@ -14,9 +14,10 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#7 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#8 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
-README/site sync, and the roadmap hardening are on `main`, CI is green on Linux, macOS
+README/site sync, the roadmap hardening, and bracket matching
+(PR #8) are on `main`, CI is green on Linux, macOS
 (Apple Silicon), and Windows, and screenshots live in `assets/`.
 A **v0.1.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
@@ -31,10 +32,11 @@ What exists:
 - **Core logic** (`core/`, pure, no host capabilities): buffer with
   undo, file-tree model, syntax lexer, diff/patch, path-traversal
   guard, fuzzy match, workspace search core, bracket matching,
-  agent proposal parsing.
+  agent proposal parsing, go-to-line parsing/clamping.
 - **Native shell** (`app/`): window, file tree, tabs, editor surface
   (Vein owns its buffer — Blood 0.0.23's editor widget cannot expose
   edited text to the app), command palette, find-in-file,
+  go-to-line (Ctrl/Cmd+G, `N` or `N:col`, 1-based byte columns),
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
@@ -53,7 +55,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **205 tests pass** (128 core + 77 app, headless).
+- **214 tests pass** (135 core + 79 app, headless).
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - v0.1 polish pass: editor
@@ -206,7 +208,13 @@ guards, and re-review fixes until they pass.
   (`compose2.yml`, `docker-compose_prod.yml`), YAML under
   `.woodpecker/` (and its dir variants) plus `.woodpecker.yml`/
   `.drone.yml` incl. digit alternates (`.woodpecker2.yml`,
-  `.drone2.yml`), YAML at any depth under `.gitlab/`, alternate
+  `.drone2.yml`), pipeline YAML at any depth under `.buildkite/`
+  (and dir variants), anything under `.buildkite/hooks/` (repo
+  scripts the Buildkite agent executes), plus
+  `buildkite`/`.buildkite` YAML files, `appveyor.yml`/`yaml` and
+  `.appveyor.yml`/`yaml` files (both incl. digit/hyphen alternates
+  and suffix-append tails like `appveyor.yml-bak`),
+  YAML at any depth under `.gitlab/`, alternate
   credential homes `.ssh*`/`.aws*`/`.kube*`/`.gnupg*`/
   `.circleci*`/`.husky*`/`.vein*`, ...), but a secret under an
   innocent name — `vault/data.json`, `notes.txt` — is not detected,
