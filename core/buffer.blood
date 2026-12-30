@@ -486,6 +486,14 @@ pub fn Buffer.redo(mut b: Buffer) -> bool {
 /// saved text does not.
 pub fn Buffer.dirty(b: Buffer) -> bool { b.revision != b.saved_revision }
 
+/// Current text revision: changes on every edit, undo and redo
+/// (snapshots restore their own revision), never on caret moves
+/// or `mark_saved`. Revisions are unique per buffer state for the
+/// life of the buffer, so (revision, caret) identifies exactly
+/// what a derived view (e.g. the bracket-pair cache) computed
+/// from. Two different buffers can share a revision value.
+pub fn Buffer.revision(b: Buffer) -> u64 { b.revision }
+
 /// Mark the current state as saved.
 pub fn Buffer.mark_saved(mut b: Buffer) {
     b.saved_revision = b.revision

@@ -37,6 +37,15 @@ pub struct Tab {
     // Dominant newline style detected on open; save re-encodes
     // the LF buffer to it so CRLF files stay CRLF.
     newline_style: vein.core.NewlineStyle = .Lf
+    // Cached bracket pair for this tab's caret, keyed by buffer
+    // revision + caret + extension inside the cache (see
+    // core/brackets.blood). Per-tab storage is the tab-identity
+    // part of the key: another tab at the same revision/caret can
+    // never reuse this pair, and a reopened file or a workspace
+    // switch starts with a fresh cache. Refreshed by `handle`
+    // after each message; `draw_editor` only reads it, so frames
+    // never rescan the buffer for a pair.
+    bracket_cache: vein.core.BracketCache = vein.core.BracketCache.new()
 }
 
 pub struct State {
@@ -906,7 +915,33 @@ priv fn agent_context_send_allowed(mut s: State) -> bool needs { std.sys.Fs } {
 
 // ---------------------------------------------------------------- update
 
+/// Refresh the active tab's bracket-pair cache if the message
+/// just handled changed anything it keys on (buffer revision,
+/// caret, extension — tab identity is the per-tab storage). A
+/// cache hit is a few comparisons, so calling this after every
+/// message costs nothing when nothing relevant changed (scroll,
+/// panel toggles, save), and edit/undo/redo/caret/tab/workspace
+/// changes all funnel through here instead of each handler
+/// remembering to invalidate. Inactive tabs keep their cache;
+/// their key is rechecked when they become active, and an agent
+/// Apply into an inactive tab bumps its buffer revision, so a
+/// stale pair is never shown for it.
+priv fn refresh_bracket_cache(mut s: State) {
+    if !has_tab(s) { return }
+    let buf = s.tabs[s.active].buf
+    let ext = vein.core.ext_of(s.tabs[s.active].path)
+    let _ = s.tabs[s.active].bracket_cache.refresh(buf, ext)
+}
+
 priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
+    let cmds = handle_msg(mut s, move msg, move cmds)
+    refresh_bracket_cache(mut s)
+    move cmds
+}
+
+priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
 {
     match move msg {
@@ -2217,6 +2252,8 @@ priv struct Styles {
     selection_bg: ui.StyleId
     find: ui.StyleId
     find_bg: ui.StyleId
+    bracket: ui.StyleId
+    bracket_bg: ui.StyleId
     gutter: ui.StyleId
 }
 
@@ -2251,6 +2288,7 @@ priv fn draw_line(
     vis_ix: u64,
     st: Styles,
     matches: Vec<(u64, u64)>,
+    pair: Option<vein.core.BracketPair>,
 ) {
     let tab = s.active
     let text = s.tabs[tab].buf.line(line_ix)
@@ -2266,7 +2304,9 @@ priv fn draw_line(
         v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: 52.0 }, .Fixed { pt: 18.0 }, st.gutter)
         v.spacer("guttergap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         // Boundary-split rendering: span edges + caret + selection + find
-        // edges on this line, so each segment has exactly one style.
+        // + bracket-pair edges on this line, so each segment has
+        // exactly one style. Brackets are single ASCII bytes, so
+        // col..col+1 is exactly the bracket segment.
         let cuts: Vec<u64> = [0, text.len()]
         for sp in spans {
             cuts.push(sp.start)
@@ -2286,6 +2326,16 @@ priv fn draw_line(
                 sel_hi = if line_ix == el { ec } else { text.len() }
                 cuts.push(sel_lo)
                 cuts.push(sel_hi)
+            }
+        }
+        if pair is .Some(p) {
+            if p.open_line == line_ix {
+                cuts.push(p.open_col)
+                cuts.push(p.open_col + 1)
+            }
+            if p.close_line == line_ix {
+                cuts.push(p.close_col)
+                cuts.push(p.close_col + 1)
             }
         }
         for m in matches {
@@ -2314,7 +2364,7 @@ priv fn draw_line(
             let bb = if b <= text.len() { b } else { text.len() }
             let piece = text[a..bb].clone().replace("\t", "    ")
             let (style, bg) = segment_style(st, spans, a, line_ix, caret_line, caret_col,
-                has_sel, sel_lo, sel_hi, matches, s.find_query.len())
+                has_sel, sel_lo, sel_hi, matches, s.find_query.len(), pair)
             draw_segment(mut v, seg, piece, style, bg)
             seg += 1
         }
@@ -2351,8 +2401,37 @@ priv fn draw_segment(
     }
 }
 
+/// Which highlight wins for the segment starting at `at`:
+/// 1 caret, 2 selection, 3 find, 4 bracket pair, 0 syntax.
+/// Priority: caret > selection > find > bracket > syntax, so the
+/// bracket under the caret reads as the caret block while its mate
+/// carries the bracket tint, and an active selection/find match is
+/// never repainted by the pair. Pure, so the priority is testable
+/// without a window (app/main_tests.blood).
+pub fn segment_highlight(
+    at: u64,
+    line_ix: u64,
+    caret_line: u64,
+    caret_col: u64,
+    has_sel: bool,
+    sel_lo: u64,
+    sel_hi: u64,
+    matches: Vec<(u64, u64)>,
+    find_len: u64,
+    pair: Option<vein.core.BracketPair>,
+) -> u64 {
+    if line_ix == caret_line && at == caret_col { return 1 }
+    if has_sel && at >= sel_lo && at < sel_hi { return 2 }
+    if find_len > 0 {
+        for m in matches {
+            if m.0 == line_ix && at >= m.1 && at < m.1 + find_len { return 3 }
+        }
+    }
+    if pair is .Some(p) && p.contains(line_ix, at) { return 4 }
+    0
+}
+
 /// (text style, background style) for the segment starting at `at`.
-/// Priority: caret > selection > find > syntax.
 priv fn segment_style(
     st: Styles,
     spans: Vec<vein.core.Span>,
@@ -2365,20 +2444,14 @@ priv fn segment_style(
     sel_hi: u64,
     matches: Vec<(u64, u64)>,
     find_len: u64,
+    pair: Option<vein.core.BracketPair>,
 ) -> (ui.StyleId, Option<ui.StyleId>) {
-    if line_ix == caret_line && at == caret_col {
-        return (st.caret, .Some(st.caret_bg))
-    }
-    if has_sel && at >= sel_lo && at < sel_hi {
-        return (st.selection, .Some(st.selection_bg))
-    }
-    if find_len > 0 {
-        for m in matches {
-            if m.0 == line_ix && at >= m.1 && at < m.1 + find_len {
-                return (st.find, .Some(st.find_bg))
-            }
-        }
-    }
+    let hl = segment_highlight(at, line_ix, caret_line, caret_col,
+        has_sel, sel_lo, sel_hi, matches, find_len, pair)
+    if hl == 1 { return (st.caret, .Some(st.caret_bg)) }
+    if hl == 2 { return (st.selection, .Some(st.selection_bg)) }
+    if hl == 3 { return (st.find, .Some(st.find_bg)) }
+    if hl == 4 { return (st.bracket, .Some(st.bracket_bg)) }
     for sp in spans {
         if at >= sp.start && at < sp.end {
             return (kind_style(st, sp.kind), .None)
@@ -2439,6 +2512,15 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         })
         find_bg: v.style(ui.Style {
             bg: .Some(th_find_bg()), pad: ui.Insets.zero(),
+        })
+        // Bracket pair: bright accent glyph on a weak accent tint
+        // (theme.blood header has the contrast figures).
+        bracket: v.style(ui.Style {
+            color: .Some(th_accent_bright()),
+            font: mono, pad: ui.Insets.zero(),
+        })
+        bracket_bg: v.style(ui.Style {
+            bg: .Some(th_bracket_bg()), pad: ui.Insets.zero(),
         })
         gutter: v.style(ui.Style {
             color: .Some(th_gutter()), font: gutter_font, pad: ui.Insets.zero(),
@@ -2818,8 +2900,15 @@ priv fn draw_editor(
             // draw_line never scans off-screen matches per line.
             let (first, last) = vein.core.visible_range(total, scroll, count, 0)
             let matches = matches_in_range(find_matches, first, last)
+            // Bracket pair for the caret: read the tab's cache
+            // only — draw never scans. `handle` refreshes the
+            // cache after every message, so a stale or empty cache
+            // here (first frame of a directly-constructed state)
+            // simply shows no pair until the next message.
+            let pair = s.tabs[tab].bracket_cache.pair_for(
+                s.tabs[tab].buf, vein.core.ext_of(s.tabs[tab].path))
             for line_ix in first..last {
-                draw_line(s, mut v, line_ix, line_ix - first, st, matches)
+                draw_line(s, mut v, line_ix, line_ix - first, st, matches, pair)
             }
         }
     }
@@ -3016,6 +3105,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+? / F1   this help",
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
+                "Caret on/after a bracket highlights its pair",
                 "Esc               close overlay / find / clear selection",
                 "Copy/paste works in text fields; editor clipboard waits on upstream ui",
                 "Run commands are killed after 60s (no mid-run cancel yet)",

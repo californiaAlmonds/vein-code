@@ -22,7 +22,11 @@
 /// #1a0507 on #ff7a80 = 7.8:1; find-match #241203 on #e8a33d =
 /// 8.4:1, clearly distinct from the red selection. Selection is
 /// translucent accent (0.38 over the editor bg, composite
-/// ~#5d2223); plain text on it is 10.4:1.
+/// ~#5d2223); plain text on it is 10.4:1. Bracket-pair highlight
+/// is the bright accent glyph on a weaker accent tint (0.22,
+/// composite ~#3a1819; bright on it 6.3:1) — distinct from the
+/// caret (dark glyph, solid bright), selection (plain glyph,
+/// stronger tint) and find (amber).
 ///
 /// Glyph policy: only simple geometric / long-standing glyphs that
 /// common UI+mono fonts carry — ● ▸ ▾ × · ↑ ↓ → + − and ▶ for Run.
@@ -55,6 +59,8 @@ pub fn th_white() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
 pub fn th_add() -> ui.Color { ui.Color.from_rgb(0x7ee2a0u32, 1.0) }
 pub fn th_remove() -> ui.Color { ui.Color.from_rgb(0xff7a80u32, 1.0) }
 pub fn th_on_bright() -> ui.Color { ui.Color.from_rgb(0x1a0507u32, 1.0) }
+/// Bracket-pair background: accent at 0.22 alpha (see header).
+pub fn th_bracket_bg() -> ui.Color { th_accent().with_alpha(0.22) }
 pub fn th_find_bg() -> ui.Color { ui.Color.from_rgb(0xe8a33du32, 1.0) }
 pub fn th_on_find() -> ui.Color { ui.Color.from_rgb(0x241203u32, 1.0) }
 pub fn th_amber() -> ui.Color { ui.Color.from_rgb(0xf5c04eu32, 1.0) }
