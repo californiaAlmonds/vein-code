@@ -100,9 +100,30 @@ architecture.md intact.
 - **Multi-root workspaces** and workspace trust prompts.
 - **Themes + settings UI:** colour themes, font size/family, keybindings
   file. Settings stay plain files outside the repo.
-- **Editor depth:** soft wrap, multi-cursor, bracket matching, minimap
+- **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
+  (Bracket matching landed: caret on/after `()[]{}` highlights
+  the pair, stack-based nesting, 100k-byte scan cap per recompute,
+  result cached per tab by buffer revision/caret/extension so
+  frames never rescan. Same-line string/comment brackets are
+  inert, including Rust raw strings (raw C-strings included),
+  C++ raw strings, Swift raw strings and C/C++ multi-character
+  literals; JS/TS template and Blood string interpolation
+  brackets count as code; Python f-string expressions count as
+  code while format-spec literal text stays inert and nested
+  fields inside the spec count as code again; recognised
+  JSX/TSX elements are tracked so children-text apostrophes do
+  not open a string while attribute/expression strings stay
+  inert; prose files have no comments. Remaining limits:
+  block-comment and multi-line string/raw/template interiors on
+  later lines still count as code, JS/Swift regex-literal
+  brackets count as code, interpolation in other languages
+  (C#, Kotlin, Scala, Ruby) is not understood and Swift
+  interpolation is inert whole with its string, JSX children
+  text on later lines is scanned as JS (with a `don't`-style
+  apostrophe fallback), and generic JSX components are not
+  recognised — see core/brackets.blood header.)
 - **Extensions:** deliberately late. First a stable internal plugin
   surface (commands, panels) proven by built-ins; a public extension
   API only with a sandboxing story that preserves approval-first.
