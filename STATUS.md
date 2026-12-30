@@ -18,10 +18,11 @@ PRs #1–#10 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
-backup-tail sensitive-path classifier (PR #10) are on `main`,
+backup-tail sensitive-path classifier (PR #10), toggle line
+comment (PR #11), and delete line(s) (PR #12) are on `main`,
 CI is green on Linux, macOS (Apple Silicon), and Windows, and screenshots live in `assets/`.
-Delete line(s) (Ctrl/Cmd+Shift+K, also in the command palette)
-is added on this branch and is not yet merged.
+Indent/outdent line(s) (Ctrl/Cmd+] / Ctrl/Cmd+[, also in the
+command palette) is added on this branch and not yet merged.
 A **v0.1.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
 with **unsigned** Linux/macOS/Windows binary zips attached
@@ -36,7 +37,12 @@ What exists:
   undo, file-tree model, syntax lexer, diff/patch, path-traversal
   guard, fuzzy match, workspace search core, bracket matching,
   agent proposal parsing, go-to-line parsing/clamping,
-  duplicate/move/delete lines, toggle line comment (token by file type:
+  duplicate/move/delete lines, indent/outdent lines
+  (four-space unit matching the Tab key; outdent removes a
+  leading tab or up to four spaces; blank lines skipped in
+  both directions, a shebang line indents like any other, a
+  BOM first line is skipped),
+  toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
   with no line comment are a clean no-op).
@@ -46,7 +52,9 @@ What exists:
   go-to-line (Ctrl/Cmd+G, `N` or `N:col`, 1-based byte columns),
   toggle line comment (Ctrl/Cmd+/), duplicate line(s)
   (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down) and
-  delete line(s) (Ctrl/Cmd+Shift+K, added on this branch),
+  delete line(s) (Ctrl/Cmd+Shift+K, added on this branch) and
+  indent/outdent line(s) (Ctrl/Cmd+] / Ctrl/Cmd+[, added on
+  this branch),
   all also in the command palette and refusing behind an
   overlay/bar/confirm;
   find-in-files, agent panel, run panel, git panel.
@@ -67,7 +75,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **231 tests pass** (148 core + 83 app, headless).
+- **236 tests pass** (151 core + 85 app, headless).
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - v0.1 polish pass: editor

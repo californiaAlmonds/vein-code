@@ -36,7 +36,7 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 231 tests pass (148 core + 83 app,
+with the Blood toolchain (below). 236 tests pass (151 core + 85 app,
 headless), and CI is green on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
@@ -46,7 +46,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, toggle line comment | Done; 148 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment | Done; 151 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -78,7 +78,9 @@ workspace shown is a throwaway test folder.
   palette; token by file type, shebang line never touched, clean no-op
   where a file type has no line comment), duplicate line(s)
   (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down), delete
-  line(s) (Ctrl/Cmd+Shift+K), syntax
+  line(s) (Ctrl/Cmd+Shift+K), indent/outdent line(s)
+  (Ctrl/Cmd+] / Ctrl/Cmd+[, four-space unit matching Tab, blank
+  lines skipped), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
