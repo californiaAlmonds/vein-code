@@ -1,0 +1,3201 @@
+/// Bracket matching for the editor: when the caret sits on a bracket
+/// or immediately after one, find its pair — `()`, `[]`, `{}` —
+/// honouring nesting across lines.
+///
+/// Coordinates are (line, byte-column), exactly like `Buffer`
+/// (columns are UTF-8 byte offsets, never char indices), so a pair
+/// can be fed straight into the renderer's segment cuts.
+///
+/// Rules, deliberately strict and bounded:
+/// - Candidate order: the bracket under the caret first, then the
+///   bracket immediately before it. Between `)(` the forward pair
+///   wins; after typing `()` the caret is between the pair and both
+///   readings give the same pair.
+/// - Nesting uses a stack over all three bracket types, so an
+///   interleaved mismatch (`([)]`, `{ ( }`) has NO match rather
+///   than a same-type-only guess.
+/// - Brackets inside strings and comments are inert: they never
+///   start a match and never count while scanning. Classification
+///   is per line. For Rust, C, C++, JS/TS, Blood, Python and Swift
+///   this module scans the line itself (the syntax lexer in
+///   lexer.blood is unchanged and still drives highlighting
+///   colours), which covers same-line raw strings (Rust `r#"..."#`
+///   / `r"..."` / `br#"..."#` / raw C-strings `cr#"..."#`, C++
+///   `R"delim(...)delim"` with the usual encoding prefixes, Swift
+///   `#"..."#` / `##"..."##` / `#"""..."""#`), C/C++
+///   multi-character literals (`'a)'`), and string interpolation:
+///   brackets inside `${...}` in JS/TS template literals and Blood
+///   strings count as code while the literal parts stay inert. In
+///   Python f-strings the replacement-field expression counts as
+///   code, the format-spec literal part (after a top-level `:`,
+///   including fill brackets like `f"{x:)>10}"`) stays inert, and
+///   nested replacement fields inside the spec count as code
+///   again; conversion (`!r`) and debug (`=`) parts are handled,
+///   and a field that cannot be parsed confidently is inert whole
+///   rather than guessed. Nested strings/templates inside an
+///   interpolation are handled the same way, to a nesting depth of
+///   32; deeper nesting is treated as inert, i.e. no pair rather
+///   than a guessed pair. In jsx/tsx, recognised JSX elements are
+///   tracked (tag header, children text, expression containers):
+///   quotes/backticks/comment markers in children text are literal
+///   (`don't (x)` pairs), attribute strings stay inert whole, and
+///   expression-container strings/templates/comments stay inert;
+///   comparisons and generic arrows (`<T,>`, `<T extends S>`,
+///   `<const T>`) are not mistaken for elements in tsx (a boolean
+///   attribute literally named `extends` is therefore not
+///   recognised as an element in tsx; it is in jsx). Other extensions use the line
+///   lexer's string/comment spans, plus HTML/XML `<!-- -->`
+///   comments, SQL `--` line comments and JSONC `//`/`/* */`
+///   comments. Prose files (`.txt`/`.text`/`.log`) have no
+///   comments; in prose, markup text (HTML/XML/SVG) and YAML
+///   plain scalars an apostrophe glued to a word (`don't`) is
+///   not a string opener, so a URL's `//` or a `#` heading does
+///   not swallow later brackets, while quoted spans (single or
+///   double, after whitespace/`=`/`>`) stay inert. Markdown
+///   keeps its own rules — headings pair, inline code spans
+///   (equal-length backtick runs, so double-backtick spans may
+///   contain single backticks) and fences stay inert.
+/// - Known limits, mostly inherited from per-line classification:
+///   brackets inside a block comment, a multi-line string, a
+///   multi-line raw string or a multi-line template/f-string on
+///   lines AFTER the opener line are counted as code; brackets in
+///   JS/Swift regex literals are counted as code (a regex
+///   containing a quote, backtick or `}` can also mislead
+///   interpolation scanning on that line); interpolation in other
+///   languages (C# `$"..."`, Kotlin/Scala/Ruby string
+///   interpolation, C# verbatim `@"..."`) is not understood, so
+///   brackets inside those strings are inert or, for verbatim
+///   strings with doubled quotes, can be miscounted, and Swift
+///   string interpolation (`\(...)`, `\#(...)` in raw strings) is
+///   inert whole with its string rather than code; JSX children
+///   text on lines after the opening tag's line is scanned as JS
+///   (a `don't`-style apostrophe there still does not open a
+///   string, but `'tis (x)` or `{name}'s (x)` can still mask a
+///   pair), a JSX element directly after a block's `}` and generic
+///   JSX components (`<Foo<string> />`) are not recognised as
+///   elements (same apostrophe fallback applies), and JSX in plain
+///   `.js`/`.ts` files is not tracked; YAML block-scalar content
+///   on following lines is scanned as YAML code; the generic
+///   fallback for
+///   unknown extensions still treats `'` as a string opener, and
+///   SQL files get the generic lexer's `//` comment rule. A `.h`
+///   file is scanned as C++ (raw strings included).
+/// - Bounded work: one scan examines at most `BRACKET_SCAN_CAP`
+///   bytes from the candidate (newlines count as one byte) and
+///   gives up (`.None`) beyond that. Classification of a bracket
+///   line is linear in its length (hash runs, nested JSX
+///   attribute containers and Markdown backtick runs included;
+///   raw-string hash counts above 64 and JSX container lookahead
+///   past 1024 bytes are not recognised/validated, as documented
+///   at those scanners). That bounds a single recompute; it does
+///   not make it free — a worst-case recompute still walks up to
+///   100k bytes and classifies the bracket lines it crosses,
+///   which is why the editor caches the result (see
+///   `BracketCache` below) and only recomputes when the buffer
+///   revision, caret or extension changes, never per frame. A
+///   single line longer than the cap is never classified for
+///   bracket matching either — a bracket on such a line (minified
+///   bundles) reports no match. That bounds only the extra work
+///   bracket matching adds: the renderer still lexes each visible
+///   line for highlighting every frame, minified lines included
+///   (pre-existing behaviour, not bracket matching's doing).
+namespace vein.core
+
+/// Max bytes examined in one direction from the candidate bracket,
+/// and max line length classified for string/comment inertness.
+pub const BRACKET_SCAN_CAP: u64 = 100000
+
+@derive(Copy)
+pub struct BracketPair {
+    open_line: u64
+    open_col: u64
+    close_line: u64
+    close_col: u64
+}
+
+/// True when (line, col) is one of the two bracket positions.
+pub fn BracketPair.contains(p: BracketPair, line: u64, col: u64) -> bool {
+    (line == p.open_line && col == p.open_col)
+        || (line == p.close_line && col == p.close_col)
+}
+
+priv fn br_is_open(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+
+priv fn br_is_close(b: u8) -> bool { b == ')' || b == ']' || b == '}' }
+
+priv fn br_is_bracket(b: u8) -> bool { br_is_open(b) || br_is_close(b) }
+
+/// The opener matching closer `b` (0 when `b` is not a closer).
+priv fn br_opener_of(b: u8) -> u8 {
+    if b == ')' { return '(' }
+    if b == ']' { return '[' }
+    if b == '}' { return '{' }
+    0
+}
+
+/// The closer matching opener `b` (0 when `b` is not an opener).
+priv fn br_closer_of(b: u8) -> u8 {
+    if b == '(' { return ')' }
+    if b == '[' { return ']' }
+    if b == '{' { return '}' }
+    0
+}
+
+// ------------------------------------------------------- classification
+//
+// Inert ranges are (start, end) byte columns, sorted and
+// non-overlapping. Families scanned by this module: 1 = Rust,
+// 2 = C++, 3 = JS/TS (jsx/tsx get JSX-aware scanning), 4 = Blood,
+// 5 = Python, 6 = Swift, 7 = C. Everything else (0) reuses the
+// line lexer's string/comment spans.
+
+priv fn br_family(ext: str) -> u64 {
+    if ext == "rs" { return 1 }
+    if ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp"
+        || ext == "hh" || ext == "hxx" || ext == "h" { return 2 }
+    if ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs"
+        || ext == "ts" || ext == "tsx" || ext == "mts"
+        || ext == "cts" { return 3 }
+    if ext == "blood" { return 4 }
+    if ext == "py" || ext == "pyw" || ext == "pyi" { return 5 }
+    if ext == "swift" { return 6 }
+    if ext == "c" { return 7 }
+    0
+}
+
+priv fn br_is_ident_part(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9') || b == '_' || b == '$' || b >= 128
+}
+
+/// True when a construct starting at `i` is not glued to a preceding
+/// identifier (so `myr#"..."#` or `xR"(...)"` is not a raw string).
+priv fn br_boundary_before(text: str, i: u64) -> bool {
+    i == 0 || !br_is_ident_part(text.byte(i - 1))
+}
+
+/// End (exclusive) of a quoted string starting at `i`, or `end`
+/// when unterminated on this line.
+priv fn br_scan_quoted(text: str, i: u64, end: u64, quote: u8, escapes: bool) -> u64 {
+    let j: u64 = i + 1
+    while j < end {
+        let c: u8 = text.byte(j)
+        if escapes && c == '\\' {
+            j += 2
+            continue
+        }
+        if c == quote { return j + 1 }
+        j += 1
+    }
+    end
+}
+
+/// End of a char literal ('x', '\n', '\u{28}') starting at `i`, or
+/// 0 when the quote is something else (e.g. a Rust lifetime).
+/// Mirrors the lexer's rule so classification does not diverge.
+/// With `multi` (C/C++ only) a multi-character literal ('ab',
+/// 'a)') also scans whole to its closing quote; Rust must not use
+/// that rule, or a pair of lifetimes ('a, 'b) would swallow the
+/// code between them. A digit-separator apostrophe (1'000'000)
+/// is never a char literal opener.
+priv fn br_scan_char(text: str, i: u64, end: u64, multi: bool) -> u64 {
+    if multi {
+        if i > 0 && i + 1 < end
+            && br_is_ident_part(text.byte(i - 1))
+            && br_is_ident_part(text.byte(i + 1)) {
+            // Digit separator (`1'000`, `0xFF'FF`) vs prefixed
+            // char literal (`u8'a'`, `L'a'`): a separator's
+            // preceding token starts with a digit; a prefix is
+            // exactly u8/u/U/L at a token boundary.
+            let prev: u8 = text.byte(i - 1)
+            let is_prefix: bool = (prev == 'u' || prev == 'U'
+                    || prev == 'L')
+                && (i < 2 || !br_is_ident_part(text.byte(i - 2)))
+                || (prev == '8' && i >= 2 && text.byte(i - 2) == 'u'
+                    && (i < 3 || !br_is_ident_part(text.byte(i - 3))))
+            if !is_prefix {
+                let tok: u64 = i
+                while tok > 0 && (br_is_ident_part(text.byte(tok - 1))
+                    || text.byte(tok - 1) == '.') {
+                    tok -= 1
+                }
+                if tok < i && text.byte(tok) >= '0'
+                    && text.byte(tok) <= '9' {
+                    return 0
+                }
+            }
+        }
+        let j: u64 = i + 1
+        while j < end {
+            let c: u8 = text.byte(j)
+            if c == '\\' {
+                j += 2
+                continue
+            }
+            if c == '\'' {
+                // `''` (empty, invalid but typed) is inert whole
+                // so its second quote does not swallow the line.
+                return j + 1
+            }
+            j += 1
+        }
+        // Unterminated char literal (still being typed, e.g.
+        // `f('a)`): inert to end of line, like an unterminated
+        // string, so the `)` inside it never pairs.
+        if end > i + 1 { return end }
+        return 0
+    }
+    if i + 2 < end && text.byte(i + 1) != '\\' && text.byte(i + 1) != '\''
+        && text.byte(i + 2) == '\'' {
+        return i + 3
+    }
+    if i + 1 < end && text.byte(i + 1) == '\\' {
+        let j: u64 = i + 2
+        while j < end && j <= i + 12 {
+            if text.byte(j) == '\'' { return j + 1 }
+            j += 1
+        }
+    }
+    0
+}
+
+/// End of a `/* ... */` comment starting at `i` (`end` when
+/// unterminated). Rust block comments nest; C++ ones do not.
+priv fn br_scan_block_comment(text: str, i: u64, end: u64, nest: bool) -> u64 {
+    let depth: u64 = 1
+    let j: u64 = i + 2
+    while j + 1 < end {
+        if nest && text.byte(j) == '/' && text.byte(j + 1) == '*' {
+            depth += 1
+            j += 2
+            continue
+        }
+        if text.byte(j) == '*' && text.byte(j + 1) == '/' {
+            depth -= 1
+            j += 2
+            if depth == 0 { return j }
+            continue
+        }
+        j += 1
+    }
+    end
+}
+
+/// If a Rust raw string (`r"..."`, `r#"..."#`, `br##"..."##`, and
+/// the raw C-string forms `cr"..."` / `cr#"..."#`) starts at `i`,
+/// its end (exclusive; `end` when unterminated on this line). 0
+/// when no raw string starts at `i` — including raw identifiers
+/// (`r#fn`), where no quote follows the hashes.
+priv fn br_raw_rust_end(text: str, i: u64, end: u64) -> u64 {
+    if !br_boundary_before(text, i) { return 0 }
+    let j: u64 = i
+    if text.byte(j) == 'b' || text.byte(j) == 'c' {
+        j += 1
+        if j >= end { return 0 }
+    }
+    if text.byte(j) != 'r' { return 0 }
+    j += 1
+    let hashes: u64 = 0
+    while j < end && text.byte(j) == '#' {
+        hashes += 1
+        j += 1
+    }
+    // Absurd hash counts are not recognised (the quote then scans
+    // as a plain string): it caps the per-quote terminator check
+    // below, so a hostile line cannot make classification
+    // quadratic in the hash count.
+    if hashes > 64 { return 0 }
+    if j >= end || text.byte(j) != '"' { return 0 }
+    j += 1
+    // Content runs to the first `"` followed by exactly `hashes`
+    // `#` bytes (more hashes than that still closes: the extra
+    // ones are following code, e.g. an attribute or a macro).
+    while j < end {
+        if text.byte(j) == '"' {
+            let k: u64 = 0
+            while k < hashes && j + 1 + k < end && text.byte(j + 1 + k) == '#' {
+                k += 1
+            }
+            if k == hashes { return j + 1 + hashes }
+        }
+        j += 1
+    }
+    end
+}
+
+/// If a C++ raw string (`R"delim(...)delim"`, with optional
+/// `u8`/`u`/`U`/`L` encoding prefix) starts at `i`, its end
+/// (exclusive; `end` when unterminated). 0 when none starts at `i`.
+priv fn br_raw_cpp_end(text: str, i: u64, end: u64) -> u64 {
+    if !br_boundary_before(text, i) { return 0 }
+    let j: u64 = i
+    // Optional encoding prefix.
+    if j + 1 < end && text.byte(j) == 'u' && text.byte(j + 1) == '8' {
+        j += 2
+    } else if j < end && (text.byte(j) == 'u' || text.byte(j) == 'U'
+        || text.byte(j) == 'L') {
+        j += 1
+    }
+    if j + 1 >= end || text.byte(j) != 'R' || text.byte(j + 1) != '"' {
+        return 0
+    }
+    j += 2
+    // Delimiter: up to 16 chars, none of space, parens, backslash.
+    let delim_start: u64 = j
+    while j < end && text.byte(j) != '(' {
+        let c: u8 = text.byte(j)
+        if c == ' ' || c == '\t' || c == ')' || c == '\\' || c == '"'
+            || j - delim_start >= 16 {
+            return 0
+        }
+        j += 1
+    }
+    if j >= end { return 0 }
+    let delim_len: u64 = j - delim_start
+    j += 1
+    // Content runs to `)` + delim + `"`. Byte-wise compare: a
+    // slice here could end inside a multi-byte character after
+    // the `)` and trap on valid non-ASCII content.
+    while j < end {
+        if text.byte(j) == ')'
+            && j + 1 + delim_len < end
+            && text.byte(j + 1 + delim_len) == '"' {
+            let matches: bool = true
+            let k: u64 = 0
+            while k < delim_len {
+                if text.byte(j + 1 + k) != text.byte(delim_start + k) {
+                    matches = false
+                }
+                k += 1
+            }
+            if matches { return j + 2 + delim_len }
+        }
+        j += 1
+    }
+    end
+}
+
+/// End of a Swift interpolation's parenthesised expression, where
+/// `i` is the `(` after `\` (plain string) or `\#...#` (raw
+/// string). Nested strings/raw strings/comments are skipped whole
+/// so a `)` inside one does not close the interpolation. This is
+/// only used to find where the enclosing Swift string really ends:
+/// the whole string, interpolation included, stays inert (Swift
+/// interpolation brackets do not pair — see the module header).
+/// `end` when unterminated or beyond the nesting depth cap.
+priv fn br_swift_paren_end(text: str, i: u64, end: u64, depth: u64) -> u64 {
+    if depth >= 32 { return end }
+    let paren_depth: u64 = 0
+    let j: u64 = i
+    while j < end {
+        let b: u8 = text.byte(j)
+        if b == '/' && j + 1 < end && text.byte(j + 1) == '/' {
+            return end
+        }
+        if b == '/' && j + 1 < end && text.byte(j + 1) == '*' {
+            j = br_scan_block_comment(text, j, end, true)
+            continue
+        }
+        if b == '#' {
+            let raw_end: u64 = br_swift_raw_end(text, j, end, depth + 1)
+            if raw_end > 0 {
+                j = raw_end
+                continue
+            }
+        }
+        if b == '"' {
+            j = br_swift_string_end(text, j, end, depth + 1)
+            continue
+        }
+        if b == '(' { paren_depth += 1 }
+        if b == ')' {
+            paren_depth -= 1
+            if paren_depth == 0 { return j + 1 }
+        }
+        j += 1
+    }
+    end
+}
+
+/// End of a Swift plain or multiline (`"""`) string starting at
+/// the quote `i`, skipping `\(` interpolations whole so a quote
+/// inside one does not end the string early. `end` when
+/// unterminated on this line.
+priv fn br_swift_string_end(text: str, i: u64, end: u64, depth: u64) -> u64 {
+    if depth >= 32 { return end }
+    let triple: bool = i + 2 < end && text.byte(i + 1) == '"'
+        && text.byte(i + 2) == '"'
+    let j: u64 = if triple { i + 3 } else { i + 1 }
+    while j < end {
+        let c: u8 = text.byte(j)
+        if c == '\\' {
+            if j + 1 < end && text.byte(j + 1) == '(' {
+                j = br_swift_paren_end(text, j + 1, end, depth + 1)
+                continue
+            }
+            j += 2
+            continue
+        }
+        if c == '"' {
+            if triple {
+                if j + 2 < end && text.byte(j + 1) == '"'
+                    && text.byte(j + 2) == '"' {
+                    return j + 3
+                }
+                j += 1
+                continue
+            }
+            return j + 1
+        }
+        j += 1
+    }
+    end
+}
+
+/// If a Swift raw string (`#"..."#`, `##"..."##`, `#"""..."""#`)
+/// starts at `i`, its end (exclusive; `end` when unterminated on
+/// this line). 0 when none starts at `i` — `#available`, macros
+/// and other `#` constructs are not raw strings. A `\#...#(`
+/// interpolation with the same hash count is skipped whole, so a
+/// terminator-looking `"#` inside its nested strings does not end
+/// the raw string early.
+priv fn br_swift_raw_end(text: str, i: u64, end: u64, depth: u64) -> u64 {
+    if depth >= 32 { return end }
+    // Only the start of a hash run can open a raw string. Without
+    // this, every `#` in a long run rescans the rest of the run
+    // and classification is quadratic on a hostile line.
+    if i > 0 && text.byte(i - 1) == '#' { return 0 }
+    let j: u64 = i
+    while j < end && text.byte(j) == '#' { j += 1 }
+    let hashes: u64 = j - i
+    // As in Rust raw strings, absurd hash counts are not
+    // recognised, capping the per-quote terminator check.
+    if hashes == 0 || hashes > 64 || j >= end || text.byte(j) != '"' {
+        return 0
+    }
+    let triple: bool = j + 2 < end && text.byte(j + 1) == '"'
+        && text.byte(j + 2) == '"'
+    let k: u64 = if triple { j + 3 } else { j + 1 }
+    while k < end {
+        let c: u8 = text.byte(k)
+        if c == '\\' {
+            // Interpolation only with exactly `hashes` hashes.
+            let h: u64 = 0
+            while k + 1 + h < end && text.byte(k + 1 + h) == '#' {
+                h += 1
+            }
+            if h == hashes && k + 1 + h < end
+                && text.byte(k + 1 + h) == '(' {
+                k = br_swift_paren_end(text, k + 1 + h, end, depth + 1)
+                continue
+            }
+            k += 1
+            continue
+        }
+        if c == '"' {
+            let quote_end: u64 = if triple { k + 3 } else { k + 1 }
+            if triple && !(k + 2 < end && text.byte(k + 1) == '"'
+                && text.byte(k + 2) == '"') {
+                k += 1
+                continue
+            }
+            let h: u64 = 0
+            while h < hashes && quote_end + h < end
+                && text.byte(quote_end + h) == '#' {
+                h += 1
+            }
+            if h == hashes { return quote_end + hashes }
+            k += 1
+            continue
+        }
+        k += 1
+    }
+    end
+}
+
+/// Inert ranges for Swift, scanned here rather than via the line
+/// lexer so a comment/string marker inside a raw string cannot
+/// leak an inert span past the raw string's terminator. Strings
+/// (plain, multiline, raw) are inert whole, interpolation
+/// included; block comments nest, as in Swift.
+priv fn br_swift_ranges(text: str) -> Vec<(u64, u64)> {
+    let ranges: Vec<(u64, u64)> = []
+    let end: u64 = text.len
+    let i: u64 = 0
+    while i < end {
+        let b: u8 = text.byte(i)
+        if b == '/' && i + 1 < end && text.byte(i + 1) == '/' {
+            ranges.push((i, end))
+            return ranges
+        }
+        if b == '/' && i + 1 < end && text.byte(i + 1) == '*' {
+            let comment_end: u64 = br_scan_block_comment(text, i, end, true)
+            ranges.push((i, comment_end))
+            i = comment_end
+            continue
+        }
+        if b == '#' {
+            let raw_end: u64 = br_swift_raw_end(text, i, end, 0)
+            if raw_end > 0 {
+                ranges.push((i, raw_end))
+                i = raw_end
+                continue
+            }
+        }
+        if b == '"' {
+            let str_end: u64 = br_swift_string_end(text, i, end, 0)
+            ranges.push((i, str_end))
+            i = str_end
+            continue
+        }
+        i += 1
+    }
+    ranges
+}
+
+/// Scan an interpolation expression starting just after its
+/// opening brace (`${` or `{`). Returns (expr_end, after_close):
+/// the index of the matching `}` and just past it, or (end, end)
+/// when the brace never closes on this line. Nested strings,
+/// templates, f-strings, char literals and comments are skipped
+/// whole so a `}` inside one does not close the expression.
+/// `depth` is the interpolation nesting depth; beyond 32 the rest
+/// of the line is treated as one inert expression (no pair, never
+/// a guessed pair) and recursion stays bounded on hostile lines.
+priv fn br_scan_expr(
+    text: str, ext: str, start: u64, end: u64, depth: u64,
+) -> (u64, u64) {
+    if depth >= 32 { return (end, end) }
+    let family: u64 = br_family(ext)
+    let brace_depth: u64 = 1
+    let i: u64 = start
+    let sink: Vec<(u64, u64)> = []
+    while i < end {
+        let b: u8 = text.byte(i)
+        if family != 5 && b == '/' && i + 1 < end && text.byte(i + 1) == '/' {
+            return (end, end)
+        }
+        if family != 5 && b == '/' && i + 1 < end && text.byte(i + 1) == '*' {
+            i = br_scan_block_comment(text, i, end, family == 1)
+            continue
+        }
+        if family == 5 && b == '#' {
+            return (end, end)
+        }
+        if family == 3 && b == '`' {
+            i = br_scan_template(text, ext, i, end, depth + 1, mut sink, false)
+            continue
+        }
+        if family == 4 && b == '"' {
+            i = br_scan_blood_string(text, ext, i, end, depth + 1, mut sink, false)
+            continue
+        }
+        if family == 5 {
+            let py_end: u64 = br_scan_py_string(text, ext, i, end, depth + 1, mut sink, false)
+            if py_end > 0 {
+                i = py_end
+                continue
+            }
+        }
+        if (b == '"' || (family == 3 && b == '\''))
+            && !((ext == "jsx" || ext == "tsx")
+                && br_jsx_quote_is_literal(text, i)) {
+            i = br_scan_quoted(text, i, end, b, true)
+            continue
+        }
+        if b == '\'' && family != 3 && family != 5 {
+            let char_end: u64 = br_scan_char(text, i, end, family == 2 || family == 7)
+            if char_end > 0 {
+                i = char_end
+                continue
+            }
+        }
+        if b == '{' { brace_depth += 1 }
+        if b == '}' {
+            brace_depth -= 1
+            if brace_depth == 0 { return (i, i + 1) }
+        }
+        i += 1
+    }
+    (end, end)
+}
+
+/// Scan a JS/TS template literal starting at the backtick `i`.
+/// With `emit`, literal parts (including the `${` and `}` markers)
+/// are pushed as inert ranges and each `${...}` expression is
+/// classified as code. Returns the end (exclusive).
+priv fn br_scan_template(
+    text: str, ext: str, i: u64, end: u64, depth: u64,
+    mut ranges: Vec<(u64, u64)>, emit: bool,
+) -> u64 {
+    if depth >= 32 {
+        if emit { ranges.push((i, end)) }
+        return end
+    }
+    let literal_start: u64 = i
+    let j: u64 = i + 1
+    while j < end {
+        let c: u8 = text.byte(j)
+        if c == '\\' {
+            j += 2
+            continue
+        }
+        if c == '`' {
+            if emit { ranges.push((literal_start, j + 1)) }
+            return j + 1
+        }
+        if c == '$' && j + 1 < end && text.byte(j + 1) == '{' {
+            if emit { ranges.push((literal_start, j + 2)) }
+            let (expr_end, after) = br_scan_expr(text, ext, j + 2, end, depth)
+            if emit {
+                br_classify_range(text, ext, j + 2, expr_end, depth + 1, mut ranges)
+                if after > expr_end { ranges.push((expr_end, after)) }
+            }
+            literal_start = after
+            j = after
+            continue
+        }
+        j += 1
+    }
+    if emit { ranges.push((literal_start, end)) }
+    end
+}
+
+/// Scan a Blood string starting at the quote `i`, honouring
+/// `${...}` interpolation (a nested string inside the expression
+/// does not end this string). `$name` interpolation has no
+/// brackets and stays literal, and `$$` is an escaped literal
+/// dollar, so `$${...}` does not interpolate. With `emit`,
+/// literal parts are pushed inert and expressions classified
+/// as code.
+priv fn br_scan_blood_string(
+    text: str, ext: str, i: u64, end: u64, depth: u64,
+    mut ranges: Vec<(u64, u64)>, emit: bool,
+) -> u64 {
+    if depth >= 32 {
+        if emit { ranges.push((i, end)) }
+        return end
+    }
+    let literal_start: u64 = i
+    let j: u64 = i + 1
+    while j < end {
+        let c: u8 = text.byte(j)
+        if c == '\\' {
+            j += 2
+            continue
+        }
+        if c == '"' {
+            if emit { ranges.push((literal_start, j + 1)) }
+            return j + 1
+        }
+        if c == '$' && j + 1 < end && text.byte(j + 1) == '$' {
+            j += 2
+            continue
+        }
+        if c == '$' && j + 1 < end && text.byte(j + 1) == '{' {
+            if emit { ranges.push((literal_start, j + 2)) }
+            let (expr_end, after) = br_scan_expr(text, ext, j + 2, end, depth)
+            if emit {
+                br_classify_range(text, ext, j + 2, expr_end, depth + 1, mut ranges)
+                if after > expr_end { ranges.push((expr_end, after)) }
+            }
+            literal_start = after
+            j = after
+            continue
+        }
+        j += 1
+    }
+    if emit { ranges.push((literal_start, end)) }
+    end
+}
+
+/// Scan one Python f-string replacement field whose `{` is at
+/// `open`, returning just past its matching `}` (`end` when it
+/// never closes on this line). Grammar handled:
+/// `{ expression [=] [!conversion] [: format_spec] }`, where the
+/// format spec's literal part is inert — a fill bracket such as
+/// the `)` in `f"{x:)>10}"` or the `(` in `f"{x:(>{w}}"` never
+/// counts — while nested replacement fields inside the spec
+/// (`{w}` above) are code again, recursively. The expression is
+/// classified as code (nested strings/f-strings included); a
+/// top-level `:` starts the spec (colons inside `[]`/`{}`/`()`
+/// belong to the expression: slices, dicts), a top-level single
+/// `=` is the debug specifier (`==`/`<=`/`>=`/`!=` are not), and
+/// `!r`/`!s`/`!a` followed by `:` or `}` is the conversion
+/// (`!=` is not). With `open_inert` (a field directly in the
+/// f-string literal) the field's own braces are inert; a nested
+/// field inside a format spec keeps code braces, so caret on
+/// `{w}` pairs. Anything that cannot be parsed confidently —
+/// empty expression, mismatched bracket, stray `!`, `#` comment,
+/// unterminated field — makes the whole field inert instead of
+/// guessing: brackets outside it still pair, none inside do.
+priv fn br_scan_py_field(
+    text: str, ext: str, open: u64, end: u64, depth: u64,
+    mut ranges: Vec<(u64, u64)>, emit: bool, open_inert: bool,
+) -> u64 {
+    if depth >= 32 {
+        if emit { ranges.push((open, end)) }
+        return end
+    }
+    let local: Vec<(u64, u64)> = []
+    if open_inert { local.push((open, open + 1)) }
+    let expr_start: u64 = open + 1
+    let stack: Vec<u64> = []
+    // 0 = expression, 1 = debug `=` tail, 2 = format spec,
+    // 3 = just after a conversion (expect `:` or `}`).
+    let phase: u64 = 0
+    let literal_start: u64 = open
+    let expr_done: bool = false
+    let bad: bool = false
+    let done: bool = false
+    let after: u64 = end
+    let i: u64 = expr_start
+    while i < end && !done {
+        let b: u8 = text.byte(i)
+        if phase == 0 {
+            if b == '#' {
+                // Comment inside the field: the rest of the line
+                // cannot be classified confidently.
+                bad = true
+                i = end
+                continue
+            }
+            let str_end: u64 = br_scan_py_string(
+                text, ext, i, end, depth + 1, mut local, false)
+            if str_end > 0 {
+                i = str_end
+                continue
+            }
+            if stack.len() == 0 && b == '!' {
+                if i + 1 < end && text.byte(i + 1) == '=' {
+                    i += 2
+                    continue
+                }
+                if i + 2 < end
+                    && (text.byte(i + 1) == 'r' || text.byte(i + 1) == 's'
+                        || text.byte(i + 1) == 'a')
+                    && (text.byte(i + 2) == ':' || text.byte(i + 2) == '}'
+                        || text.byte(i + 2) == ' '
+                        || text.byte(i + 2) == '\t') {
+                    if !expr_done {
+                        expr_done = true
+                        let empty: bool = true
+                        let k: u64 = expr_start
+                        while k < i {
+                            if text.byte(k) != ' ' && text.byte(k) != '\t' {
+                                empty = false
+                            }
+                            k += 1
+                        }
+                        if empty { bad = true }
+                        if emit {
+                            br_classify_range(
+                                text, ext, expr_start, i, depth + 1, mut local)
+                        }
+                    }
+                    local.push((i, i + 2))
+                    i += 2
+                    phase = 3
+                    continue
+                }
+                bad = true
+                i += 1
+                continue
+            }
+            if stack.len() == 0 && (b == ':' || (b == '='
+                && !(i + 1 < end && text.byte(i + 1) == '=')
+                && !(i > expr_start && (text.byte(i - 1) == '='
+                    || text.byte(i - 1) == '<' || text.byte(i - 1) == '>'
+                    || text.byte(i - 1) == '!')))) {
+                if !expr_done {
+                    expr_done = true
+                    let empty: bool = true
+                    let k: u64 = expr_start
+                    while k < i {
+                        if text.byte(k) != ' ' && text.byte(k) != '\t' {
+                            empty = false
+                        }
+                        k += 1
+                    }
+                    if empty { bad = true }
+                    if emit {
+                        br_classify_range(
+                            text, ext, expr_start, i, depth + 1, mut local)
+                    }
+                }
+                if b == ':' {
+                    phase = 2
+                } else {
+                    phase = 1
+                }
+                literal_start = i
+                i += 1
+                continue
+            }
+            if br_is_open(b) {
+                stack.push(b.to_u64())
+                i += 1
+                continue
+            }
+            if br_is_close(b) {
+                if stack.len() == 0 && b == '}' {
+                    if !expr_done {
+                        expr_done = true
+                        let empty: bool = true
+                        let k: u64 = expr_start
+                        while k < i {
+                            if text.byte(k) != ' ' && text.byte(k) != '\t' {
+                                empty = false
+                            }
+                            k += 1
+                        }
+                        if empty { bad = true }
+                        if emit {
+                            br_classify_range(
+                                text, ext, expr_start, i, depth + 1, mut local)
+                        }
+                    }
+                    if open_inert { local.push((i, i + 1)) }
+                    after = i + 1
+                    done = true
+                    continue
+                }
+                if stack.len() > 0
+                    && stack[stack.len() - 1] == br_opener_of(b).to_u64() {
+                    stack.truncate(stack.len() - 1)
+                    i += 1
+                    continue
+                }
+                // Mismatched closer: unparseable field. A `}` here
+                // still ends the field (recovery), so brackets
+                // after it pair normally; the field stays inert.
+                bad = true
+                if b == '}' {
+                    after = i + 1
+                    done = true
+                    continue
+                }
+                i += 1
+                continue
+            }
+            i += 1
+            continue
+        }
+        if phase == 1 {
+            // Debug `=` tail: whitespace, then conversion, spec
+            // or the closing brace; anything else is unparseable.
+            if b == ' ' || b == '\t' {
+                i += 1
+                continue
+            }
+            if b == '!' && i + 2 < end
+                && (text.byte(i + 1) == 'r' || text.byte(i + 1) == 's'
+                    || text.byte(i + 1) == 'a')
+                && (text.byte(i + 2) == ':' || text.byte(i + 2) == '}'
+                    || text.byte(i + 2) == ' '
+                    || text.byte(i + 2) == '\t') {
+                if literal_start < i { local.push((literal_start, i)) }
+                local.push((i, i + 2))
+                i += 2
+                phase = 3
+                continue
+            }
+            if b == ':' {
+                if literal_start < i { local.push((literal_start, i)) }
+                phase = 2
+                literal_start = i
+                i += 1
+                continue
+            }
+            if b == '}' {
+                if literal_start < i { local.push((literal_start, i)) }
+                if open_inert { local.push((i, i + 1)) }
+                after = i + 1
+                done = true
+                continue
+            }
+            bad = true
+            i += 1
+            continue
+        }
+        if phase == 3 {
+            // Whitespace may follow the conversion: `{x!r :>10}`.
+            if b == ' ' || b == '\t' {
+                i += 1
+                continue
+            }
+            if b == ':' {
+                phase = 2
+                literal_start = i
+                i += 1
+                continue
+            }
+            if b == '}' {
+                if open_inert { local.push((i, i + 1)) }
+                after = i + 1
+                done = true
+                continue
+            }
+            bad = true
+            i += 1
+            continue
+        }
+        // Format spec: literal bytes are inert (fill brackets,
+        // quotes, `#`, further `:`/`=`/`!` included); a `{`
+        // starts a nested replacement field, code again.
+        if b == '{' {
+            if literal_start < i { local.push((literal_start, i)) }
+            i = br_scan_py_field(
+                text, ext, i, end, depth + 1, mut local, emit, false)
+            literal_start = i
+            continue
+        }
+        if b == '}' {
+            if literal_start < i { local.push((literal_start, i)) }
+            if open_inert { local.push((i, i + 1)) }
+            after = i + 1
+            done = true
+            continue
+        }
+        i += 1
+    }
+    if !done {
+        bad = true
+        after = end
+    }
+    if emit {
+        if bad {
+            ranges.push((open, after))
+        } else {
+            for r in local { ranges.push(r) }
+        }
+    }
+    after
+}
+
+/// If a Python string (optional `r`/`b`/`f`/`u` prefix combo,
+/// single or triple quote) starts at `i`, scan it and return its
+/// end (exclusive). For f-strings with `emit`, literal parts are
+/// pushed inert and `{...}` replacement fields are scanned by
+/// `br_scan_py_field` (expression code, format-spec literal
+/// inert, nested fields code); `{{`/`}}` are literal braces.
+/// 0 when no string starts at `i`.
+priv fn br_scan_py_string(
+    text: str, ext: str, i: u64, end: u64, depth: u64,
+    mut ranges: Vec<(u64, u64)>, emit: bool,
+) -> u64 {
+    let j: u64 = i
+    let is_f: bool = false
+    let is_r: bool = false
+    let is_b: bool = false
+    let is_u: bool = false
+    let dup: bool = false
+    let prefix: u64 = 0
+    while j < end && prefix < 2 {
+        let c: u8 = text.byte(j)
+        if c == 'f' || c == 'F' {
+            if is_f { dup = true }
+            is_f = true
+        } else if c == 'r' || c == 'R' {
+            if is_r { dup = true }
+            is_r = true
+        } else if c == 'b' || c == 'B' {
+            if is_b { dup = true }
+            is_b = true
+        } else if c == 'u' || c == 'U' {
+            if is_u { dup = true }
+            is_u = true
+        } else {
+            break
+        }
+        prefix += 1
+        j += 1
+    }
+    if j >= end || (text.byte(j) != '"' && text.byte(j) != '\'') {
+        return 0
+    }
+    // A prefixed string must not be glued to an identifier (the
+    // `rf` in `myrf"..."` is not a prefix; the quote itself is
+    // then scanned as a plain string, inert whole). A plain quote
+    // needs no boundary: in Python code a quote always opens a
+    // string, even glued to a keyword (`else"..."`).
+    if prefix > 0 && !br_boundary_before(text, i) { return 0 }
+    // Only real prefix combos: r/b/u/f alone, rb/br, rf/fr. An
+    // invalid combo (bf, ff, ru, ...) is not an f-string; the
+    // quote is scanned as a plain string by the caller instead.
+    if dup || (is_b && is_f) || (is_u && prefix > 1) { return 0 }
+    if depth >= 32 {
+        if emit { ranges.push((i, end)) }
+        return end
+    }
+    let quote: u8 = text.byte(j)
+    let triple: bool = j + 2 < end && text.byte(j + 1) == quote
+        && text.byte(j + 2) == quote
+    let literal_start: u64 = i
+    let k: u64 = if triple { j + 3 } else { j + 1 }
+    while k < end {
+        let c: u8 = text.byte(k)
+        if c == '\\' {
+            // Backslash escapes the next byte for tokenizing even
+            // in raw strings (r"\"" is unterminated in Python) —
+            // except before an f-string field brace: `\{` still
+            // opens a replacement field in Python.
+            if is_f && k + 1 < end && text.byte(k + 1) == '{' {
+                k += 1
+            } else {
+                k += 2
+            }
+            continue
+        }
+        if c == quote {
+            if triple {
+                if k + 2 < end && text.byte(k + 1) == quote
+                    && text.byte(k + 2) == quote {
+                    if emit { ranges.push((literal_start, k + 3)) }
+                    return k + 3
+                }
+                k += 1
+                continue
+            }
+            if emit { ranges.push((literal_start, k + 1)) }
+            return k + 1
+        }
+        if is_f && c == '{' {
+            if k + 1 < end && text.byte(k + 1) == '{' {
+                k += 2
+                continue
+            }
+            if emit && literal_start < k {
+                ranges.push((literal_start, k))
+            }
+            let after: u64 = br_scan_py_field(
+                text, ext, k, end, depth, mut ranges, emit, true)
+            literal_start = after
+            k = after
+            continue
+        }
+        if is_f && c == '}' && k + 1 < end && text.byte(k + 1) == '}' {
+            k += 2
+            continue
+        }
+        k += 1
+    }
+    if emit { ranges.push((literal_start, end)) }
+    end
+}
+
+/// Keywords after which a glued quote still opens a JS string
+/// (`return'don\'t'`, `import"./x"`, `x in'y'`), and after which
+/// a JSX element may start (`return <p>`, `case <p>:`).
+priv fn br_jsx_keyword_allows(word: str) -> bool {
+    word == "return" || word == "case" || word == "throw"
+        || word == "yield" || word == "await" || word == "else"
+        || word == "do" || word == "typeof" || word == "delete"
+        || word == "void" || word == "in" || word == "of"
+        || word == "instanceof" || word == "default"
+        || word == "import" || word == "from"
+}
+
+/// The identifier/number word immediately before byte `i`.
+priv fn br_word_before(text: str, i: u64) -> str {
+    let start: u64 = i
+    while start > 0 && br_is_ident_part(text.byte(start - 1)) {
+        start -= 1
+    }
+    text[start..i].clone()
+}
+
+/// True when a quote at `i` in jsx/tsx cannot open a JS string
+/// because it is glued to a preceding word that is not a keyword
+/// (`don't`, `90's`, `say"hi"` in JSX text the tag tracker did
+/// not recognise, e.g. children continuing from a previous line).
+/// In valid JS an identifier/number directly followed by a string
+/// is a syntax error, so treating the quote as literal text can
+/// never mask a real string; attribute values (`title="don't"`,
+/// `title='x'`) and expression strings (`{'don\'t'}`) have `=`/`{`
+/// before the quote and are unaffected.
+priv fn br_jsx_quote_is_literal(text: str, i: u64) -> bool {
+    if i == 0 || !br_is_ident_part(text.byte(i - 1)) { return false }
+    let word: str = br_word_before(text, i)
+    if br_jsx_keyword_allows(word) {
+        // `x.return'...'` is a member name, not the keyword.
+        let word_start: u64 = i - word.len
+        if word_start == 0 || text.byte(word_start - 1) != '.' {
+            return false
+        }
+    }
+    true
+}
+
+/// End (exclusive) of a JSX expression container `{...}` starting
+/// at `i`, or `end` when it never closes on this line. Strings,
+/// templates and comments inside are skipped whole. Used only as
+/// a lookahead gate for tag recognition; the classifier itself
+/// rescans the container as JS. The lookahead is capped: nested
+/// attribute containers (`<a x={<a x={...`) would otherwise make
+/// every nesting level rescan to the same closing brace —
+/// quadratic on a hostile line. Past the cap the container is
+/// reported as running to `end`, which tag recognition treats as
+/// a plausible (multi-line) header; the mode-stack classifier
+/// still tracks the real container iteratively, in linear time.
+priv fn br_jsx_container_end(
+    text: str, i: u64, end: u64, depth: u64,
+) -> u64 {
+    let brace_depth: u64 = 0
+    let j: u64 = i
+    let scan_end: u64 = if i + 1024 < end { i + 1024 } else { end }
+    let sink: Vec<(u64, u64)> = []
+    while j < scan_end {
+        let b: u8 = text.byte(j)
+        if b == '/' && j + 1 < scan_end && text.byte(j + 1) == '/' {
+            return end
+        }
+        if b == '/' && j + 1 < scan_end && text.byte(j + 1) == '*' {
+            j = br_scan_block_comment(text, j, scan_end, false)
+            continue
+        }
+        if b == '`' {
+            j = br_scan_template(text, "jsx", j, scan_end, depth + 1, mut sink, false)
+            continue
+        }
+        if (b == '"' || b == '\'') && !br_jsx_quote_is_literal(text, j) {
+            j = br_scan_quoted(text, j, scan_end, b, true)
+            continue
+        }
+        if b == '{' { brace_depth += 1 }
+        if b == '}' {
+            brace_depth -= 1
+            if brace_depth == 0 { return j + 1 }
+        }
+        j += 1
+    }
+    end
+}
+
+/// Whether a JSX tag starts at the `<` at `i`: 1 = opening tag,
+/// fragment or self-closing tag (including a plausible tag header
+/// that runs to end of line, e.g. a multi-line opening tag), 2 =
+/// closing tag/fragment, 0 = no tag here (comparison, generic
+/// parameter/argument list, shift, ...). The header is validated
+/// — element name, then whitespace-separated attributes with
+/// string/`{...}`/boolean values, spread containers, then `>` or
+/// `/>` — so `<T,>`, `<T extends string,>` and `<T = string>`
+/// generic arrows are rejected, as is `<Foo<string> />` (generic
+/// JSX components fall back to plain JS scanning plus the quote
+/// heuristic above).
+priv fn br_jsx_tag_kind(
+    text: str, ext: str, i: u64, end: u64, depth: u64,
+) -> u64 {
+    let j: u64 = i + 1
+    if j >= end { return 0 }
+    if text.byte(j) == '>' { return 1 }
+    let closing: bool = false
+    if text.byte(j) == '/' {
+        closing = true
+        j += 1
+        if j < end && text.byte(j) == '>' { return 2 }
+    }
+    if j >= end { return 0 }
+    let first: u8 = text.byte(j)
+    if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
+        || first == '_' || first == '$' || first >= 128) {
+        return 0
+    }
+    let name_start: u64 = j
+    while j < end {
+        let c: u8 = text.byte(j)
+        if br_is_ident_part(c) || c == '.' || c == '-' || c == ':' {
+            j += 1
+        } else {
+            break
+        }
+    }
+    let elem_name: str = text[name_start..j].clone()
+    let last_name: u8 = text.byte(j - 1)
+    if last_name == '.' || last_name == '-' || last_name == ':' {
+        return 0
+    }
+    if closing {
+        while j < end && (text.byte(j) == ' ' || text.byte(j) == '\t') {
+            j += 1
+        }
+        if j >= end { return 2 }
+        if text.byte(j) == '>' { return 2 }
+        return 0
+    }
+    // `<const T>` in tsx is a generic arrow's parameter list,
+    // not an element named `const` with a boolean attribute.
+    if ext == "tsx" && elem_name == "const" {
+        let k: u64 = j
+        while k < end && (text.byte(k) == ' ' || text.byte(k) == '\t') {
+            k += 1
+        }
+        if k < end && text.byte(k) != '>' && text.byte(k) != '/' {
+            return 0
+        }
+    }
+    let need_ws: bool = true
+    // Whitespace already consumed after a boolean attribute name
+    // (while looking for `=`) counts for the next attribute:
+    // `<p hidden disabled>` is a valid header.
+    let pending_ws: bool = false
+    while true {
+        let had_ws: bool = pending_ws
+        pending_ws = false
+        while j < end && (text.byte(j) == ' ' || text.byte(j) == '\t'
+            || text.byte(j) == '\r') {
+            had_ws = true
+            j += 1
+        }
+        if j >= end { return 1 }
+        let c: u8 = text.byte(j)
+        if c == '>' { return 1 }
+        if c == '/' {
+            if j + 1 >= end { return 1 }
+            if text.byte(j + 1) == '>' { return 1 }
+            return 0
+        }
+        if need_ws && !had_ws { return 0 }
+        if c == '{' {
+            j = br_jsx_container_end(text, j, end, depth)
+            if j >= end { return 1 }
+            need_ws = true
+            continue
+        }
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || c == '_' || c == '$' || c >= 128) {
+            return 0
+        }
+        let attr_start: u64 = j
+        while j < end {
+            let a: u8 = text.byte(j)
+            if br_is_ident_part(a) || a == '-' || a == ':' {
+                j += 1
+            } else {
+                break
+            }
+        }
+        let attr_name: str = text[attr_start..j].clone()
+        let last_attr: u8 = text.byte(j - 1)
+        if last_attr == '-' || last_attr == ':' { return 0 }
+        while j < end && (text.byte(j) == ' ' || text.byte(j) == '\t') {
+            pending_ws = true
+            j += 1
+        }
+        // `<T extends string>` is a generic arrow's parameter
+        // list, not an element with boolean attributes (which
+        // the header scan would otherwise accept now that
+        // boolean attributes are recognised). A real JSX
+        // attribute named `extends` with a value still counts.
+        if ext == "tsx" && attr_name == "extends"
+            && !(j < end && text.byte(j) == '=') {
+            return 0
+        }
+        if j < end && text.byte(j) == '=' {
+            pending_ws = false
+            j += 1
+            while j < end && (text.byte(j) == ' ' || text.byte(j) == '\t') {
+                j += 1
+            }
+            if j >= end { return 1 }
+            let v: u8 = text.byte(j)
+            if v == '"' || v == '\'' {
+                // JSX attribute strings have no backslash escapes.
+                let k: u64 = j + 1
+                while k < end && text.byte(k) != v { k += 1 }
+                if k >= end { return 1 }
+                j = k + 1
+            } else if v == '{' {
+                j = br_jsx_container_end(text, j, end, depth)
+                if j >= end { return 1 }
+            } else {
+                return 0
+            }
+        }
+        need_ws = true
+    }
+    0
+}
+
+/// Classify jsx/tsx code in text[start..end] with a mode stack:
+/// JS code, JSX tag header, and JSX children text. In children
+/// text, quotes, backticks and comment markers are literal text
+/// (so `don't (x)`, `say "hi" (x)` and a URL's `//` pair
+/// normally), `{` opens an expression container scanned as JS,
+/// and `<` opens a nested/closing tag. In a tag header, attribute
+/// strings are inert whole (no escapes) and `{...}` attribute /
+/// spread containers are JS. In JS, strings/templates/comments
+/// are inert as usual, and a `<` starts an element only in
+/// expression position (after an operator, `return`, `(`, `,`,
+/// a control-flow header's `)`, start of line, ...) with a valid
+/// tag header — comparisons and generics stay JS. A quote glued
+/// to a non-keyword word is literal text (see
+/// `br_jsx_quote_is_literal`), which also covers children text
+/// continuing from a previous line when it contains `don't`-style
+/// apostrophes. Limits: classification is per line, so children
+/// text on lines after the opening tag's line is scanned as JS
+/// (the quote heuristic still saves `don't`, but `'tis (x)` or
+/// `{name}'s (x)` there can still mask a pair, never invent one
+/// inside a recognised string); a JSX element directly after a
+/// block's `}` is not recognised as an element (same fallback);
+/// generic JSX components (`<Foo<string> />`) are not recognised;
+/// regex literals are not understood, as in plain JS.
+priv fn br_classify_jsx_range(
+    text: str, ext: str, start: u64, end: u64, depth: u64,
+    mut ranges: Vec<(u64, u64)>,
+) {
+    // Frame modes: 0 = top-level JS, 1 = JS in an expression
+    // container (depths[] counts its braces), 2 = tag header,
+    // 3 = children text.
+    let modes: Vec<u64> = [0]
+    let depths: Vec<u64> = [0]
+    let paren_kinds: Vec<u64> = []
+    let jsx_allowed: bool = true
+    let last_word: str = ""
+    let last_was_ident: bool = false
+    let last_ident_member: bool = false
+    let last_sig: u8 = 0
+    let i: u64 = start
+    while i < end {
+        let mode: u64 = modes[modes.len() - 1]
+        let b: u8 = text.byte(i)
+        if mode == 3 {
+            // Children text: everything literal except containers
+            // and tags.
+            if b == '{' {
+                modes.push(1)
+                depths.push(1)
+                jsx_allowed = true
+                last_was_ident = false
+                last_sig = '{'
+                i += 1
+                continue
+            }
+            if b == '<' {
+                let kind: u64 = br_jsx_tag_kind(text, ext, i, end, depth)
+                if kind == 2 {
+                    let j: u64 = i
+                    while j < end && text.byte(j) != '>' { j += 1 }
+                    if j < end { j += 1 }
+                    i = j
+                    modes.truncate(modes.len() - 1)
+                    depths.truncate(depths.len() - 1)
+                    jsx_allowed = false
+                    last_was_ident = false
+                    last_sig = '>'
+                    continue
+                }
+                if kind == 1 {
+                    modes.push(2)
+                    depths.push(0)
+                    i += 1
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
+        if mode == 2 {
+            // Tag header: attribute strings inert, containers JS.
+            if b == '"' || b == '\'' {
+                let j: u64 = i + 1
+                while j < end && text.byte(j) != b { j += 1 }
+                let str_end: u64 = if j < end { j + 1 } else { end }
+                ranges.push((i, str_end))
+                i = str_end
+                continue
+            }
+            if b == '{' {
+                modes.push(1)
+                depths.push(1)
+                jsx_allowed = true
+                last_was_ident = false
+                last_sig = '{'
+                i += 1
+                continue
+            }
+            if b == '>' {
+                modes[modes.len() - 1] = 3
+                i += 1
+                continue
+            }
+            if b == '/' && i + 1 < end && text.byte(i + 1) == '>' {
+                modes.truncate(modes.len() - 1)
+                depths.truncate(depths.len() - 1)
+                jsx_allowed = false
+                last_was_ident = false
+                last_sig = '>'
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        // JS code (top-level or expression container).
+        if b == ' ' || b == '\t' || b == '\r' {
+            i += 1
+            continue
+        }
+        if b == '/' && i + 1 < end && text.byte(i + 1) == '/' {
+            ranges.push((i, end))
+            return
+        }
+        if b == '/' && i + 1 < end && text.byte(i + 1) == '*' {
+            let comment_end: u64 = br_scan_block_comment(text, i, end, false)
+            ranges.push((i, comment_end))
+            i = comment_end
+            continue
+        }
+        if b == '`' {
+            i = br_scan_template(text, ext, i, end, depth, mut ranges, true)
+            jsx_allowed = false
+            last_was_ident = false
+            last_sig = '`'
+            continue
+        }
+        if b == '"' || b == '\'' {
+            if br_jsx_quote_is_literal(text, i) {
+                i += 1
+                continue
+            }
+            let str_end: u64 = br_scan_quoted(text, i, end, b, true)
+            ranges.push((i, str_end))
+            i = str_end
+            jsx_allowed = false
+            last_was_ident = false
+            last_sig = b
+            continue
+        }
+        if b == '<' && jsx_allowed
+            && br_jsx_tag_kind(text, ext, i, end, depth) == 1 {
+            modes.push(2)
+            depths.push(0)
+            last_was_ident = false
+            last_sig = '<'
+            i += 1
+            continue
+        }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || b == '_' || b == '$' || b >= 128 {
+            let j: u64 = i + 1
+            while j < end && br_is_ident_part(text.byte(j)) { j += 1 }
+            let word: str = text[i..j].clone()
+            last_ident_member = last_sig == '.'
+            jsx_allowed = !last_ident_member && br_jsx_keyword_allows(word)
+            last_word = word
+            last_was_ident = true
+            last_sig = 'a'
+            i = j
+            continue
+        }
+        if b >= '0' && b <= '9' {
+            let j: u64 = i + 1
+            while j < end && (br_is_ident_part(text.byte(j))
+                || (text.byte(j) == '.' && j + 1 < end
+                    && text.byte(j + 1) >= '0' && text.byte(j + 1) <= '9')) {
+                j += 1
+            }
+            i = j
+            jsx_allowed = false
+            last_was_ident = false
+            last_sig = '0'
+            continue
+        }
+        if b == '(' {
+            // A control-flow header's `)` may be followed by a
+            // JSX statement (`if (x) <p>don't</p>`); a call's may
+            // not (`f(x) < b` is a comparison).
+            let control: bool = last_was_ident && !last_ident_member
+                && (last_word == "if" || last_word == "while"
+                    || last_word == "for" || last_word == "switch"
+                    || last_word == "catch" || last_word == "with")
+            let paren_kind: u64 = if control { 1 } else { 0 }
+            paren_kinds.push(paren_kind)
+            i += 1
+            jsx_allowed = true
+            last_was_ident = false
+            last_sig = '('
+            continue
+        }
+        if b == ')' {
+            let kind: u64 = 0
+            if paren_kinds.len() > 0 {
+                kind = paren_kinds[paren_kinds.len() - 1]
+                paren_kinds.truncate(paren_kinds.len() - 1)
+            }
+            jsx_allowed = kind == 1
+            i += 1
+            last_was_ident = false
+            last_sig = ')'
+            continue
+        }
+        if b == '{' {
+            if mode == 1 { depths[depths.len() - 1] += 1 }
+            i += 1
+            jsx_allowed = true
+            last_was_ident = false
+            last_sig = '{'
+            continue
+        }
+        if b == '}' {
+            if mode == 1 {
+                depths[depths.len() - 1] -= 1
+                if depths[depths.len() - 1] == 0 {
+                    modes.truncate(modes.len() - 1)
+                    depths.truncate(depths.len() - 1)
+                }
+            }
+            i += 1
+            jsx_allowed = false
+            last_was_ident = false
+            last_sig = '}'
+            continue
+        }
+        if b == '[' {
+            i += 1
+            jsx_allowed = true
+            last_was_ident = false
+            last_sig = '['
+            continue
+        }
+        if b == ']' {
+            i += 1
+            jsx_allowed = false
+            last_was_ident = false
+            last_sig = ']'
+            continue
+        }
+        if b == '.' {
+            if i + 2 < end && text.byte(i + 1) == '.'
+                && text.byte(i + 2) == '.' {
+                i += 3
+                jsx_allowed = true
+            } else {
+                i += 1
+                jsx_allowed = false
+            }
+            last_was_ident = false
+            last_sig = '.'
+            continue
+        }
+        if (b == '+' || b == '-') && i + 1 < end && text.byte(i + 1) == b {
+            i += 2
+            jsx_allowed = false
+            last_was_ident = false
+            last_sig = b
+            continue
+        }
+        // Every other operator/punctuator leaves us in expression
+        // position: = < > ! ~ ? : ; , & | ^ * / % # ...
+        i += 1
+        jsx_allowed = true
+        last_was_ident = false
+        last_sig = b
+    }
+}
+
+/// Classify code in text[start..end] for a scanned family
+/// (Rust/C++/JS/Blood/Python/C; Swift has its own scanner above),
+/// pushing inert string/comment ranges in order. Interpolation
+/// expressions recurse here. jsx/tsx go through the JSX-aware
+/// classifier below.
+priv fn br_classify_range(
+    text: str, ext: str, start: u64, end: u64, depth: u64,
+    mut ranges: Vec<(u64, u64)>,
+) {
+    if start >= end { return }
+    if depth >= 32 {
+        ranges.push((start, end))
+        return
+    }
+    if ext == "jsx" || ext == "tsx" {
+        br_classify_jsx_range(text, ext, start, end, depth, mut ranges)
+        return
+    }
+    let family: u64 = br_family(ext)
+    let i: u64 = start
+    // Hashbang line is a comment in JS/TS entry files.
+    if family == 3 && start == 0 && end > 1 && text.byte(0) == '#'
+        && text.byte(1) == '!' {
+        ranges.push((0, end))
+        return
+    }
+    while i < end {
+        let b: u8 = text.byte(i)
+        // Comments.
+        if family != 5 && b == '/' && i + 1 < end && text.byte(i + 1) == '/' {
+            ranges.push((i, end))
+            return
+        }
+        if family != 5 && b == '/' && i + 1 < end && text.byte(i + 1) == '*' {
+            let comment_end: u64 = br_scan_block_comment(text, i, end, family == 1)
+            ranges.push((i, comment_end))
+            i = comment_end
+            continue
+        }
+        if family == 5 && b == '#' {
+            ranges.push((i, end))
+            return
+        }
+        // C preprocessor line: inert whole, as the line lexer
+        // already treated it for `.c` (a `#` with only whitespace
+        // before it on the line). C++ keeps pairing brackets on
+        // `#define` lines, as before.
+        if family == 7 && b == '#' {
+            let only_ws: bool = true
+            let k: u64 = start
+            while k < i {
+                if text.byte(k) != ' ' && text.byte(k) != '\t' {
+                    only_ws = false
+                }
+                k += 1
+            }
+            if only_ws {
+                ranges.push((i, end))
+                return
+            }
+        }
+        // Raw strings (before plain quotes: the opener starts
+        // with a letter, so order against `"` does not matter,
+        // but the boundary check must see the raw prefix).
+        if family == 1 {
+            let raw_end: u64 = br_raw_rust_end(text, i, end)
+            if raw_end > 0 {
+                ranges.push((i, raw_end))
+                i = raw_end
+                continue
+            }
+        }
+        if family == 2 {
+            let raw_end: u64 = br_raw_cpp_end(text, i, end)
+            if raw_end > 0 {
+                ranges.push((i, raw_end))
+                i = raw_end
+                continue
+            }
+        }
+        // Interpolated strings.
+        if family == 3 && b == '`' {
+            i = br_scan_template(text, ext, i, end, depth, mut ranges, true)
+            continue
+        }
+        if family == 4 && b == '"' {
+            i = br_scan_blood_string(text, ext, i, end, depth, mut ranges, true)
+            continue
+        }
+        if family == 5 {
+            let py_end: u64 = br_scan_py_string(text, ext, i, end, depth, mut ranges, true)
+            if py_end > 0 {
+                i = py_end
+                continue
+            }
+        }
+        // Plain strings and char literals.
+        if b == '"' || (family == 3 && b == '\'') {
+            let str_end: u64 = br_scan_quoted(text, i, end, b, true)
+            ranges.push((i, str_end))
+            i = str_end
+            continue
+        }
+        if b == '\'' && family != 3 && family != 5 {
+            let char_end: u64 = br_scan_char(text, i, end, family == 2 || family == 7)
+            if char_end > 0 {
+                ranges.push((i, char_end))
+                i = char_end
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
+/// True when `col` lies in any of the sorted, non-overlapping
+/// inert ranges (binary search: a dense 100k line can hold tens of
+/// thousands of ranges and brackets, and a linear check per
+/// bracket would be quadratic).
+priv fn br_inert_contains(ranges: Vec<(u64, u64)>, col: u64) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = ranges.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2
+        if col < ranges[mid].0 {
+            hi = mid
+        } else if col >= ranges[mid].1 {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// Merge two sorted range lists into one sorted, coalesced list.
+priv fn br_merge_ranges(
+    a: Vec<(u64, u64)>, b: Vec<(u64, u64)>,
+) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        let next: (u64, u64) = if j >= b.len()
+            || (i < a.len() && a[i].0 <= b[j].0) {
+            let r: (u64, u64) = a[i]
+            i += 1
+            r
+        } else {
+            let r: (u64, u64) = b[j]
+            j += 1
+            r
+        }
+        if out.len() > 0 && next.0 <= out[out.len() - 1].1 {
+            if next.1 > out[out.len() - 1].1 {
+                out[out.len() - 1] = (out[out.len() - 1].0, next.1)
+            }
+        } else {
+            out.push(next)
+        }
+    }
+    out
+}
+
+
+/// Inert ranges for Markdown: fenced lines whole, and inline code
+/// spans delimited by equal-length backtick runs, headings
+/// included (so a double-
+/// backtick span may contain single backticks: ``a ` (x)`` keeps
+/// `(x)` inert and a following `(y)` still pairs). Headings pair
+/// (no inert ranges), matching the line lexer. Run matching uses
+/// a next-occurrence table built backwards, so a line full of
+/// unmatched backtick runs stays linear, not quadratic.
+priv fn br_md_ranges(text: str) -> Vec<(u64, u64)> {
+    let ranges: Vec<(u64, u64)> = []
+    let end: u64 = text.len
+    let i: u64 = 0
+    while i < end && (text.byte(i) == ' ' || text.byte(i) == '\t') {
+        i += 1
+    }
+    if i + 2 < end
+        && ((text.byte(i) == '`' && text.byte(i + 1) == '`'
+                && text.byte(i + 2) == '`')
+            || (text.byte(i) == '~' && text.byte(i + 1) == '~'
+                && text.byte(i + 2) == '~')) {
+        ranges.push((0, end))
+        return ranges
+    }
+    // Collect (start, length) of every unescaped backtick run.
+    let runs: Vec<(u64, u64)> = []
+    let j: u64 = 0
+    while j < end {
+        let slashes: u64 = 0
+        if text.byte(j) == '`' {
+            let bs: u64 = j
+            while bs > 0 && text.byte(bs - 1) == '\\' {
+                slashes += 1
+                bs -= 1
+            }
+        }
+        if text.byte(j) == '`' && slashes % 2 == 0 {
+            let run_start: u64 = j
+            while j < end && text.byte(j) == '`' { j += 1 }
+            runs.push((run_start, j - run_start))
+        } else {
+            j += 1
+        }
+    }
+    // next_same[k] = index of the next run with runs[k]'s length,
+    // or runs.len() when there is none.
+    let next_same: Vec<u64> = []
+    let seen: Vec<(u64, u64)> = []
+    let k: u64 = runs.len()
+    while k > 0 {
+        k -= 1
+        let found: u64 = runs.len()
+        for pair in seen {
+            if pair.0 == runs[k].1 { found = pair.1 }
+        }
+        next_same.push(found)
+        let replaced: bool = false
+        let m: u64 = 0
+        while m < seen.len() {
+            if seen[m].0 == runs[k].1 {
+                seen[m] = (runs[k].1, k)
+                replaced = true
+            }
+            m += 1
+        }
+        if !replaced { seen.push((runs[k].1, k)) }
+    }
+    // next_same was built in reverse; index it from the end.
+    let idx: u64 = 0
+    while idx < runs.len() {
+        let nxt: u64 = next_same[runs.len() - 1 - idx]
+        if nxt < runs.len() {
+            ranges.push((runs[idx].0, runs[nxt].0 + runs[nxt].1))
+            idx = nxt + 1
+        } else {
+            idx += 1
+        }
+    }
+    // HTML comments in Markdown are inert too.
+    let comments: Vec<(u64, u64)> = []
+    let c: u64 = 0
+    while c + 3 < end {
+        if text.byte(c) == '<' && text.byte(c + 1) == '!'
+            && text.byte(c + 2) == '-' && text.byte(c + 3) == '-' {
+            let j2: u64 = c + 4
+            let comment_end: u64 = end
+            while j2 + 2 < end {
+                if text.byte(j2) == '-' && text.byte(j2 + 1) == '-'
+                    && text.byte(j2 + 2) == '>' {
+                    comment_end = j2 + 3
+                    break
+                }
+                j2 += 1
+            }
+            comments.push((c, comment_end))
+            c = comment_end
+        } else {
+            c += 1
+        }
+    }
+    if comments.len() == 0 { return ranges }
+    br_merge_ranges(ranges, comments)
+}
+
+
+/// Inert ranges for prose (mode 0), markup HTML/XML/SVG (1),
+/// YAML (2) and JSONC (3), scanned in one left-to-right pass so
+/// constructs interact correctly: an apostrophe glued to a word
+/// (`don't`) is literal and does not consume the rest of the
+/// line, quoted spans after it stay inert, a quote inside a
+/// comment does not mask brackets after the comment, and
+/// comment markers in text (`http://...` in markup, `a#b` in
+/// YAML) are literal. Single-quoted spans close on a quote that
+/// is not a contraction (`'don't (x)'` is one span); YAML
+/// single quotes double to escape (`'it''s'`); YAML/JSONC
+/// double-quoted strings honour backslash escapes, prose and
+/// markup quotes do not. Prose also treats backtick spans as
+/// inert. JSONC `//` and `/* */` comments are inert; markup
+/// `<!-- -->` comments are inert; YAML `#` comments need a
+/// preceding space (or line start), as in YAML itself.
+priv fn br_text_ranges(text: str, mode: u64) -> Vec<(u64, u64)> {
+    let ranges: Vec<(u64, u64)> = []
+    let end: u64 = text.len
+    // Prose backtick spans use equal-length runs, like Markdown;
+    // precompute run matches so unmatched runs stay linear.
+    let bt_runs: Vec<(u64, u64)> = []
+    let bt_next: Vec<u64> = []
+    if mode == 0 {
+        let j0: u64 = 0
+        while j0 < end {
+            if text.byte(j0) == '`' {
+                let run_start: u64 = j0
+                while j0 < end && text.byte(j0) == '`' { j0 += 1 }
+                bt_runs.push((run_start, j0 - run_start))
+            } else {
+                j0 += 1
+            }
+        }
+        let seen: Vec<(u64, u64)> = []
+        let k: u64 = bt_runs.len()
+        while k > 0 {
+            k -= 1
+            let found: u64 = bt_runs.len()
+            for pair in seen {
+                if pair.0 == bt_runs[k].1 { found = pair.1 }
+            }
+            bt_next.push(found)
+            let replaced: bool = false
+            let m: u64 = 0
+            while m < seen.len() {
+                if seen[m].0 == bt_runs[k].1 {
+                    seen[m] = (bt_runs[k].1, k)
+                    replaced = true
+                }
+                m += 1
+            }
+            if !replaced { seen.push((bt_runs[k].1, k)) }
+        }
+    }
+    let bt_idx: u64 = 0
+    let i: u64 = 0
+    while i < end {
+        let b: u8 = text.byte(i)
+        if mode == 1 && b == '<' && i + 8 < end
+            && text.byte(i + 1) == '!' && text.byte(i + 2) == '['
+            && text.byte(i + 3) == 'C' && text.byte(i + 4) == 'D'
+            && text.byte(i + 5) == 'A' && text.byte(i + 6) == 'T'
+            && text.byte(i + 7) == 'A' && text.byte(i + 8) == '[' {
+            let j: u64 = i + 9
+            let cdata_end: u64 = end
+            while j + 2 < end {
+                if text.byte(j) == ']' && text.byte(j + 1) == ']'
+                    && text.byte(j + 2) == '>' {
+                    cdata_end = j + 3
+                    break
+                }
+                j += 1
+            }
+            ranges.push((i, cdata_end))
+            i = cdata_end
+            continue
+        }
+        if mode == 1 && b == '<' && i + 3 < end
+            && text.byte(i + 1) == '!' && text.byte(i + 2) == '-'
+            && text.byte(i + 3) == '-' {
+            // Abruptly closed comments `<!-->` / `<!--->`.
+            if i + 4 < end && text.byte(i + 4) == '>' {
+                ranges.push((i, i + 5))
+                i += 5
+                continue
+            }
+            if i + 5 < end && text.byte(i + 4) == '-'
+                && text.byte(i + 5) == '>' {
+                ranges.push((i, i + 6))
+                i += 6
+                continue
+            }
+            let j: u64 = i + 4
+            let comment_end: u64 = end
+            while j + 2 < end {
+                if text.byte(j) == '-' && text.byte(j + 1) == '-'
+                    && text.byte(j + 2) == '>' {
+                    comment_end = j + 3
+                    break
+                }
+                j += 1
+            }
+            ranges.push((i, comment_end))
+            i = comment_end
+            continue
+        }
+        if mode == 3 && b == '/' && i + 1 < end
+            && text.byte(i + 1) == '/' {
+            ranges.push((i, end))
+            return ranges
+        }
+        if mode == 3 && b == '/' && i + 1 < end
+            && text.byte(i + 1) == '*' {
+            let comment_end: u64 = br_scan_block_comment(
+                text, i, end, false)
+            ranges.push((i, comment_end))
+            i = comment_end
+            continue
+        }
+        if mode == 2 && b == '#'
+            && (i == 0 || text.byte(i - 1) == ' '
+                || text.byte(i - 1) == '\t') {
+            ranges.push((i, end))
+            return ranges
+        }
+        // Shell: `#` starts a comment only at a word boundary.
+        if mode == 4 && b == '#'
+            && (i == 0 || text.byte(i - 1) == ' '
+                || text.byte(i - 1) == '\t' || text.byte(i - 1) == ';'
+                || text.byte(i - 1) == '|' || text.byte(i - 1) == '&'
+                || text.byte(i - 1) == '(') {
+            ranges.push((i, end))
+            return ranges
+        }
+        if mode == 0 && b == '`' {
+            while bt_idx < bt_runs.len() && bt_runs[bt_idx].0 < i {
+                bt_idx += 1
+            }
+            if bt_idx < bt_runs.len() && bt_runs[bt_idx].0 == i {
+                let nxt: u64 = bt_next[bt_runs.len() - 1 - bt_idx]
+                if nxt < bt_runs.len() {
+                    let close_end: u64 = bt_runs[nxt].0 + bt_runs[nxt].1
+                    ranges.push((i, close_end))
+                    i = close_end
+                    bt_idx = nxt + 1
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
+        let is_quote: bool = b == '"'
+            || (b == '\'' && mode != 3)
+        if is_quote {
+            if b == '\'' && mode != 4 && i > 0
+                && br_is_ident_part(text.byte(i - 1)) {
+                // Apostrophe glued to a word: literal text.
+                i += 1
+                continue
+            }
+            let escapes: bool = b == '"' && (mode == 2 || mode == 3 || mode == 4)
+            let j: u64 = i + 1
+            let close_end: u64 = end
+            while j < end {
+                let c: u8 = text.byte(j)
+                if escapes && c == '\\' {
+                    j += 2
+                    continue
+                }
+                if c == b {
+                    if b == '\'' && mode == 2 && j + 1 < end
+                        && text.byte(j + 1) == '\'' {
+                        j += 2
+                        continue
+                    }
+                    if b == '\'' && mode != 4 && j > i + 1
+                        && br_is_ident_part(text.byte(j - 1))
+                        && j + 1 < end
+                        && br_is_ident_part(text.byte(j + 1)) {
+                        // Contraction inside the span: not the
+                        // closing quote.
+                        j += 1
+                        continue
+                    }
+                    close_end = j + 1
+                    break
+                }
+                j += 1
+            }
+            ranges.push((i, close_end))
+            i = close_end
+            continue
+        }
+        i += 1
+    }
+    ranges
+}
+
+
+/// Inert ranges for Java/Kotlin/Scala/C#: line/block comments
+/// (Kotlin/Scala block comments nest), plain strings, char
+/// literals, triple-quoted text blocks / raw strings (opening
+/// run of 3+ quotes closes on a run at least as long, so a lone
+/// quote inside does not end it), and C# verbatim strings
+/// (`@"..."` with doubled quotes; `$"..."` interpolation is
+/// inert whole, as documented for other languages).
+priv fn br_triple_ranges(text: str, ext: str) -> Vec<(u64, u64)> {
+    let ranges: Vec<(u64, u64)> = []
+    let end: u64 = text.len
+    let nest: bool = ext == "kt" || ext == "kts" || ext == "scala"
+    let i: u64 = 0
+    while i < end {
+        let b: u8 = text.byte(i)
+        if b == '/' && i + 1 < end && text.byte(i + 1) == '/' {
+            ranges.push((i, end))
+            return ranges
+        }
+        if b == '/' && i + 1 < end && text.byte(i + 1) == '*' {
+            let comment_end: u64 = br_scan_block_comment(
+                text, i, end, nest)
+            ranges.push((i, comment_end))
+            i = comment_end
+            continue
+        }
+        // C# verbatim / interpolated-verbatim prefix.
+        if ext == "cs" && (b == '@' || b == '$') {
+            let q: u64 = i
+            while q < end && q < i + 2
+                && (text.byte(q) == '@' || text.byte(q) == '$') {
+                q += 1
+            }
+            if q < end && text.byte(q) == '"'
+                && br_boundary_before(text, i) {
+                let verbatim: bool = text.byte(i) == '@'
+                    || (q > i + 1 && text.byte(i + 1) == '@')
+                if verbatim {
+                    let j: u64 = q + 1
+                    let str_end: u64 = end
+                    while j < end {
+                        if text.byte(j) == '"' {
+                            if j + 1 < end && text.byte(j + 1) == '"' {
+                                j += 2
+                                continue
+                            }
+                            str_end = j + 1
+                            break
+                        }
+                        j += 1
+                    }
+                    ranges.push((i, str_end))
+                    i = str_end
+                    continue
+                }
+            }
+        }
+        if b == '"' {
+            let run: u64 = 0
+            while i + run < end && text.byte(i + run) == '"' {
+                run += 1
+            }
+            if run >= 3 {
+                let j: u64 = i + run
+                let str_end: u64 = end
+                while j < end {
+                    if text.byte(j) == '"' {
+                        let close_run: u64 = 0
+                        while j + close_run < end
+                            && text.byte(j + close_run) == '"' {
+                            close_run += 1
+                        }
+                        if close_run >= run {
+                            str_end = j + run
+                            break
+                        }
+                        j += close_run
+                        continue
+                    }
+                    j += 1
+                }
+                ranges.push((i, str_end))
+                i = str_end
+                continue
+            }
+            let str_end: u64 = br_scan_quoted(text, i, end, b, true)
+            ranges.push((i, str_end))
+            i = str_end
+            continue
+        }
+        if b == '\'' {
+            let char_end: u64 = br_scan_char(text, i, end, false)
+            if char_end > 0 {
+                ranges.push((i, char_end))
+                i = char_end
+                continue
+            }
+        }
+        i += 1
+    }
+    ranges
+}
+
+/// Inert ranges for extensions this module does not scan itself:
+/// the line lexer's string/comment spans, with cheap corrections
+/// — prose files (`.txt`/`.text`/`.log`) have no comments and
+/// their apostrophes are not string openers, so a URL's `//` or a
+/// `#` heading does not swallow the brackets after it (quoted
+/// spans in prose stay inert; Markdown is not prose here and
+/// keeps its own lexer rules: headings pair, inline code and
+/// fences stay inert), HTML/XML `<!-- -->` comments are inert,
+/// and SQL `--` line comments are inert.
+priv fn br_lexer_ranges(text: str, ext: str) -> Vec<(u64, u64)> {
+    if ext == "md" || ext == "markdown" || ext == "mdx" {
+        return br_md_ranges(text)
+    }
+    if ext == "txt" || ext == "text" || ext == "log" {
+        return br_text_ranges(text, 0)
+    }
+    if ext == "html" || ext == "htm" || ext == "xml"
+        || ext == "xhtml" || ext == "svg" {
+        return br_text_ranges(text, 1)
+    }
+    if ext == "yaml" || ext == "yml" {
+        return br_text_ranges(text, 2)
+    }
+    if ext == "jsonc" {
+        return br_text_ranges(text, 3)
+    }
+    if ext == "sh" || ext == "bash" || ext == "zsh" {
+        return br_text_ranges(text, 4)
+    }
+    if ext == "java" || ext == "kt" || ext == "kts"
+        || ext == "scala" || ext == "cs" {
+        return br_triple_ranges(text, ext)
+    }
+    let ranges: Vec<(u64, u64)> = []
+    for sp in highlight_line(text, ext) {
+        if sp.kind == SpanKind.Str || sp.kind == SpanKind.Comment {
+            ranges.push((sp.start, sp.end))
+        }
+    }
+    if ext == "sql" {
+        let i: u64 = 0
+        while i + 1 < text.len {
+            if text.byte(i) == '-' && text.byte(i + 1) == '-'
+                && !br_inert_contains(ranges, i) {
+                let extra: Vec<(u64, u64)> = [(i, text.len)]
+                return br_merge_ranges(ranges, extra)
+            }
+            i += 1
+        }
+    }
+    ranges
+}
+
+/// Inert (string/comment) byte ranges for one line.
+priv fn br_inert_ranges(text: str, ext: str) -> Vec<(u64, u64)> {
+    if br_family(ext) == 0 { return br_lexer_ranges(text, ext) }
+    if br_family(ext) == 6 { return br_swift_ranges(text) }
+    let ranges: Vec<(u64, u64)> = []
+    br_classify_range(text, ext, 0, text.len, 0, mut ranges)
+    ranges
+}
+
+/// Scan forward from the opener at (sl, sc) for its closer.
+/// `.None` on mismatch, end of buffer, or cap exceeded.
+priv fn br_scan_forward(
+    buf: Buffer, ext: str, sl: u64, sc: u64, cap: u64,
+    first_ranges: Vec<(u64, u64)>,
+) -> Option<(u64, u64)> {
+    // Stack of openers awaiting a closer, innermost last; the
+    // candidate itself is the bottom entry, so popping it empty
+    // means the match was found.
+    let stack: Vec<u64> = [buf.line(sl).byte(sc).to_u64()]
+    let scanned: u64 = 0
+    let line: u64 = sl
+    let col: u64 = sc + 1
+    while line < buf.line_count() {
+        let text: str = buf.line(line)
+        // Classify lazily: only a line that actually contains a
+        // bracket in the scanned range pays for it.
+        // Reuse the caret line's classification from the caller
+        // instead of classifying it twice per recompute.
+        let ranges: Vec<(u64, u64)> = if line == sl {
+            first_ranges.clone()
+        } else {
+            []
+        }
+        let have_ranges: bool = line == sl
+        while col < text.len {
+            scanned += 1
+            if scanned > cap { return .None }
+            let b: u8 = text.byte(col)
+            if br_is_bracket(b) {
+                if !have_ranges {
+                    if text.len > cap { return .None }
+                    ranges = br_inert_ranges(text, ext)
+                    have_ranges = true
+                }
+                if !br_inert_contains(ranges, col) {
+                    if br_is_open(b) {
+                        stack.push(b.to_u64())
+                    } else if stack[stack.len() - 1] == br_opener_of(b).to_u64() {
+                        stack.truncate(stack.len() - 1)
+                        if stack.len() == 0 { return .Some((line, col)) }
+                    } else {
+                        // Closer for a different bracket than the
+                        // innermost opener: mismatched, no pair.
+                        return .None
+                    }
+                }
+            }
+            col += 1
+        }
+        line += 1
+        col = 0
+        if line < buf.line_count() {
+            scanned += 1
+            if scanned > cap { return .None }
+        }
+    }
+    .None
+}
+
+/// Scan backward from the closer at (sl, sc) for its opener.
+/// Mirror of `br_scan_forward`.
+priv fn br_scan_backward(
+    buf: Buffer, ext: str, sl: u64, sc: u64, cap: u64,
+    first_ranges: Vec<(u64, u64)>,
+) -> Option<(u64, u64)> {
+    let stack: Vec<u64> = [buf.line(sl).byte(sc).to_u64()]
+    let scanned: u64 = 0
+    let line: u64 = sl
+    // Exclusive upper bound of the not-yet-scanned range on `line`.
+    let col: u64 = sc
+    while true {
+        let text: str = buf.line(line)
+        let ranges: Vec<(u64, u64)> = if line == sl {
+            first_ranges.clone()
+        } else {
+            []
+        }
+        let have_ranges: bool = line == sl
+        while col > 0 {
+            col -= 1
+            scanned += 1
+            if scanned > cap { return .None }
+            let b: u8 = text.byte(col)
+            if br_is_bracket(b) {
+                if !have_ranges {
+                    if text.len > cap { return .None }
+                    ranges = br_inert_ranges(text, ext)
+                    have_ranges = true
+                }
+                if !br_inert_contains(ranges, col) {
+                    if br_is_close(b) {
+                        stack.push(b.to_u64())
+                    } else if stack[stack.len() - 1] == br_closer_of(b).to_u64() {
+                        stack.truncate(stack.len() - 1)
+                        if stack.len() == 0 { return .Some((line, col)) }
+                    } else {
+                        return .None
+                    }
+                }
+            }
+        }
+        if line == 0 { return .None }
+        line -= 1
+        scanned += 1
+        if scanned > cap { return .None }
+        col = buf.line(line).len
+    }
+    .None
+}
+
+/// Bracket pair for the caret in `buf`, or `.None` when the caret is
+/// not on/after a bracket, the bracket is unmatched or mismatched,
+/// it sits in a string/comment, or its mate lies beyond `cap`.
+priv fn br_match_capped(buf: Buffer, ext: str, cap: u64) -> Option<BracketPair> {
+    let (caret_line, caret_col) = buf.caret()
+    let text: str = buf.line(caret_line)
+    // Candidate columns in priority order: under the caret, then
+    // immediately before it. An inert (string/comment) candidate
+    // does not block the other side; an eligible but unmatched
+    // candidate does (no fallback pair from the other side).
+    let candidates: Vec<u64> = []
+    if caret_col < text.len { candidates.push(caret_col) }
+    if caret_col > 0 { candidates.push(caret_col - 1) }
+    let ranges: Vec<(u64, u64)> = []
+    let have_ranges: bool = false
+    for cand_col in candidates {
+        let b: u8 = text.byte(cand_col)
+        if !br_is_bracket(b) { continue }
+        if text.len > cap { return .None }
+        if !have_ranges {
+            ranges = br_inert_ranges(text, ext)
+            have_ranges = true
+        }
+        if br_inert_contains(ranges, cand_col) { continue }
+        if br_is_open(b) {
+            let mate = br_scan_forward(buf, ext, caret_line, cand_col, cap, ranges)
+            if mate is .Some((ml, mc)) {
+                return .Some(BracketPair {
+                    open_line: caret_line, open_col: cand_col,
+                    close_line: ml, close_col: mc,
+                })
+            }
+            return .None
+        }
+        let mate = br_scan_backward(buf, ext, caret_line, cand_col, cap, ranges)
+        if mate is .Some((ml, mc)) {
+            return .Some(BracketPair {
+                open_line: ml, open_col: mc,
+                close_line: caret_line, close_col: cand_col,
+            })
+        }
+        return .None
+    }
+    .None
+}
+
+/// Bracket pair for the buffer's caret in a file with extension
+/// `ext` (lowercase, no dot — `ext_of` output; "" for generic).
+/// See the module header for the exact rules and limits. This is
+/// the uncached scan; the editor goes through `BracketCache`.
+pub fn bracket_match(buf: Buffer, ext: str) -> Option<BracketPair> {
+    br_match_capped(buf, ext, BRACKET_SCAN_CAP)
+}
+
+// ---------------------------------------------------------------- cache
+//
+// One cached pair per tab. The cache lives in the tab (app shell),
+// so tab identity is part of the key by construction: switching
+// tabs can never reuse another tab's pair, even when both buffers
+// sit at the same revision, caret and extension, and closing /
+// reopening a file or switching workspace starts from a fresh
+// cache. Within a tab the key is (buffer revision, caret line,
+// caret column, extension):
+// - any edit, undo or redo takes a fresh revision (undo/redo
+//   restore the snapshot's revision, which differs from the
+//   pre-undo one unless nothing changed), so the next refresh
+//   recomputes;
+// - moving the caret changes the key;
+// - saving (`mark_saved`) changes neither text nor revision, so
+//   the cached pair stays valid and is reused;
+// - an agent Apply edits the buffer in place (fresh revision) or
+//   opens a new tab (fresh cache).
+// The shell refreshes the active tab's cache after handling each
+// message and the draw path only reads it (`pair_for`), so frames
+// that change nothing (caret blink, resize, scroll) never rescan.
+
+pub struct BracketCache {
+    priv valid: bool = false
+    priv revision: u64 = 0
+    priv caret_line: u64 = 0
+    priv caret_col: u64 = 0
+    priv ext: str = ""
+    priv has_pair: bool = false
+    priv open_line: u64 = 0
+    priv open_col: u64 = 0
+    priv close_line: u64 = 0
+    priv close_col: u64 = 0
+}
+
+pub fn BracketCache.new() -> BracketCache { BracketCache {} }
+
+/// True when the cached result (pair or no-pair) was computed for
+/// exactly this buffer state, caret and extension.
+pub fn BracketCache.is_current(c: BracketCache, buf: Buffer, ext: str) -> bool {
+    if !c.valid { return false }
+    let (line, col) = buf.caret()
+    c.revision == buf.revision() && c.caret_line == line
+        && c.caret_col == col && c.ext == ext
+}
+
+/// The cached pair for this buffer state, or `.None` when there
+/// is no pair OR the cache is stale (draw path: never scans).
+pub fn BracketCache.pair_for(
+    c: BracketCache, buf: Buffer, ext: str,
+) -> Option<BracketPair> {
+    if !c.is_current(buf, ext) || !c.has_pair { return .None }
+    .Some(BracketPair {
+        open_line: c.open_line, open_col: c.open_col,
+        close_line: c.close_line, close_col: c.close_col,
+    })
+}
+
+/// Recompute unless the cache already covers this buffer state;
+/// returns the pair either way. A cached no-pair is reused too,
+/// so an unmatched bracket does not rescan every message.
+pub fn BracketCache.refresh(
+    mut c: BracketCache, buf: Buffer, ext: str,
+) -> Option<BracketPair> {
+    if c.is_current(buf, ext) { return c.pair_for(buf, ext) }
+    let pair: Option<BracketPair> = bracket_match(buf, ext)
+    let (line, col) = buf.caret()
+    c.valid = true
+    c.revision = buf.revision()
+    c.caret_line = line
+    c.caret_col = col
+    c.ext = ext.clone()
+    if pair is .Some(p) {
+        c.has_pair = true
+        c.open_line = p.open_line
+        c.open_col = p.open_col
+        c.close_line = p.close_line
+        c.close_col = p.close_col
+    } else {
+        c.has_pair = false
+    }
+    pair
+}
+
+/// Drop the cached result (next refresh recomputes).
+pub fn BracketCache.clear(mut c: BracketCache) {
+    c.valid = false
+    c.has_pair = false
+}
+// ---------------------------------------------------------------- tests
+
+priv fn br_assert_pair(
+    text: str, ext: str, caret_line: u64, caret_col: u64,
+    open_line: u64, open_col: u64, close_line: u64, close_col: u64,
+) {
+    let buf: Buffer = Buffer.from_text(text.clone())
+    buf.set_caret(caret_line, caret_col, false)
+    let pair = bracket_match(buf, ext)
+    assert pair.is_some()
+    if pair is .Some(p) {
+        assert p.open_line == open_line && p.open_col == open_col
+        assert p.close_line == close_line && p.close_col == close_col
+        assert p.contains(open_line, open_col)
+        assert p.contains(close_line, close_col)
+        assert !p.contains(caret_line, caret_col + 99)
+    }
+}
+
+priv fn br_assert_none(text: str, ext: str, caret_line: u64, caret_col: u64) {
+    let buf: Buffer = Buffer.from_text(text.clone())
+    buf.set_caret(caret_line, caret_col, false)
+    assert bracket_match(buf, ext).is_none()
+}
+
+test "brackets: each pair type, caret on and after both ends" {
+    // Caret on opener, after opener, on closer, after closer.
+    br_assert_pair("f(x)", "blood", 0, 1, 0, 1, 0, 3)
+    br_assert_pair("f(x)", "blood", 0, 2, 0, 1, 0, 3)
+    br_assert_pair("f(x)", "blood", 0, 3, 0, 1, 0, 3)
+    br_assert_pair("f(x)", "blood", 0, 4, 0, 1, 0, 3)
+    br_assert_pair("a[1]", "rs", 0, 1, 0, 1, 0, 3)
+    br_assert_pair("a[1]", "rs", 0, 4, 0, 1, 0, 3)
+    br_assert_pair("if x { y }", "go", 0, 5, 0, 5, 0, 9)
+    br_assert_pair("if x { y }", "go", 0, 10, 0, 5, 0, 9)
+    // Just typed the pair: caret between the brackets.
+    br_assert_pair("()", "blood", 0, 1, 0, 0, 0, 1)
+    // Adjacent pairs: caret between them is ON the second opener,
+    // which wins over the closer before it (documented order).
+    br_assert_pair("()()", "blood", 0, 2, 0, 2, 0, 3)
+    // Between `)(` the bracket under the caret (the opener) is the
+    // candidate, so with no mate ahead there is no pair — the
+    // unmatched closer behind it is not consulted.
+    br_assert_none(")(", "blood", 0, 1)
+}
+
+test "brackets: nesting, same type and mixed" {
+    br_assert_pair("((a))", "blood", 0, 0, 0, 0, 0, 4)
+    br_assert_pair("((a))", "blood", 0, 1, 0, 1, 0, 3)
+    br_assert_pair("((a))", "blood", 0, 5, 0, 0, 0, 4)
+    br_assert_pair("f({a: [1, 2]})", "ts", 0, 1, 0, 1, 0, 13)
+    br_assert_pair("f({a: [1, 2]})", "ts", 0, 2, 0, 2, 0, 12)
+    br_assert_pair("f({a: [1, 2]})", "ts", 0, 6, 0, 6, 0, 11)
+    br_assert_pair("f({a: [1, 2]})", "ts", 0, 14, 0, 1, 0, 13)
+    // Deep nesting is iterative (explicit stack), not recursive.
+    let deep: str = ""
+    for _i in 0..2000 { deep.push("(") }
+    for _i in 0..2000 { deep.push(")") }
+    br_assert_pair(deep, "blood", 0, 0, 0, 0, 0, 3999)
+    br_assert_pair(deep, "blood", 0, 2000, 0, 1999, 0, 2000)
+}
+
+test "brackets: multi-line pairs" {
+    let text: str = "fn f() {\n    if x {\n        g()\n    }\n}\n"
+    br_assert_pair(text, "blood", 0, 7, 0, 7, 4, 0)
+    br_assert_pair(text, "blood", 4, 1, 0, 7, 4, 0)
+    br_assert_pair(text, "blood", 1, 9, 1, 9, 3, 4)
+    br_assert_pair(text, "blood", 3, 5, 1, 9, 3, 4)
+    // Caret after an opener at end of line.
+    br_assert_pair("f(\n    x\n)", "blood", 0, 2, 0, 1, 2, 0)
+}
+
+test "brackets: unmatched, mismatched, and no bracket near caret" {
+    br_assert_none("f(x", "blood", 0, 1)
+    br_assert_none("x)", "blood", 0, 2)
+    br_assert_none("([)]", "blood", 0, 0)
+    br_assert_none("([)]", "blood", 0, 3)
+    br_assert_none("([)]", "blood", 0, 4)
+    br_assert_none("{ ( }", "blood", 0, 0)
+    br_assert_none("hello", "blood", 0, 2)
+    br_assert_none("", "blood", 0, 0)
+    br_assert_none("f(x)", "blood", 0, 0)
+    // Extra closer after a complete pair does not steal the match.
+    br_assert_pair("(x))", "blood", 0, 0, 0, 0, 0, 2)
+    br_assert_none("(x))", "blood", 0, 4)
+}
+
+test "brackets: strings and comments are inert" {
+    // Bracket inside a string does not count while scanning.
+    br_assert_pair("f(\")\", x)", "blood", 0, 1, 0, 1, 0, 8)
+    br_assert_pair("f(\")\", x)", "blood", 0, 9, 0, 1, 0, 8)
+    // Escaped quote does not end the string early.
+    br_assert_pair("f(\"a\\\")b\")", "blood", 0, 1, 0, 1, 0, 9)
+    // Caret on a bracket inside a string: no match.
+    br_assert_none("let s = \"(x)\"", "blood", 0, 9)
+    br_assert_none("let s = \"(x)\"", "blood", 0, 11)
+    // Line comment between the pair, and caret inside a comment.
+    br_assert_pair("f(\n    // )\n    x)", "blood", 0, 1, 0, 1, 2, 5)
+    br_assert_none("// (x)", "blood", 0, 3)
+    // Hash comment (python) and same-line block comment (c).
+    br_assert_pair("f(  # )\n    x)", "py", 0, 1, 0, 1, 1, 5)
+    br_assert_pair("/* ) */ f(x)", "c", 0, 9, 0, 9, 0, 11)
+    // Comment markers inside a multi-char literal are content.
+    br_assert_pair("f('a//b', x)", "cpp", 0, 1, 0, 1, 0, 11)
+    // Char literal (c) and JSON string keys.
+    br_assert_pair("f(')')", "c", 0, 1, 0, 1, 0, 5)
+    br_assert_pair("{\"a)b\": [1]}", "json", 0, 0, 0, 0, 0, 11)
+    br_assert_pair("{\"a)b\": [1]}", "json", 0, 8, 0, 8, 0, 10)
+    // Markdown inline code is inert; prose brackets still pair.
+    br_assert_none("`(x)`", "md", 0, 1)
+    br_assert_pair("`(x)` (y)", "md", 0, 6, 0, 6, 0, 8)
+    // Generic fallback extension: strings and #-comments inert.
+    br_assert_pair("f(\")\")", "", 0, 1, 0, 1, 0, 5)
+    br_assert_none("# (x)", "", 0, 2)
+    // Rust lifetimes are not char literals, so brackets after
+    // them still pair; shell test brackets pair too.
+    br_assert_pair("fn f<'a>(x: &'a str) {}", "rs", 0, 8, 0, 8, 0, 19)
+    br_assert_pair("if [ -f x ]; then", "sh", 0, 3, 0, 3, 0, 10)
+}
+
+test "brackets: scan cap bounds the search" {
+    // Multi-line so the line-length guard is not what trips:
+    // mate is 1 (newline) + 6 + 1 (newline) + 1 = 9 bytes away.
+    let text: str = "(\nabcdef\n)\n"
+    let buf: Buffer = Buffer.from_text(text.clone())
+    buf.set_caret(0, 1, false)
+    assert br_match_capped(buf, "blood", 9).is_some()
+    assert br_match_capped(buf, "blood", 8).is_none()
+    // Backward scan is bounded the same way.
+    buf.set_caret(2, 1, false)
+    assert br_match_capped(buf, "blood", 9).is_some()
+    assert br_match_capped(buf, "blood", 8).is_none()
+    // A line longer than the cap is never lexed: no match even
+    // for an adjacent pair on it (minified-bundle guard).
+    let buf2: Buffer = Buffer.from_text("(abcdef)")
+    buf2.set_caret(0, 0, false)
+    assert br_match_capped(buf2, "blood", 4).is_none()
+    assert br_match_capped(buf2, "blood", 100).is_some()
+    // The public cap is the documented constant.
+    assert BRACKET_SCAN_CAP == 100000
+}
+
+test "brackets: non-ASCII columns are byte offsets" {
+    // é = 2 bytes, ü = 2 bytes: "(0..1) é(1..3) ((3) ü(4..6) )(6)".
+    br_assert_pair("(é(ü))", "blood", 0, 3, 0, 3, 0, 6)
+    br_assert_pair("(é(ü))", "blood", 0, 0, 0, 0, 0, 7)
+    br_assert_pair("(é(ü))", "blood", 0, 8, 0, 0, 0, 7)
+    // Emoji (4 bytes) before the pair shifts byte columns.
+    br_assert_pair("😀[x]", "blood", 0, 4, 0, 4, 0, 6)
+    br_assert_pair("😀[x]", "blood", 0, 7, 0, 4, 0, 6)
+}
+
+test "brackets: rust raw strings are inert, not a wrong mate" {
+    // QA regression: caret on f( used to highlight the ) inside
+    // the raw string. In test literals below, `$${` writes a
+    // literal `${` (Blood string escaping).
+    br_assert_pair("f(r#\"a\"b ) \"#)", "rs", 0, 1, 0, 1, 0, 13)
+    br_assert_pair("f(r#\"a\"b ) \"#)", "rs", 0, 14, 0, 1, 0, 13)
+    // Caret on the bracket inside the raw string: no pair.
+    br_assert_none("f(r#\"a\"b ) \"#)", "rs", 0, 9)
+    // No hashes, two hashes, byte raw string.
+    br_assert_pair("f(r\"a)b\")", "rs", 0, 1, 0, 1, 0, 8)
+    br_assert_none("f(r\"a)b\")", "rs", 0, 5)
+    br_assert_pair("f(r##\"a \"# b ) \"##)", "rs", 0, 1, 0, 1, 0, 18)
+    br_assert_pair("f(br#\"a\"b ) \"#)", "rs", 0, 1, 0, 1, 0, 14)
+    // Raw C-strings: cr"..." and cr#"..."# / cr##"..."## are raw
+    // too, not a plain string starting at the first quote.
+    br_assert_pair("f(cr#\"a\"b ) \"#)", "rs", 0, 1, 0, 1, 0, 14)
+    br_assert_pair("f(cr#\"a\"b ) \"#)", "rs", 0, 15, 0, 1, 0, 14)
+    br_assert_none("f(cr#\"a\"b ) \"#)", "rs", 0, 10)
+    br_assert_pair("f(cr##\"a \"# b ) \"##)", "rs", 0, 1, 0, 1, 0, 19)
+    br_assert_pair("f(cr\"a)b\")", "rs", 0, 1, 0, 1, 0, 9)
+    br_assert_none("f(cr\"a)b\")", "rs", 0, 6)
+    // Plain C-string / byte string prefixes stay inert whole.
+    br_assert_pair("f(c\"a)b\")", "rs", 0, 1, 0, 1, 0, 8)
+    br_assert_pair("f(b\"a)b\")", "rs", 0, 1, 0, 1, 0, 8)
+    // A variable named cr is not a raw C-string opener.
+    br_assert_pair("let cr = f(x)", "rs", 0, 10, 0, 10, 0, 12)
+    // A second raw string after the first is still recognised
+    // even though the first confused a plain quote scan.
+    br_assert_pair("f(r#\"a\"b\"#, r#\"c\"d ) \"#)", "rs", 0, 1, 0, 1, 0, 23)
+    br_assert_none("f(r#\"a\"b\"#, r#\"c\"d ) \"#)", "rs", 0, 19)
+    // Raw identifiers are not raw strings.
+    br_assert_pair("fn r#fn(x) {}", "rs", 0, 7, 0, 7, 0, 9)
+    br_assert_pair("fn r#fn(x) {}", "rs", 0, 11, 0, 11, 0, 12)
+    // Unterminated raw string: inert to end of line, no mate.
+    br_assert_none("f(r#\"a )", "rs", 0, 1)
+    // Comment markers inside a raw string do not comment out
+    // the rest of the line.
+    br_assert_pair("f(r#\"// ) \"#)", "rs", 0, 1, 0, 1, 0, 12)
+    // Rust block comments nest.
+    br_assert_pair("/* /* ) */ still ) */ f(x)", "rs", 0, 23, 0, 23, 0, 25)
+    br_assert_none("/* /* ) */ still ) */ f(x)", "rs", 0, 17)
+}
+
+test "brackets: c++ raw strings and multi-char literals are inert" {
+    br_assert_pair("f(R\"(a\"b )c)\")", "cpp", 0, 1, 0, 1, 0, 13)
+    br_assert_none("f(R\"(a\"b )c)\")", "cpp", 0, 9)
+    br_assert_pair("f(R\"xx(a )b\" )xx\")", "cpp", 0, 1, 0, 1, 0, 17)
+    br_assert_none("f(R\"xx(a )b\" )xx\")", "cpp", 0, 9)
+    // Encoding prefixes.
+    br_assert_pair("f(u8R\"(a )b)\")", "cpp", 0, 1, 0, 1, 0, 13)
+    br_assert_pair("f(LR\"delim(x )y)delim\")", "hpp", 0, 1, 0, 1, 0, 22)
+    // Unterminated raw string: inert to end of line, no mate.
+    br_assert_none("f(R\"(a )b", "cpp", 0, 1)
+    // A plain string after an identifier is still a plain string.
+    br_assert_pair("f(x, \")\")", "cpp", 0, 1, 0, 1, 0, 8)
+    // Multi-character literals scan whole: the ) in 'a)' is not
+    // the mate of f(, and caret on it finds no pair.
+    br_assert_pair("f('a)', x)", "cpp", 0, 1, 0, 1, 0, 9)
+    br_assert_pair("f('a)', x)", "cpp", 0, 10, 0, 1, 0, 9)
+    br_assert_none("f('a)', x)", "cpp", 0, 4)
+    br_assert_pair("f('ab', x)", "cpp", 0, 1, 0, 1, 0, 9)
+    br_assert_pair("f('a(b', x)", "hpp", 0, 1, 0, 1, 0, 10)
+    // Escaped quote inside a char literal, encoding prefix.
+    br_assert_pair("f('\\'', x)", "cpp", 0, 1, 0, 1, 0, 9)
+    br_assert_pair("f(u'a)', x)", "cpp", 0, 1, 0, 1, 0, 10)
+    // Digit separators are not char literal openers.
+    br_assert_pair("f(1'000'000, x)", "cpp", 0, 1, 0, 1, 0, 14)
+    br_assert_pair("f(1'000, g(x))", "cpp", 0, 10, 0, 10, 0, 12)
+    // C gets the same multi-char rule (and keeps its
+    // preprocessor lines inert, as the lexer treated them).
+    br_assert_pair("f('a)', x)", "c", 0, 1, 0, 1, 0, 9)
+    br_assert_none("f('a)', x)", "c", 0, 4)
+    br_assert_none("#define F(x) (x)", "c", 0, 9)
+    br_assert_pair("/* ) */ f(x)", "c", 0, 9, 0, 9, 0, 11)
+}
+
+test "brackets: swift raw strings are inert, not a wrong mate" {
+    br_assert_pair("f(#\"a\"b ) \"#)", "swift", 0, 1, 0, 1, 0, 12)
+    br_assert_pair("f(#\"a\"b ) \"#)", "swift", 0, 13, 0, 1, 0, 12)
+    br_assert_none("f(#\"a\"b ) \"#)", "swift", 0, 8)
+    // Two hashes: a single "# inside does not terminate.
+    br_assert_pair("f(##\"a \"# b ) \"##)", "swift", 0, 1, 0, 1, 0, 17)
+    br_assert_none("f(##\"a \"# b ) \"##)", "swift", 0, 13)
+    // Raw multiline string on one line.
+    br_assert_pair("f(#\"\"\"a \" ) b\"\"\"#)", "swift", 0, 1, 0, 1, 0, 17)
+    // Interpolation is inert whole, but a terminator-looking
+    // "# inside its nested string does not end the raw string.
+    br_assert_pair("f(#\"a \\#(g(\"#\")) b\"#)", "swift", 0, 1, 0, 1, 0, 20)
+    br_assert_none("f(#\"a \\#(g(x)) b\"#)", "swift", 0, 10)
+    // Plain string interpolation likewise stays inert whole.
+    br_assert_pair("f(\"a \\(g(\")\")) b\")", "swift", 0, 1, 0, 1, 0, 17)
+    // #available / macros are not raw strings; brackets after
+    // them still pair, and nested block comments are inert.
+    br_assert_pair("if #available(iOS 15, *) { f(x) }", "swift", 0, 28, 0, 28, 0, 30)
+    br_assert_pair("/* /* ) */ still ) */ f(x)", "swift", 0, 23, 0, 23, 0, 25)
+    br_assert_none("/* /* ) */ still ) */ f(x)", "swift", 0, 17)
+    // Unterminated raw string: inert to end of line, no mate.
+    br_assert_none("f(#\"a )", "swift", 0, 1)
+}
+
+test "brackets: js template interpolation is code, literal is inert" {
+    // Inner call, outer call, and the interpolation braces.
+    br_assert_pair("f(`a $${g(x)} b`)", "js", 0, 8, 0, 8, 0, 10)
+    br_assert_pair("f(`a $${g(x)} b`)", "js", 0, 1, 0, 1, 0, 15)
+    br_assert_none("f(`a $${g(x)} b`)", "js", 0, 6)
+    // Literal bracket in the template text stays inert.
+    br_assert_pair("f(`a ) b $${g(x)}`)", "js", 0, 1, 0, 1, 0, 17)
+    br_assert_pair("f(`a ) b $${g(x)}`)", "js", 0, 12, 0, 12, 0, 14)
+    br_assert_none("f(`a ) b $${g(x)}`)", "js", 0, 5)
+    // Nested template inside the interpolation.
+    br_assert_pair("f(`a $${g(`)b`)} c`)", "ts", 0, 8, 0, 8, 0, 13)
+    br_assert_pair("f(`a $${g(`)b`)} c`)", "ts", 0, 1, 0, 1, 0, 18)
+    br_assert_none("f(`a $${g(`)b`)} c`)", "ts", 0, 10)
+    // Escaped interpolation marker is literal text.
+    br_assert_pair("f(`a \\$${g(x)}`)", "js", 0, 1, 0, 1, 0, 14)
+    br_assert_none("f(`a \\$${g(x)}`)", "js", 0, 9)
+    // Object literal and index inside the interpolation.
+    br_assert_pair("f(`a $${ {a: [1]} } b`)", "js", 0, 8, 0, 8, 0, 15)
+    br_assert_pair("f(`a $${ {a: [1]} } b`)", "js", 0, 12, 0, 12, 0, 14)
+    // String and comment inside the interpolation stay inert.
+    br_assert_pair("f(`a $${g(\")\")} b`)", "js", 0, 8, 0, 8, 0, 12)
+    br_assert_pair("f(`a $${g(x) /* ) */} b`)", "js", 0, 1, 0, 1, 0, 23)
+    br_assert_none("f(`a $${g(x) /* ) */} b`)", "js", 0, 15)
+    // Backward scan from after the inner and outer closers.
+    br_assert_pair("f(`a $${g(x)} b`)", "js", 0, 11, 0, 8, 0, 10)
+    br_assert_pair("f(`a $${g(x)} b`)", "js", 0, 16, 0, 1, 0, 15)
+    // Pathological interpolation nesting is bounded and inert
+    // beyond the depth cap, never a crash or a guessed pair.
+    let deep: str = "f(`"
+    for _i in 0..40 {
+        deep.push("$")
+        deep.push("{`")
+    }
+    br_assert_none(deep, "js", 0, 1)
+}
+
+test "brackets: jsx text apostrophes do not open a string" {
+    // QA regression: the apostrophe in JSX text used to mask
+    // the pair after it.
+    br_assert_pair("const el = <p>don't (x)</p>", "jsx", 0, 20, 0, 20, 0, 22)
+    br_assert_pair("const el = <p>don't (x)</p>", "tsx", 0, 20, 0, 20, 0, 22)
+    br_assert_pair("const el = <p>don't (x)</p>", "jsx", 0, 23, 0, 20, 0, 22)
+    // Nested elements, fragments, expression containers, and
+    // text after a container all keep pairing.
+    br_assert_pair("const el = <div><p>don't (x)</p><span>can't (y)</span></div>", "jsx", 0, 25, 0, 25, 0, 27)
+    br_assert_pair("const el = <div><p>don't (x)</p><span>can't (y)</span></div>", "jsx", 0, 44, 0, 44, 0, 46)
+    br_assert_pair("const el = <p>{name}'s (x)</p>", "jsx", 0, 23, 0, 23, 0, 25)
+    br_assert_pair("const el = <p>{name} (x)</p>", "jsx", 0, 14, 0, 14, 0, 19)
+    br_assert_pair("const el = <>{items.map(item => <li key={item.id}>don't (x)</li>)}</>", "tsx", 0, 56, 0, 56, 0, 58)
+    br_assert_pair("const el = <>{items.map(item => <li key={item.id}>don't (x)</li>)}</>", "tsx", 0, 23, 0, 23, 0, 64)
+    // Quotes, backticks and comment markers in children text are
+    // literal text, not string/comment openers.
+    br_assert_pair("const el = <p>say \"hi (x)\" and `code (y)` http://e.com (z)</p>", "jsx", 0, 22, 0, 22, 0, 24)
+    br_assert_pair("const el = <p>say \"hi (x)\" and `code (y)` http://e.com (z)</p>", "jsx", 0, 37, 0, 37, 0, 39)
+    br_assert_pair("const el = <p>say \"hi (x)\" and `code (y)` http://e.com (z)</p>", "jsx", 0, 55, 0, 55, 0, 57)
+    // JSX as a control-flow statement and after return/ternary.
+    br_assert_pair("if (x) <p>don't (x)</p>", "jsx", 0, 16, 0, 16, 0, 18)
+    br_assert_pair("return <p>don't (x)</p>", "jsx", 0, 16, 0, 16, 0, 18)
+    br_assert_pair("const el = cond ? <p>don't (x)</p> : <span>can't (y)</span>", "jsx", 0, 49, 0, 49, 0, 51)
+    // Children text continuing from a previous line: the
+    // don't-style apostrophe still does not open a string.
+    br_assert_pair("don't (x)", "jsx", 0, 6, 0, 6, 0, 8)
+    br_assert_pair("don't (x)", "tsx", 0, 6, 0, 6, 0, 8)
+    // Leading/possessive apostrophes in recognised children
+    // text, member/custom element names, and elements after
+    // &&, in an array, and as an object value.
+    br_assert_pair("const el = <p>'tis (x)</p>", "jsx", 0, 19, 0, 19, 0, 21)
+    br_assert_pair("const el = <p>dogs' toys (x)</p>", "jsx", 0, 25, 0, 25, 0, 27)
+    br_assert_pair("const el = <Foo.Bar>don't (x)</Foo.Bar>", "tsx", 0, 26, 0, 26, 0, 28)
+    br_assert_pair("const el = cond && <p>don't (x)</p>", "jsx", 0, 28, 0, 28, 0, 30)
+    br_assert_pair("const el = [<p>don't (x)</p>, <span>can't (y)</span>]", "jsx", 0, 42, 0, 42, 0, 44)
+    br_assert_pair("const o = {el: <p>don't (x)</p>}", "jsx", 0, 10, 0, 10, 0, 31)
+}
+
+test "brackets: jsx attribute and expression strings stay inert" {
+    // Double-quoted attribute containing an apostrophe and a
+    // bracket: inert whole, text after the tag still pairs.
+    br_assert_none("const el = <p title=\"don't (x)\">can't (y)</p>", "jsx", 0, 27)
+    br_assert_pair("const el = <p title=\"don't (x)\">can't (y)</p>", "jsx", 0, 38, 0, 38, 0, 40)
+    // Single-quoted attribute string likewise.
+    br_assert_none("const el = <p title='a (x) b'>don't (y)</p>", "jsx", 0, 23)
+    br_assert_pair("const el = <p title='a (x) b'>don't (y)</p>", "jsx", 0, 36, 0, 36, 0, 38)
+    // Expression-container string with an escaped apostrophe.
+    br_assert_none("const el = <p>{'don\\'t (x)'}</p>", "jsx", 0, 23)
+    br_assert_pair("const el = <p>{'don\\'t (x)'}</p>", "jsx", 0, 14, 0, 14, 0, 27)
+    // Template literal in a container: literal inert,
+    // interpolation code.
+    br_assert_none("const el = <p>{`a (x) $${g(y)}`}</p>", "jsx", 0, 18)
+    br_assert_pair("const el = <p>{`a (x) $${g(y)}`}</p>", "jsx", 0, 25, 0, 25, 0, 27)
+    // Attribute expression with comparison and strings; the
+    // tag does not end at the > inside the container.
+    br_assert_none("const el = <p title={a > b ? 'x (y)' : 'z'}>don't (w)</p>", "tsx", 0, 32)
+    br_assert_pair("const el = <p title={a > b ? 'x (y)' : 'z'}>don't (w)</p>", "tsx", 0, 50, 0, 50, 0, 52)
+    br_assert_pair("const el = <p title={a > b ? 'x (y)' : 'z'}>don't (w)</p>", "tsx", 0, 20, 0, 20, 0, 42)
+    // Spread container and boolean attribute.
+    br_assert_pair("const el = <p {...props} hidden>don't (x)</p>", "jsx", 0, 14, 0, 14, 0, 23)
+    br_assert_pair("const el = <p {...props} hidden>don't (x)</p>", "jsx", 0, 38, 0, 38, 0, 40)
+    // Plain JS string before the element, self-closing tag, and
+    // a JSX comment container.
+    br_assert_none("const s = 'don\\'t (x)'; const el = <p>can't (y)</p>", "jsx", 0, 18)
+    br_assert_pair("const s = 'don\\'t (x)'; const el = <p>can't (y)</p>", "jsx", 0, 44, 0, 44, 0, 46)
+    br_assert_none("const el = <br/>; const s = 'a (x)'", "jsx", 0, 31)
+    br_assert_none("const el = <p>{/* don't (x) */}can't (y)</p>", "jsx", 0, 24)
+    br_assert_pair("const el = <p>{/* don't (x) */}can't (y)</p>", "jsx", 0, 37, 0, 37, 0, 39)
+    // Keyword-glued JS strings are still strings, not text.
+    br_assert_none("return'don\\'t (x)'", "jsx", 0, 14)
+    br_assert_pair("f(return'x')", "jsx", 0, 1, 0, 1, 0, 11)
+    // Comparisons and generic arrows are not JSX elements, and
+    // strings after them stay inert.
+    br_assert_pair("const ok = a < b && c > d; f(x)", "tsx", 0, 28, 0, 28, 0, 30)
+    br_assert_pair("const f = <T,>(x) => g(x); const s = 'a (y)'", "tsx", 0, 14, 0, 14, 0, 16)
+    br_assert_none("const f = <T,>(x) => g(x); const s = 'a (y)'", "tsx", 0, 42)
+    br_assert_pair("const f = <T extends string,>(x) => g(x)", "tsx", 0, 29, 0, 29, 0, 31)
+    br_assert_pair("f<T>('x')", "tsx", 0, 4, 0, 4, 0, 8)
+    // JSX inside a template interpolation.
+    br_assert_pair("f(`a $${<p>don't (x)</p>} b`)", "jsx", 0, 16, 0, 16, 0, 18)
+    br_assert_pair("f(`a $${<p>don't (x)</p>} b`)", "jsx", 0, 1, 0, 1, 0, 27)
+    // Plain js/ts keep the old rule: an apostrophe there is a
+    // string opener (JSX text only exists in jsx/tsx).
+    br_assert_none("don't (x)", "js", 0, 6)
+    // Attribute string containing > and braces does not end
+    // the tag or open a container.
+    br_assert_none("const el = <my-el data-testid=\"a>b {c}\">don't (x)</my-el>", "jsx", 0, 35)
+    br_assert_pair("const el = <my-el data-testid=\"a>b {c}\">don't (x)</my-el>", "jsx", 0, 46, 0, 46, 0, 48)
+}
+
+test "brackets: blood string interpolation is code, literal is inert" {
+    br_assert_pair("\"$${g(x)}\"", "blood", 0, 4, 0, 4, 0, 6)
+    br_assert_pair("f(\"$${g(x)}\")", "blood", 0, 6, 0, 6, 0, 8)
+    br_assert_pair("f(\"$${g(x)}\")", "blood", 0, 1, 0, 1, 0, 11)
+    br_assert_none("f(\"$${g(x)}\")", "blood", 0, 4)
+    // Literal bracket in the string text stays inert.
+    br_assert_pair("f(\"a ) $${g(x)} b\")", "blood", 0, 1, 0, 1, 0, 17)
+    br_assert_pair("f(\"a ) $${g(x)} b\")", "blood", 0, 10, 0, 10, 0, 12)
+    br_assert_none("f(\"a ) $${g(x)} b\")", "blood", 0, 5)
+    // Nested string inside the interpolation does not end the
+    // outer string, and its bracket is not the inner mate.
+    br_assert_pair("f(\"$${g(\")\")}\")", "blood", 0, 6, 0, 6, 0, 10)
+    br_assert_pair("f(\"$${g(\")\")}\")", "blood", 0, 1, 0, 1, 0, 13)
+    // $name interpolation and $$ escaped dollar stay literal.
+    br_assert_pair("f(\"hi $$name )\")", "blood", 0, 1, 0, 1, 0, 14)
+    br_assert_none("f(\"hi $$name )\")", "blood", 0, 12)
+    br_assert_pair("f(\"a $$$${g(x)}\")", "blood", 0, 1, 0, 1, 0, 14)
+    br_assert_none("f(\"a $$$${g(x)}\")", "blood", 0, 9)
+}
+
+test "brackets: python f-string interpolation is code, literal is inert" {
+    br_assert_pair("f(f\"{g(x)}\")", "py", 0, 6, 0, 6, 0, 8)
+    br_assert_pair("f(f\"{g(x)}\")", "py", 0, 1, 0, 1, 0, 11)
+    br_assert_none("f(f\"{g(x)}\")", "py", 0, 4)
+    // Doubled braces are literal and do not open an expression.
+    br_assert_pair("f(f\"{{a}} {g(x)}\")", "py", 0, 12, 0, 12, 0, 14)
+    br_assert_pair("f(f\"{{a}} {g(x)}\")", "py", 0, 1, 0, 1, 0, 17)
+    br_assert_none("f(f\"{{a}} {g(x)}\")", "py", 0, 4)
+    // Nested string inside the expression stays inert.
+    br_assert_pair("f(f\"{g(')')}\")", "py", 0, 6, 0, 6, 0, 10)
+    // Format-spec nested replacement field.
+    br_assert_pair("f(f\"{x:>{w}}\")", "py", 0, 8, 0, 8, 0, 10)
+    br_assert_pair("f(f\"{x:>{w}}\")", "py", 0, 1, 0, 1, 0, 13)
+    // rf-string and triple-quoted f-string.
+    br_assert_pair("f(rf\"{g(x)}\")", "py", 0, 7, 0, 7, 0, 9)
+    br_assert_pair("f(f\"\"\"{g(x)}\"\"\")", "py", 0, 8, 0, 8, 0, 10)
+    // Dict literal inside the expression.
+    br_assert_pair("f(f\"{ {'a': 1} }\")", "py", 0, 6, 0, 6, 0, 13)
+    // Plain and raw strings stay fully inert.
+    br_assert_pair("f(r\"a )b\")", "py", 0, 1, 0, 1, 0, 9)
+    br_assert_none("f(r\"a )b\")", "py", 0, 6)
+}
+
+test "brackets: python f-string format spec literal is inert" {
+    // QA regression: a fill bracket in the format spec used to
+    // count as code — `)` stole the outer mate, `(` hid it.
+    br_assert_pair("f(f\"{x:)>{w}}\")", "py", 0, 1, 0, 1, 0, 14)
+    br_assert_none("f(f\"{x:)>{w}}\")", "py", 0, 7)
+    br_assert_pair("f(f\"{x:)>{w}}\")", "py", 0, 9, 0, 9, 0, 11)
+    br_assert_pair("f(f\"{x:(>{w}}\")", "py", 0, 1, 0, 1, 0, 14)
+    br_assert_none("f(f\"{x:(>{w}}\")", "py", 0, 7)
+    br_assert_pair("f(f\"{x:(>{w}}\")", "py", 0, 9, 0, 9, 0, 11)
+    br_assert_pair("f(f\"{x:(>{w}}\")", "py", 0, 15, 0, 1, 0, 14)
+    // Other fill brackets and literal spec text.
+    br_assert_pair("f(f\"{x:[>10}\")", "py", 0, 1, 0, 1, 0, 13)
+    br_assert_none("f(f\"{x:]<10}\")", "py", 0, 7)
+    br_assert_pair("f(f\"{x:]<10}\")", "py", 0, 1, 0, 1, 0, 13)
+    // Conversion and debug specifier before the spec.
+    br_assert_pair("f(f\"{x!r:)>10}\")", "py", 0, 1, 0, 1, 0, 15)
+    br_assert_none("f(f\"{x!r:)>10}\")", "py", 0, 9)
+    br_assert_pair("f(f\"{x=!r:)>10}\")", "py", 0, 1, 0, 1, 0, 16)
+    br_assert_pair("f(f\"{x=}\")", "py", 0, 1, 0, 1, 0, 9)
+    // Nested field with its own format spec.
+    br_assert_pair("f(f\"{x:{y:)>5}}\")", "py", 0, 1, 0, 1, 0, 16)
+    br_assert_pair("f(f\"{x:{y:)>5}}\")", "py", 0, 7, 0, 7, 0, 13)
+    br_assert_none("f(f\"{x:{y:)>5}}\")", "py", 0, 10)
+    // Quote and # fills are literal spec text, not a string or
+    // comment opener.
+    br_assert_pair("f(f\"{x:'>10}\")", "py", 0, 1, 0, 1, 0, 13)
+    br_assert_pair("f(f\"{x:#>10}\")", "py", 0, 1, 0, 1, 0, 13)
+    br_assert_pair("f(f\"{x:>10}\")", "py", 0, 1, 0, 1, 0, 12)
+    // Colons/equality inside the expression are not the spec:
+    // slice, dict, ==, !=, >=, and a call in the expression.
+    br_assert_pair("f(f\"{x[1:2]:)>10}\")", "py", 0, 1, 0, 1, 0, 18)
+    br_assert_pair("f(f\"{x[1:2]:)>10}\")", "py", 0, 6, 0, 6, 0, 10)
+    br_assert_pair("f(f\"{ {'a': 1} }\")", "py", 0, 1, 0, 1, 0, 17)
+    br_assert_pair("f(f\"{x==1:)>10}\")", "py", 0, 1, 0, 1, 0, 16)
+    br_assert_pair("f(f\"{x!=1}\")", "py", 0, 1, 0, 1, 0, 11)
+    br_assert_pair("f(f\"{x>=1:)>10}\")", "py", 0, 1, 0, 1, 0, 16)
+    br_assert_pair("f(f\"{g(x):)>10}\")", "py", 0, 6, 0, 6, 0, 8)
+    br_assert_pair("f(f\"{g(x):)>10}\")", "py", 0, 1, 0, 1, 0, 16)
+    // Nested f-string in the expression, with its own spec.
+    br_assert_pair("f(f\"{f'{y:)>5}'}\")", "py", 0, 1, 0, 1, 0, 17)
+    br_assert_none("f(f\"{f'{y:)>5}'}\")", "py", 0, 10)
+    // Unparseable fields are inert whole, never a wrong mate:
+    // empty expression, mismatched bracket, stray conversion.
+    br_assert_pair("f(f\"{}\")", "py", 0, 1, 0, 1, 0, 7)
+    br_assert_pair("f(f\"{g(x}\")", "py", 0, 1, 0, 1, 0, 10)
+    br_assert_none("f(f\"{g(x}\")", "py", 0, 6)
+    br_assert_pair("f(f\"{x!q}\")", "py", 0, 1, 0, 1, 0, 10)
+    // Backslash before a field brace still opens the field.
+    br_assert_pair("f(f\"\\{g(x)}\")", "py", 0, 7, 0, 7, 0, 9)
+    // Nested field with its own fill, string colon/bracket in
+    // the expression, walrus and lambda inside parentheses.
+    br_assert_pair("f(f\"{x:>{w:)>5}}\")", "py", 0, 8, 0, 8, 0, 14)
+    br_assert_none("f(f\"{x:>{w:)>5}}\")", "py", 0, 11)
+    br_assert_pair("f(f\"{g(':)')}\")", "py", 0, 6, 0, 6, 0, 11)
+    br_assert_none("f(f\"{g(':)')}\")", "py", 0, 9)
+    br_assert_pair("f(f\"{(x:=5)}\")", "py", 0, 5, 0, 5, 0, 10)
+    br_assert_pair("f(f\"{(lambda x: x)(1)}\")", "py", 0, 18, 0, 18, 0, 20)
+}
+
+test "brackets: prose apostrophe, html and sql comments" {
+    // .txt prose: the apostrophe is not a string opener.
+    br_assert_pair("don't (x)", "txt", 0, 6, 0, 6, 0, 8)
+    br_assert_pair("don't (x)", "log", 0, 6, 0, 6, 0, 8)
+    // Prose has no comments: a URL's // and a # heading do not
+    // swallow the brackets after them, in any prose extension.
+    br_assert_pair("see http://example.com (x) end", "txt", 0, 23, 0, 23, 0, 25)
+    br_assert_pair("see http://example.com (x) end", "log", 0, 23, 0, 23, 0, 25)
+    br_assert_pair("see http://example.com (x) end", "text", 0, 23, 0, 23, 0, 25)
+    br_assert_pair("# heading (x)", "txt", 0, 10, 0, 10, 0, 12)
+    br_assert_pair("# heading (x)", "log", 0, 10, 0, 10, 0, 12)
+    br_assert_pair("a /* note */ (x)", "txt", 0, 13, 0, 13, 0, 15)
+    // Markdown keeps its own rules: headings pair, inline code
+    // and fences stay inert, URLs are plain text.
+    br_assert_pair("# heading (x)", "md", 0, 10, 0, 10, 0, 12)
+    br_assert_pair("see http://example.com (x) end", "md", 0, 23, 0, 23, 0, 25)
+    br_assert_none("`(x)`", "md", 0, 1)
+    br_assert_none("``` (x)", "md", 0, 4)
+    // Quoted spans in prose stay inert (documented), brackets
+    // after them still pair.
+    br_assert_none("say \"hi (x)\" (y)", "txt", 0, 8)
+    br_assert_pair("say \"hi (x)\" (y)", "txt", 0, 13, 0, 13, 0, 15)
+    // Unknown extensions keep the generic lexer rule (documented
+    // limit): the apostrophe opens a string to end of line.
+    br_assert_none("don't (x)", "xyz", 0, 6)
+    // HTML comments are inert; brackets after them still pair.
+    br_assert_none("<!-- (x) --> <p>(y)</p>", "html", 0, 5)
+    br_assert_pair("<!-- (x) --> <p>(y)</p>", "html", 0, 16, 0, 16, 0, 18)
+    // SQL -- comments are inert to end of line.
+    br_assert_pair("select (x) -- )", "sql", 0, 7, 0, 7, 0, 9)
+    br_assert_none("select (x) -- )", "sql", 0, 14)
+}
+
+
+test "brackets: qa regressions jsx boolean attrs, markup, misc" {
+    // JSX boolean attributes followed by more attributes/spread.
+    br_assert_pair(
+        "const el=<p hidden disabled>say \"hi (x)\"</p>",
+        "jsx", 0, 36, 0, 36, 0, 38)
+    br_assert_pair(
+        "const el=<p hidden title=\"t\">say \"hi (x)\"</p>",
+        "jsx", 0, 37, 0, 37, 0, 39)
+    br_assert_pair(
+        "const el=<p hidden {...props}>say \"hi (x)\"</p>",
+        "jsx", 0, 38, 0, 38, 0, 40)
+    // Generic arrows stay JS: the string stays inert.
+    br_assert_none(
+        "const f=<T extends string>(x) => 'a (y)'", "tsx", 0, 36)
+    // Markup/YAML text apostrophes do not open a string;
+    // single-quoted attribute values stay inert.
+    br_assert_pair("<p>don't (x)</p>", "html", 0, 9, 0, 9, 0, 11)
+    br_assert_pair("<p>don't (x)</p>", "xml", 0, 9, 0, 9, 0, 11)
+    br_assert_pair("<p>don't (x)</p>", "svg", 0, 9, 0, 9, 0, 11)
+    br_assert_none("<p title='a (x)'>don't (y)</p>", "html", 0, 12)
+    br_assert_pair(
+        "<p title='a (x)'>don't (y)</p>", "html", 0, 23, 0, 23, 0, 25)
+    br_assert_pair("name: don't (x)", "yaml", 0, 12, 0, 12, 0, 14)
+    // Prose single-quoted spans stay inert, brackets after pair.
+    br_assert_none("say 'hi (x)' (y)", "txt", 0, 8)
+    br_assert_pair("say 'hi (x)' (y)", "txt", 0, 13, 0, 13, 0, 15)
+    // JSONC comments are inert.
+    br_assert_none("{\"a\": 1} // (x)", "jsonc", 0, 12)
+    br_assert_none("{\"a\": 1} /* (x) */", "jsonc", 0, 13)
+    br_assert_pair("{\"a\": (1)}", "jsonc", 0, 6, 0, 6, 0, 8)
+    // Markdown double-backtick code span containing a backtick.
+    br_assert_none("``a ` (x)`` (y)", "md", 0, 6)
+    br_assert_pair("``a ` (x)`` (y)", "md", 0, 12, 0, 12, 0, 14)
+    // Python conversion followed by whitespace.
+    br_assert_pair("f(f\"{g(x)!r :>10}\")", "py", 0, 6, 0, 6, 0, 8)
+    br_assert_pair("f(f\"{g(x)!r }\")", "py", 0, 6, 0, 6, 0, 8)
+    // mts/cts/pyi are scanned families.
+    br_assert_pair("f(`a $${g(x)} b`)", "mts", 0, 8, 0, 8, 0, 10)
+    br_assert_pair("f(`a $${g(x)} b`)", "cts", 0, 8, 0, 8, 0, 10)
+    br_assert_pair("f(f\"{g(x)}\")", "pyi", 0, 6, 0, 6, 0, 8)
+    // Unterminated C/C++ char literal is inert to end of line.
+    br_assert_none("f('a)", "cpp", 0, 1)
+    br_assert_none("f('a)", "c", 0, 1)
+    // Long Swift hash runs still pair (and classify linearly;
+    // the run-start guard is what keeps this from being O(n^2)).
+    let hashes: str = ""
+    let n: u64 = 0
+    while n < 20000 { hashes.push("#"); n += 1 }
+    br_assert_pair("${hashes} (x)", "swift", 0, 20001, 0, 20001, 0, 20003)
+}
+
+
+test "brackets: qa round2 non-ascii, apostrophe interactions" {
+    // Non-ASCII must never trap classification.
+    br_assert_pair("<p>\u{1f600} (x)</p>", "html", 0, 8, 0, 8, 0, 10)
+    br_assert_pair("(x) \u{1f600}", "xml", 0, 0, 0, 0, 0, 2)
+    br_assert_pair("f(R\"x(a )\u{e9} )x\")", "cpp", 0, 1, 0, 1, 0, 15)
+    br_assert_pair("f(a..\u{1f600})", "tsx", 0, 1, 0, 1, 0, 9)
+    // Glued apostrophe plus later quoted spans/comments.
+    br_assert_none("don't say 'hi (x)' (y)", "txt", 0, 14)
+    br_assert_pair("don't say 'hi (x)' (y)", "txt", 0, 19, 0, 19, 0, 21)
+    br_assert_none("don't say \"hi (x)\" (y)", "txt", 0, 14)
+    br_assert_pair("don't say \"hi (x)\" (y)", "txt", 0, 19, 0, 19, 0, 21)
+    br_assert_none("<p>don't say 'hi (x)' (y)</p>", "html", 0, 17)
+    br_assert_pair(
+        "<p>don't say 'hi (x)' (y)</p>", "html", 0, 22, 0, 22, 0, 24)
+    br_assert_none("name: don't # (x)", "yaml", 0, 14)
+    br_assert_none("say 'don't (x)' (y)", "txt", 0, 11)
+    // Quote inside a comment does not mask what follows.
+    br_assert_pair(
+        "/* \" (x) */ {\"a\": (1)}", "jsonc", 0, 18, 0, 18, 0, 20)
+    br_assert_pair("<!-- \" (x) --> (y)", "html", 0, 15, 0, 15, 0, 17)
+    // Generic const type parameter stays JS in tsx.
+    br_assert_none(
+        "const f=<const T>(x) => 'a (y)'", "tsx", 0, 27)
+    // Markup text URLs and YAML a#b are not comments.
+    br_assert_pair(
+        "<p>see http://example.com (x)</p>", "html", 0, 26, 0, 26, 0, 28)
+    br_assert_pair("name: a#b (x)", "yaml", 0, 10, 0, 10, 0, 12)
+    // Heading code spans are inert; heading brackets pair.
+    br_assert_none("# title `(x)` (y)", "md", 0, 9)
+    br_assert_pair("# title `(x)` (y)", "md", 0, 14, 0, 14, 0, 16)
+    // Boolean attribute named extends is an element in jsx.
+    br_assert_pair(
+        "const el=<p extends>say \"hi (x)\"</p>",
+        "jsx", 0, 28, 0, 28, 0, 30)
+    // Empty C++ char literal does not swallow the line.
+    br_assert_pair("f('', x)", "cpp", 0, 1, 0, 1, 0, 7)
+}
+
+
+test "brackets: qa round3 char prefixes, fences, triple quotes" {
+    br_assert_pair("f(u8'a', x)", "cpp", 0, 1, 0, 1, 0, 10)
+    br_assert_pair("f(L'a)', x)", "cpp", 0, 1, 0, 1, 0, 10)
+    br_assert_pair("f(0xFF'FF, x)", "cpp", 0, 1, 0, 1, 0, 12)
+    br_assert_pair("f(0xAB'CD, x)", "c", 0, 1, 0, 1, 0, 12)
+    br_assert_pair("f(1'000, x)", "cpp", 0, 1, 0, 1, 0, 10)
+    br_assert_none("~~~ (x)", "md", 0, 4)
+    br_assert_none("<!-- (x) --> (y)", "md", 0, 5)
+    br_assert_pair("<!-- (x) --> (y)", "md", 0, 13, 0, 13, 0, 15)
+    br_assert_pair(
+        "f(\"\"\"a \" )b\"\"\", x)", "java", 0, 1, 0, 1, 0, 17)
+    br_assert_pair(
+        "f(\"\"\"a \" )b\"\"\", x)", "kt", 0, 1, 0, 1, 0, 17)
+    br_assert_pair(
+        "f(\"\"\"a \" )b\"\"\", x)", "scala", 0, 1, 0, 1, 0, 17)
+    br_assert_pair(
+        "f(\"\"\"a \" )b\"\"\", x)", "cs", 0, 1, 0, 1, 0, 17)
+    br_assert_none("``a ` (x)`` (y)", "txt", 0, 6)
+    br_assert_pair("``a ` (x)`` (y)", "txt", 0, 12, 0, 12, 0, 14)
+    br_assert_none("<![CDATA[ (x) ]]> (y)", "xml", 0, 10)
+    br_assert_pair(
+        "<![CDATA[ (x) ]]> (y)", "xml", 0, 18, 0, 18, 0, 20)
+    br_assert_pair("<!--> (x)", "html", 0, 6, 0, 6, 0, 8)
+    br_assert_none("#!/usr/bin/env node (x)", "js", 0, 20)
+    br_assert_pair("echo a#b (x)", "sh", 0, 9, 0, 9, 0, 11)
+    br_assert_none("echo hi # (x)", "sh", 0, 10)
+}
+
+test "brackets: cache key and invalidation" {
+    let buf: Buffer = Buffer.from_text("f(x)")
+    buf.set_caret(0, 1, false)
+    let cache: BracketCache = BracketCache.new()
+    // Empty cache: not current, pair_for never scans or guesses.
+    assert !cache.is_current(buf, "blood")
+    assert cache.pair_for(buf, "blood").is_none()
+    let pair = cache.refresh(buf, "blood")
+    assert pair.is_some()
+    assert cache.is_current(buf, "blood")
+    assert cache.pair_for(buf, "blood").is_some()
+    // Caret move invalidates; the stale pair is not shown.
+    let rev: u64 = buf.revision()
+    buf.set_caret(0, 2, false)
+    assert buf.revision() == rev
+    assert !cache.is_current(buf, "blood")
+    assert cache.pair_for(buf, "blood").is_none()
+    assert cache.refresh(buf, "blood").is_some()
+    assert cache.is_current(buf, "blood")
+    // Extension is part of the key.
+    assert !cache.is_current(buf, "rs")
+    // Edit invalidates via revision; refresh finds the new pair.
+    buf.set_caret(0, 4, false)
+    buf.insert(" + g(y)")
+    assert buf.revision() != rev
+    assert !cache.is_current(buf, "blood")
+    let edited = cache.refresh(buf, "blood")
+    assert edited.is_some()
+    if edited is .Some(p) {
+        assert p.open_col == 8 && p.close_col == 10
+    }
+    // Saving changes neither text nor revision: cache stays valid.
+    buf.mark_saved()
+    assert cache.is_current(buf, "blood")
+    assert cache.pair_for(buf, "blood").is_some()
+    // Undo restores the earlier revision and caret: stale until
+    // refreshed, then the original pair is back.
+    assert buf.undo()
+    assert !cache.is_current(buf, "blood")
+    let undone = cache.refresh(buf, "blood")
+    assert undone.is_some()
+    if undone is .Some(p) {
+        assert p.open_col == 1 && p.close_col == 3
+    }
+    // Redo likewise.
+    assert buf.redo()
+    assert !cache.is_current(buf, "blood")
+    assert cache.refresh(buf, "blood").is_some()
+    assert cache.is_current(buf, "blood")
+    // Clear drops the result.
+    cache.clear()
+    assert !cache.is_current(buf, "blood")
+    assert cache.pair_for(buf, "blood").is_none()
+    // A no-pair result is cached too (is_current, not rescanned),
+    // and an edit still invalidates it.
+    let buf2: Buffer = Buffer.from_text("f(x")
+    buf2.set_caret(0, 1, false)
+    let cache2: BracketCache = BracketCache.new()
+    assert cache2.refresh(buf2, "blood").is_none()
+    assert cache2.is_current(buf2, "blood")
+    buf2.set_caret(0, 3, false)
+    buf2.insert(")")
+    assert !cache2.is_current(buf2, "blood")
+    assert cache2.refresh(buf2, "blood").is_some()
+    // Tab identity: two buffers can share revision, caret and
+    // extension while holding different text, so each tab owns
+    // its cache — separate caches never cross-contaminate.
+    let tab_a: Buffer = Buffer.from_text("f(x)")
+    tab_a.set_caret(0, 1, false)
+    let tab_b: Buffer = Buffer.from_text("f((x))")
+    tab_b.set_caret(0, 1, false)
+    assert tab_a.revision() == tab_b.revision()
+    let cache_a: BracketCache = BracketCache.new()
+    let cache_b: BracketCache = BracketCache.new()
+    let pair_a = cache_a.refresh(tab_a, "blood")
+    let pair_b = cache_b.refresh(tab_b, "blood")
+    assert pair_a.is_some() && pair_b.is_some()
+    if pair_a is .Some(p) { assert p.close_col == 3 }
+    if pair_b is .Some(p) { assert p.close_col == 5 }
+    if cache_a.pair_for(tab_a, "blood") is .Some(p) {
+        assert p.close_col == 3
+    }
+    if cache_b.pair_for(tab_b, "blood") is .Some(p) {
+        assert p.close_col == 5
+    }
+}
