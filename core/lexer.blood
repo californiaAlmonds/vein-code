@@ -55,8 +55,11 @@ priv fn lex_is_punct(b: u8) -> bool {
     b != '"' && b != '\'' && b != '`' && b != '_' && b != '$'
 }
 
-/// Language family by extension: 1 = C-like (// comments), 2 = hash comments,
-/// 3 = markdown, 4 = json, 0 = generic fallback (both comment styles).
+/// Language family by extension: 1 = C-like (// comments), 2 = hash
+/// comments, 3 = markdown, 4 = json, 5 = semicolon comments,
+/// 6 = percent comments, 7 = dash comments, 0 = generic fallback
+/// (both // and # comment styles). Families 5-7 mirror the
+/// toggle-comment tokens in comment.blood.
 priv fn lex_lang(ext: str) -> u64 {
     let c_like: Vec<str> = [
         "blood", "rs", "go", "js", "jsx", "mjs", "cjs", "ts", "tsx",
@@ -65,10 +68,22 @@ priv fn lex_lang(ext: str) -> u64 {
     ]
     for e in c_like { if ext == e { return 1 } }
     let hash: Vec<str> = [
-        "py", "pyw", "sh", "bash", "zsh", "toml", "yaml", "yml", "ini",
-        "cfg", "rb", "pl", "pm", "r",
+        "py", "pyw", "pyi", "sh", "bash", "zsh", "fish", "toml", "yaml",
+        "yml", "cfg", "rb", "pl", "pm", "r", "cmake",
     ]
     for e in hash { if ext == e { return 2 } }
+    let semicolon: Vec<str> = [
+        "lisp", "cl", "lsp", "scm", "ss", "rkt", "clj", "cljs", "cljc",
+        "edn", "ini", "asm", "nasm", "ahk", "el",
+    ]
+    for e in semicolon { if ext == e { return 5 } }
+    let percent: Vec<str> = ["tex", "sty", "cls", "bib", "erl", "hrl"]
+    for e in percent { if ext == e { return 6 } }
+    let dash: Vec<str> = [
+        "sql", "lua", "hs", "lhs", "elm", "purs", "idr", "vhd", "vhdl",
+        "adb", "ads",
+    ]
+    for e in dash { if ext == e { return 7 } }
     if ext == "md" || ext == "markdown" || ext == "mdx" { return 3 }
     if ext == "json" || ext == "jsonc" { return 4 }
     0
@@ -282,6 +297,70 @@ pub fn highlight_line(line: str, ext: str) -> Vec<Span> {
             lex_push(mut spans, i, n, SpanKind.Comment)
             break
         }
+        // INI files accept both ";" (the toggle token) and "#".
+        if b == '#' && e == "ini" {
+            lex_push(mut spans, i, n, SpanKind.Comment)
+            break
+        }
+        // SQL also has /* */ block comments and (MySQL) # line
+        // comments; both were recognised via the generic family
+        // before sql moved to the dash family, so keep them.
+        // Postgres #> / #>> are operators, not comments.
+        if e == "sql" && b == '#'
+            && !(i + 1 < n && line.byte(i + 1) == '>') {
+            lex_push(mut spans, i, n, SpanKind.Comment)
+            break
+        }
+        if (e == "jsonc" || e == "sql") && b == '/' && i + 1 < n && line.byte(i + 1) == '*' {
+            let j: u64 = i + 2
+            let end: u64 = n
+            while j + 1 < n {
+                if line.byte(j) == '*' && line.byte(j + 1) == '/' {
+                    end = j + 2
+                    break
+                }
+                j += 1
+            }
+            lex_push(mut spans, i, end, SpanKind.Comment)
+            i = end
+            continue
+        }
+        if e == "jsonc" && b == '/' && i + 1 < n && line.byte(i + 1) == '/' {
+            lex_push(mut spans, i, n, SpanKind.Comment)
+            break
+        }
+        if b == ';' && lang == 5 {
+            lex_push(mut spans, i, n, SpanKind.Comment)
+            break
+        }
+        if b == '%' && lang == 6 {
+            lex_push(mut spans, i, n, SpanKind.Comment)
+            break
+        }
+        if b == '-' && lang == 7 && i + 1 < n && line.byte(i + 1) == '-' {
+            // Haskell: a dash run followed by a symbol is an
+            // operator (-->, ---|), not a comment; a dash run
+            // followed by anything else ("-- ", "--x", "--- note",
+            // bare "--") is a comment whole.
+            let run_end: u64 = i + 2
+            while run_end < n && line.byte(run_end) == '-' { run_end += 1 }
+            let hs_operator: bool = (e == "hs" || e == "lhs") && run_end < n
+                && (line.byte(run_end) == '!' || line.byte(run_end) == '#'
+                    || line.byte(run_end) == '$' || line.byte(run_end) == '%'
+                    || line.byte(run_end) == '&' || line.byte(run_end) == '*'
+                    || line.byte(run_end) == '+' || line.byte(run_end) == '.'
+                    || line.byte(run_end) == '/' || line.byte(run_end) == '<'
+                    || line.byte(run_end) == '=' || line.byte(run_end) == '>'
+                    || line.byte(run_end) == '?' || line.byte(run_end) == '@'
+                    || line.byte(run_end) == '^' || line.byte(run_end) == '|'
+                    || line.byte(run_end) == '~'
+                    || line.byte(run_end) == '\\'
+                    || line.byte(run_end) == ':')
+            if !hs_operator {
+                lex_push(mut spans, i, n, SpanKind.Comment)
+                break
+            }
+        }
         if b == '#' && lang == 0 && (i == 0 || lex_is_ws(line.byte(i - 1))) {
             lex_push(mut spans, i, n, SpanKind.Comment)
             break
@@ -315,7 +394,7 @@ pub fn highlight_line(line: str, ext: str) -> Vec<Span> {
                 continue
             }
         }
-        if b == '`' && (e == "js" || e == "jsx" || e == "ts" || e == "tsx" || e == "go" || lang == 0) {
+        if b == '`' && (e == "js" || e == "jsx" || e == "ts" || e == "tsx" || e == "go" || e == "sql" || lang == 0) {
             let end: u64 = lex_scan_string(line, i, '`', e != "go")
             lex_push(mut spans, i, end, SpanKind.Str)
             i = end
@@ -366,8 +445,12 @@ pub fn highlight_line(line: str, ext: str) -> Vec<Span> {
         while j < n {
             let c: u8 = line.byte(j)
             if !lex_is_punct(c) { break }
-            if (lang == 1 || lang == 0) && c == '/' && j + 1 < n && (line.byte(j + 1) == '/' || line.byte(j + 1) == '*') { break }
-            if lang == 2 && c == '#' { break }
+            if (lang == 1 || lang == 0 || e == "jsonc" || e == "sql") && c == '/' && j + 1 < n && (line.byte(j + 1) == '/' || line.byte(j + 1) == '*') { break }
+            if (lang == 2 || e == "ini" || e == "sql") && c == '#' { break }
+            if lang == 5 && c == ';' { break }
+            // An escaped percent in TeX (\%) is literal text.
+            if lang == 6 && c == '%' && line.byte(j - 1) != '\\' { break }
+            if lang == 7 && c == '-' && j + 1 < n && line.byte(j + 1) == '-' { break }
             if c == '.' && j + 1 < n && lex_is_digit(line.byte(j + 1)) { break }
             j += 1
         }
@@ -478,4 +561,37 @@ test "lexer: unterminated string runs to end of line" {
     let line: str = "let s = \"oops"
     assert lex_test_covers(line, "blood")
     assert lex_test_kind_at(line, "blood", 12) == SpanKind.Str
+}
+
+test "lexer: dash semicolon percent comment families" {
+    assert lex_test_kind_at("select 1 -- note", "sql", 10) == SpanKind.Comment
+    assert lex_test_kind_at("x = 1 -- note", "lua", 7) == SpanKind.Comment
+    assert lex_test_kind_at("x = 1 -- note", "hs", 7) == SpanKind.Comment
+    // Haskell operator, not a comment.
+    assert lex_test_kind_at("a --> b", "hs", 3) == SpanKind.Punct
+    assert lex_test_kind_at("(defn f [] 1) ; note", "clj", 15) == SpanKind.Comment
+    assert lex_test_kind_at("key = 1 ; note", "ini", 9) == SpanKind.Comment
+    assert lex_test_kind_at("key = 1 # note", "ini", 9) == SpanKind.Comment
+    assert lex_test_kind_at("text % note", "tex", 6) == SpanKind.Comment
+    assert lex_test_kind_at("f() -> ok. % note", "erl", 12) == SpanKind.Comment
+    assert lex_test_covers("select 'x' -- (note", "sql")
+    assert lex_test_covers("(a (b) ; (note", "lisp")
+    assert lex_test_kind_at("{\"a\": 1} // note", "jsonc", 10) == SpanKind.Comment
+    assert lex_test_kind_at("{\"a\": 1} // note", "json", 10) == SpanKind.Punct
+    // SQL block comments, MySQL # comments and backtick
+    // identifiers survive the move to the dash family.
+    assert lex_test_kind_at("select /* (x */ 1", "sql", 10) == SpanKind.Comment
+    assert lex_test_kind_at("select 1 # note", "sql", 10) == SpanKind.Comment
+    assert lex_test_kind_at("select `a(b` from t", "sql", 9) == SpanKind.Str
+    assert lex_test_covers("select /* x */ `y` -- z", "sql")
+    // Haskell backslash operator is not a comment either.
+    assert lex_test_kind_at("a --\\ b", "hs", 3) == SpanKind.Punct
+    // Haskell dash-run comments are comments whole; a dash run
+    // ending in a symbol is still an operator.
+    assert lex_test_kind_at("a --- note", "hs", 2) == SpanKind.Comment
+    assert lex_test_kind_at("a ---- note", "hs", 2) == SpanKind.Comment
+    assert lex_test_kind_at("a ---| b", "hs", 2) == SpanKind.Punct
+    // Postgres #> is an operator, not a MySQL # comment.
+    assert lex_test_kind_at("select (data#>'{a}')", "sql", 12) == SpanKind.Punct
+    assert lex_test_kind_at("select 1 #> note", "sql", 9) == SpanKind.Punct
 }

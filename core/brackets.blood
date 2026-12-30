@@ -77,8 +77,7 @@
 ///   `.js`/`.ts` files is not tracked; YAML block-scalar content
 ///   on following lines is scanned as YAML code; the generic
 ///   fallback for
-///   unknown extensions still treats `'` as a string opener, and
-///   SQL files get the generic lexer's `//` comment rule. A `.h`
+///   unknown extensions still treats `'` as a string opener. A `.h`
 ///   file is scanned as C++ (raw strings included).
 /// - Bounded work: one scan examines at most `BRACKET_SCAN_CAP`
 ///   bytes from the candidate (newlines count as one byte) and

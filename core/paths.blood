@@ -323,14 +323,20 @@ pub fn is_sensitive_path(rel: str) -> bool {
     if is_sensitive_path_inner(rel) { return true }
     // Vim swap names prepend a dot: the swap for compose.yml is
     // .compose.yml.swp, but the swap for .env.production is
-    // .env.production.swp — the leading dot is ambiguous. So
-    // also classify the dot-stripped spelling of each swap
-    // segment (one at a time, plus all at once) and flag if
-    // either reading is sensitive. Ordinary swaps stay ordinary
-    // under both readings (.main.blood.swp / main.blood.swp).
+    // .env.production.swp — the leading dot is ambiguous. Kate/
+    // KWrite swap names do the same with a longer suffix: the
+    // swap for compose.yml is .compose.yml.kate-swp, and for
+    // .env it is ..env.kate-swp (Kate's dot plus the file's
+    // own). So also classify the dot-stripped spelling of each
+    // swap segment (one at a time, plus all at once) and flag
+    // if either reading is sensitive. Ordinary swaps stay
+    // ordinary under both readings (.main.blood.swp /
+    // main.blood.swp, .main.blood.kate-swp / main.blood).
     // Detection runs on the tail-unwrapped segment, so a second
     // editor tail after the swap suffix (.compose.yml.swp.bak,
-    // #.compose.yml.swp#, .compose.yml.swp~) still counts.
+    // #.compose.yml.kate-swp#, .compose.yml.kate-swp~) still
+    // counts. A bare ".kate-swp" (swap of nothing) and lookalikes
+    // ("kate-swp", "x.kate-swpx") generate no variant.
     let segs: Vec<str> = path_segments(normalize_path(rel))
     let swap_variant: Vec<str> = []
     for i in 0..segs.len() {
@@ -341,6 +347,17 @@ pub fn is_sensitive_path(rel: str) -> bool {
             // Variant segment: inner name without the swap dot
             // or suffix (compose.yml, tasks.json).
             swap_variant.push(seg[1..seg.len() - 4].clone())
+        } else if seg.len() > 10 && seg.starts_with(".")
+            && seg.ends_with(".kate-swp")
+            && seg[1..seg.len() - 9] != "."
+            && seg[1..seg.len() - 9] != ".." {
+            // Kate variant: inner name without Kate's dot or the
+            // suffix (compose.yml from .compose.yml.kate-swp,
+            // .env from ..env.kate-swp, Jenkinsfile from
+            // .Jenkinsfile.kate-swp — no dot in the inner name
+            // required, unlike the vim form whose suffix dot
+            // already satisfies that check).
+            swap_variant.push(seg[1..seg.len() - 9].clone())
         } else {
             swap_variant.push("")
         }
@@ -396,6 +413,25 @@ priv fn swap_unwrapped(seg_in: str) -> str {
         } else if seg.len() > 2 && seg.starts_with(".#") {
             seg = seg[2..seg.len()].clone()
             unwrapping = true
+        } else if seg.len() > 13 && seg.ends_with(".kate-swp")
+            && (seg[0..seg.len() - 9].ends_with(".swp")
+                || seg[0..seg.len() - 9].ends_with(".swo")
+                || seg[0..seg.len() - 9].ends_with(".swn")
+                || seg[0..seg.len() - 9].ends_with(".kate-swp")) {
+            // A second swap suffix after the first
+            // (.compose.yml.swp.kate-swp): strip the outer one
+            // so the inner swap is what detection sees. A lone
+            // trailing swap suffix is never stripped here — it
+            // is the thing being detected.
+            seg = seg[0..seg.len() - 9].clone()
+            unwrapping = true
+        } else if seg.len() > 8
+            && (seg.ends_with(".swp") || seg.ends_with(".swo")
+                || seg.ends_with(".swn"))
+            && seg[0..seg.len() - 4].ends_with(".kate-swp") {
+            // Vim tail after a Kate swap (.compose.yml.kate-swp.swp).
+            seg = seg[0..seg.len() - 4].clone()
+            unwrapping = true
         } else {
             for suffix in [".bak", ".orig", ".old", ".save", ".tmp", ".json"] {
                 if seg.len() > suffix.len() && seg.ends_with(suffix) {
@@ -431,7 +467,7 @@ priv fn is_sensitive_path_inner(rel: str) -> bool {
         // Editor backup/autosave spellings name the same content:
         // "file~" (Emacs/Vim backup), "#file#" (Emacs autosave),
         // ".#file" (Emacs lock), plus backup suffixes (.bak/.orig/
-        // .old/.save/.swp/.swo/.swn/.tmp). Unwrap/strip them in
+        // .old/.save/.swp/.swo/.swn/.kate-swp/.tmp). Unwrap/strip them in
         // ONE interleaved loop, so combined tails resolve in any
         // order ("#.env#~", ".env~.bak", "#.env#.swo"), and
         // classify the inner name; ordinary backups ("notes.txt~",
@@ -458,7 +494,7 @@ priv fn is_sensitive_path_inner(rel: str) -> bool {
                 had_backup_tail = true
                 unwrapping = true
             } else {
-                for suffix in [".bak", ".orig", ".old", ".save", ".swp", ".swo", ".swn", ".tmp"] {
+                for suffix in [".bak", ".orig", ".old", ".save", ".swp", ".swo", ".swn", ".kate-swp", ".tmp"] {
                     if seg.len() > suffix.len() && seg.ends_with(suffix) {
                         seg = seg[0..seg.len() - suffix.len()].clone()
                         had_backup_tail = true
@@ -1339,4 +1375,56 @@ test "paths: editor backup spellings classify as the inner name" {
     assert is_sensitive_path(".compose.yml.swp:stream")
     assert is_sensitive_path("gh/.hosts.yml.swp:stream")
     assert !is_sensitive_path(".main.blood.swp.bak")
+}
+
+test "paths: kate swap spellings classify as the inner name" {
+    // Kate/KWrite swap: ".<filename>.kate-swp". The leading dot
+    // is Kate's, so exact-name files flag via the dot-stripped
+    // reading, exactly like vim swaps.
+    assert is_sensitive_path(".compose.yml.kate-swp")
+    assert is_sensitive_path(".action.yml.kate-swp")
+    assert is_sensitive_path(".vscode/.tasks.json.kate-swp")
+    assert is_sensitive_path(".vscode\\.tasks.json.kate-swp")
+    assert is_sensitive_path("gh/.hosts.yml.kate-swp")
+    assert is_sensitive_path(".Jenkinsfile.kate-swp")
+    assert is_sensitive_path(".COMPOSE.YML.KATE-SWP")
+    // Swap of a dotfile carries two dots (Kate's plus its own);
+    // the one-dot spelling flags under the other reading too.
+    assert is_sensitive_path("..env.kate-swp")
+    assert is_sensitive_path(".env.kate-swp")
+    assert is_sensitive_path("..env.production.kate-swp")
+    assert is_sensitive_path(".env.production.kate-swp")
+    assert is_sensitive_path("..gitlab-ci.yml.kate-swp")
+    // Appended spelling (no Kate dot) strips like .swp does.
+    assert is_sensitive_path("compose.yml.kate-swp")
+    assert is_sensitive_path("private.key.kate-swp")
+    assert is_sensitive_path(".private.key.kate-swp")
+    // A backup of a public key is not the exact public-key name.
+    assert is_sensitive_path("id_rsa.pub.kate-swp")
+    assert is_sensitive_path(".id_rsa.pub.kate-swp")
+    // Editor tails after the Kate suffix still count, in any
+    // combination, including a second swap suffix.
+    assert is_sensitive_path(".compose.yml.kate-swp.bak")
+    assert is_sensitive_path("#.compose.yml.kate-swp#")
+    assert is_sensitive_path("#.env.kate-swp#")
+    assert is_sensitive_path(".compose.yml.kate-swp~")
+    assert is_sensitive_path(".env.kate-swp.bak")
+    assert is_sensitive_path(".compose.yml.kate-swp:stream")
+    assert is_sensitive_path(".compose.yml.kate-swp.swp")
+    assert is_sensitive_path(".compose.yml.swp.kate-swp")
+    assert is_sensitive_path(".compose.yml.kate-swp.kate-swp")
+    // Ordinary files stay ordinary under both readings.
+    assert !is_sensitive_path("main.blood.kate-swp")
+    assert !is_sensitive_path(".main.blood.kate-swp")
+    assert !is_sensitive_path("notes.txt.kate-swp")
+    assert !is_sensitive_path(".notes.txt.kate-swp")
+    assert !is_sensitive_path("docs/compose.md.kate-swp")
+    assert !is_sensitive_path(".compose.md.kate-swp")
+    assert !is_sensitive_path(".gitignore.kate-swp")
+    assert !is_sensitive_path("..gitignore.kate-swp")
+    // Lookalikes are not Kate swaps at all.
+    assert !is_sensitive_path("kate-swp")
+    assert !is_sensitive_path("x.kate-swpx")
+    assert !is_sensitive_path(".kate-swp")
+    assert !is_sensitive_path("src/kate-swp-notes.md")
 }

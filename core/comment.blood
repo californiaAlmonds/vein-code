@@ -1,0 +1,149 @@
+/// Line-comment token by file name/extension, for toggle-comment
+/// (Ctrl/Cmd+/). Pure classification: "" means the file type has no
+/// known line comment (HTML/XML/CSS/JSON/Markdown/prose/unknown) and
+/// toggling must be a clean no-op rather than guessing a token into
+/// a file that may not have line comments at all. The extension sets
+/// mirror the syntax lexer's language families (lexer.blood) plus
+/// the dash/semicolon/percent families it recognises; JSONC is the
+/// one JSON-family exception (it really does have `//` comments,
+/// like the bracket matcher's JSONC handling).
+namespace vein.core
+
+/// ASCII-lowercase copy of `s` (non-ASCII bytes pass through).
+priv fn comment_lower(s: str) -> str {
+    let out: str = ""
+    let lower: str = "abcdefghijklmnopqrstuvwxyz"
+    let i: u64 = 0
+    while i < s.len {
+        let b: u8 = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let k: u64 = (b - 'A').to_u64()
+            out.push(lower[k..k + 1])
+            i += 1
+        } else if b < 128 {
+            out.push(s[i..i + 1])
+            i += 1
+        } else {
+            let j: u64 = i + 1
+            while j < s.len && !s.is_char_boundary(j) { j += 1 }
+            out.push(s[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+priv fn comment_ext_in(ext: str, list: Vec<str>) -> bool {
+    for e in list { if ext == e { return true } }
+    false
+}
+
+/// Line-comment token for `path` ("//", "#", "--", ";" or "%"), or
+/// "" when the syntax is not known / has no line comment.
+pub fn line_comment_prefix(path: str) -> str {
+    let base = comment_lower(base_name(path))
+    // Well-known extensionless / dotfile names. Dockerfile variants
+    // (Dockerfile.dev) count; a random "dockerfilefoo" does not.
+    if base == "dockerfile" || base.starts_with("dockerfile.")
+        || base == "makefile" || base == "gnumakefile"
+        || base == "cmakelists.txt" || base == ".gitignore"
+        || base == ".gitattributes" || base == ".dockerignore"
+        || base == ".env" || base.starts_with(".env.")
+        || base == ".envrc" || base == ".bashrc" || base == ".zshrc"
+        || base == ".bash_profile" || base == ".zprofile"
+        || base == ".profile" || base == "gemfile" || base == "rakefile"
+        || base == "brewfile" || base == "vagrantfile"
+        || base == "podfile" {
+        return "#"
+    }
+    let ext = ext_of(path)
+    if comment_ext_in(ext, [
+        "py", "pyw", "pyi", "sh", "bash", "zsh", "fish", "yaml", "yml",
+        "toml", "rb", "rake", "gemspec", "pl", "pm", "r", "jl", "ex",
+        "exs", "nim", "cr", "ps1", "psm1", "mk", "conf", "cfg",
+        "properties", "env", "tf", "tfvars", "hcl", "nix", "cmake",
+    ]) {
+        "#"
+    } else if comment_ext_in(ext, [
+        "blood", "rs", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts",
+        "cts", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "cs",
+        "java", "go", "swift", "kt", "kts", "scala", "php", "dart",
+        "zig", "proto", "scss", "less", "groovy", "gradle", "jsonc",
+        "fs", "fsx", "d", "vala", "odin", "v", "sv", "svh", "sol",
+    ]) {
+        "//"
+    } else if comment_ext_in(ext, [
+        "sql", "lua", "hs", "lhs", "elm", "purs", "idr", "vhd", "vhdl",
+        "adb", "ads",
+    ]) {
+        "--"
+    } else if comment_ext_in(ext, [
+        "lisp", "cl", "lsp", "scm", "ss", "rkt", "clj", "cljs", "cljc", "el",
+        "edn", "ini", "asm", "nasm", "ahk",
+    ]) {
+        ";"
+    } else if comment_ext_in(ext, [
+        "tex", "sty", "cls", "bib", "erl", "hrl",
+    ]) {
+        "%"
+    } else {
+        ""
+    }
+}
+
+test "comment: line_comment_prefix by extension and name" {
+    // Hash family (lexer family 2 + shell/config neighbours).
+    assert line_comment_prefix("a.py") == "#"
+    assert line_comment_prefix("a.pyi") == "#"
+    assert line_comment_prefix("src/run.sh") == "#"
+    assert line_comment_prefix("a.yaml") == "#"
+    assert line_comment_prefix("a.toml") == "#"
+    assert line_comment_prefix("a.rb") == "#"
+    assert line_comment_prefix("a.pl") == "#"
+    assert line_comment_prefix("Dockerfile") == "#"
+    assert line_comment_prefix("docker/Dockerfile.dev") == "#"
+    assert line_comment_prefix("Makefile") == "#"
+    assert line_comment_prefix(".gitignore") == "#"
+    assert line_comment_prefix(".env") == "#"
+    assert line_comment_prefix(".env.local") == "#"
+    assert line_comment_prefix("config/.env.production") == "#"
+    assert line_comment_prefix(".bashrc") == "#"
+    assert line_comment_prefix("Gemfile") == "#"
+    assert line_comment_prefix("a.cmake") == "#"
+    assert line_comment_prefix("a.el") == ";"
+    // Slash family (lexer family 1 + neighbours).
+    assert line_comment_prefix("a.blood") == "//"
+    assert line_comment_prefix("a.rs") == "//"
+    assert line_comment_prefix("a.tsx") == "//"
+    assert line_comment_prefix("a.go") == "//"
+    assert line_comment_prefix("a.java") == "//"
+    assert line_comment_prefix("a.jsonc") == "//"
+    assert line_comment_prefix("a.scss") == "//"
+    // Dash / semicolon / percent families.
+    assert line_comment_prefix("a.sql") == "--"
+    assert line_comment_prefix("a.lua") == "--"
+    assert line_comment_prefix("a.hs") == "--"
+    assert line_comment_prefix("a.lisp") == ";"
+    assert line_comment_prefix("a.clj") == ";"
+    assert line_comment_prefix("a.ini") == ";"
+    assert line_comment_prefix("a.tex") == "%"
+    assert line_comment_prefix("a.erl") == "%"
+    // Case-insensitive extension, windows separators.
+    assert line_comment_prefix("SRC\\Main.PY") == "#"
+    assert line_comment_prefix("a.RS") == "//"
+}
+
+test "comment: no line comment means empty token, never a guess" {
+    assert line_comment_prefix("a.html") == ""
+    assert line_comment_prefix("a.xml") == ""
+    assert line_comment_prefix("a.css") == ""
+    assert line_comment_prefix("a.json") == ""
+    assert line_comment_prefix("a.md") == ""
+    assert line_comment_prefix("a.markdown") == ""
+    assert line_comment_prefix("a.txt") == ""
+    assert line_comment_prefix("a.log") == ""
+    assert line_comment_prefix("LICENSE") == ""
+    assert line_comment_prefix("a.unknownext") == ""
+    assert line_comment_prefix("dockerfilefoo") == ""
+    assert line_comment_prefix("") == ""
+}
