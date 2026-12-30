@@ -683,6 +683,44 @@ pub fn Buffer.move_lines(mut b: Buffer, up: bool) -> bool {
     true
 }
 
+/// Delete the selected lines (or the caret line) entirely, VS Code
+/// style. A selection ending at column 0 does not delete that
+/// final line (buf_line_range), in either selection direction.
+/// Lines are stored split on "\n" with CRLF/CR normalized at load,
+/// so removing whole entries also removes exactly one terminator
+/// per deleted line: deleting the final line without a trailing
+/// newline leaves no orphan blank line and no dangling preceding
+/// newline, and deleting the empty final line of a
+/// trailing-newline file removes that trailing newline. Deleting
+/// every line leaves one empty line. The caret lands on the line
+/// that took the deleted block's place (or the new last line when
+/// the block ran to the end of the document), keeping its column
+/// clamped to that line's length and floored to a char boundary;
+/// the selection is cleared. One undo step. The sole empty line
+/// is the only no-op: returns false, records no undo step, and
+/// does not dirty the buffer.
+pub fn Buffer.delete_lines(mut b: Buffer) -> bool {
+    if b.lines.len() == 1 && b.lines[0].is_empty() { return false }
+    let (first, last) = buf_line_range(b)
+    let col: u64 = b.caret_col
+    buf_push_undo(mut b)
+    let out: Vec<str> = []
+    for i in 0..first { out.push(b.lines[i].clone()) }
+    let i: u64 = last + 1
+    while i < b.lines.len() {
+        out.push(b.lines[i].clone())
+        i += 1
+    }
+    if out.len() == 0 { out.push("") }
+    b.lines = move out
+    let pos = buf_clamp_pos(b.lines, first, col)
+    b.caret_line = pos.0
+    b.caret_col = pos.1
+    b.goal_col = pos.1
+    b.has_anchor = false
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -1217,6 +1255,204 @@ test "buffer: move_lines swaps block, edges are clean no-ops" {
     assert !buf3.move_lines(false)
     assert !buf3.dirty()
     assert !buf3.undo()
+}
+
+test "buffer: delete_lines caret line, selection, col-0 end, reversed" {
+    // Caret line only; caret keeps its column on the line that
+    // takes the deleted line's place, selection cleared.
+    let buf = Buffer.from_text("one\ntwo\nthree\n")
+    buf.set_caret(1, 2, false)
+    assert buf.delete_lines()
+    assert buf.text() == "one\nthree\n"
+    assert buf.caret().0 == 1 && buf.caret().1 == 2
+    assert buf.selection().is_none()
+    assert buf.dirty()
+    // Multi-line selection deletes every touched line.
+    let buf2 = Buffer.from_text("a\nb\nc\nd\n")
+    buf2.set_caret(1, 1, false)
+    buf2.set_caret(2, 1, true)
+    assert buf2.delete_lines()
+    assert buf2.text() == "a\nd\n"
+    assert buf2.caret().0 == 1 && buf2.caret().1 == 1
+    assert buf2.selection().is_none()
+    // Selection ending exactly at column 0 does NOT delete that
+    // final line (VS Code); the caret lands on it, shifted up.
+    let buf3 = Buffer.from_text("a\nb\nc\nd\n")
+    buf3.set_caret(0, 0, false)
+    buf3.set_caret(2, 0, true)
+    assert buf3.delete_lines()
+    assert buf3.text() == "c\nd\n"
+    assert buf3.caret().0 == 0 && buf3.caret().1 == 0
+    assert buf3.selection().is_none()
+    // Reversed selection: same lines deleted, caret column kept
+    // (clamped) on the surviving line.
+    let buf4 = Buffer.from_text("a\nb\nc\nd\n")
+    buf4.set_caret(2, 0, false)
+    buf4.set_caret(0, 1, true)
+    assert buf4.delete_lines()
+    assert buf4.text() == "c\nd\n"
+    assert buf4.caret().0 == 0 && buf4.caret().1 == 1
+    let buf5 = Buffer.from_text("aa\nbb\ncc\n")
+    buf5.set_caret(1, 2, false)
+    buf5.set_caret(0, 2, true)
+    assert buf5.delete_lines()
+    assert buf5.text() == "cc\n"
+    assert buf5.caret().0 == 0 && buf5.caret().1 == 2
+    // Selection within one line still deletes the whole line.
+    let buf6 = Buffer.from_text("keep\ndrop me\nkeep2\n")
+    buf6.set_caret(1, 2, false)
+    buf6.set_caret(1, 5, true)
+    assert buf6.delete_lines()
+    assert buf6.text() == "keep\nkeep2\n"
+    assert buf6.caret().0 == 1 && buf6.caret().1 == 5
+}
+
+test "buffer: delete_lines first, last, all, no trailing newline" {
+    // First line.
+    let first = Buffer.from_text("one\ntwo\nthree\n")
+    assert first.delete_lines()
+    assert first.text() == "two\nthree\n"
+    assert first.caret().0 == 0 && first.caret().1 == 0
+    // Last content line of a trailing-newline file: the final
+    // empty line survives and the caret lands on it.
+    let last = Buffer.from_text("one\ntwo\nthree\n")
+    last.set_caret(2, 3, false)
+    assert last.delete_lines()
+    assert last.text() == "one\ntwo\n"
+    assert last.caret().0 == 2 && last.caret().1 == 0
+    // The empty final line itself: deleting it removes the
+    // trailing newline; caret on the new last line.
+    let tail = Buffer.from_text("one\ntwo\n")
+    tail.set_caret(2, 0, false)
+    assert tail.delete_lines()
+    assert tail.text() == "one\ntwo"
+    assert tail.caret().0 == 1 && tail.caret().1 == 0
+    // Final line without a trailing newline: no orphan blank
+    // line, the preceding newline goes with it; caret on the
+    // new last line at the clamped column.
+    let noeol = Buffer.from_text("one\ntwo")
+    noeol.set_caret(1, 3, false)
+    assert noeol.delete_lines()
+    assert noeol.text() == "one"
+    assert noeol.line_count() == 1
+    assert noeol.caret().0 == 0 && noeol.caret().1 == 3
+    let noeol2 = Buffer.from_text("x\nlonger")
+    noeol2.set_caret(1, 6, false)
+    assert noeol2.delete_lines()
+    assert noeol2.text() == "x"
+    assert noeol2.caret().0 == 0 && noeol2.caret().1 == 1
+    // Deleting every line leaves one empty line, caret 0,0 —
+    // with and without a trailing newline, and for a lone
+    // content line.
+    let all = Buffer.from_text("a\nb\n")
+    all.select_all()
+    assert all.delete_lines()
+    assert all.text() == ""
+    assert all.line_count() == 1
+    assert all.caret().0 == 0 && all.caret().1 == 0
+    let all2 = Buffer.from_text("a\nb")
+    all2.select_all()
+    assert all2.delete_lines()
+    assert all2.text() == ""
+    assert all2.line_count() == 1
+    assert all2.caret().0 == 0 && all2.caret().1 == 0
+    let only = Buffer.from_text("only")
+    only.set_caret(0, 2, false)
+    assert only.delete_lines()
+    assert only.text() == ""
+    assert only.caret().0 == 0 && only.caret().1 == 0
+    // The sole empty line is a clean no-op: no undo entry, not
+    // dirty.
+    let empty = Buffer.from_text("")
+    assert !empty.delete_lines()
+    assert empty.text() == ""
+    assert !empty.dirty() && !empty.undo()
+    // CRLF was normalized at load, so deleting never leaves or
+    // produces a stray carriage return.
+    let crlf = Buffer.from_text("a\r\nb\r\nc\r\n")
+    crlf.set_caret(1, 1, false)
+    assert crlf.delete_lines()
+    assert crlf.text() == "a\nc\n"
+}
+
+test "buffer: delete_lines caret clamp, one undo step, dirty" {
+    // Caret column clamps to the surviving line's length.
+    let buf = Buffer.from_text("longer line\nx\n")
+    buf.set_caret(0, 8, false)
+    assert buf.delete_lines()
+    assert buf.text() == "x\n"
+    assert buf.caret().0 == 0 && buf.caret().1 == 1
+    // ...and floors to a char boundary on the surviving line
+    // (é is two bytes: column 1 would split it).
+    let uni = Buffer.from_text("ab\néx\n")
+    uni.set_caret(0, 1, false)
+    assert uni.delete_lines()
+    assert uni.text() == "éx\n"
+    assert uni.caret().0 == 0 && uni.caret().1 == 0
+    // The whole multi-line delete is ONE undo step restoring
+    // text, caret and selection; undo back to the saved state
+    // is clean again, redo re-deletes.
+    let multi = Buffer.from_text("a\nb\nc\nd\n")
+    multi.set_caret(1, 0, false)
+    multi.set_caret(2, 1, true)
+    assert multi.delete_lines()
+    assert multi.text() == "a\nd\n"
+    assert multi.dirty()
+    assert multi.undo()
+    assert multi.text() == "a\nb\nc\nd\n"
+    assert !multi.dirty()
+    assert multi.caret().0 == 2 && multi.caret().1 == 1
+    assert multi.selection().is_some()
+    assert !multi.undo()
+    assert multi.redo()
+    assert multi.text() == "a\nd\n"
+    assert multi.dirty()
+    assert multi.selection().is_none()
+}
+
+test "buffer: delete_lines redo invalidation, empty pair, empty selection" {
+    // A fresh delete after undo is a new edit: the undone delete
+    // can no longer be redone.
+    let redo = Buffer.from_text("a\nb\nc\n")
+    redo.set_caret(1, 1, false)
+    assert redo.delete_lines()
+    assert redo.text() == "a\nc\n"
+    assert redo.undo()
+    assert redo.text() == "a\nb\nc\n"
+    redo.set_caret(0, 0, false)
+    assert redo.delete_lines()
+    assert redo.text() == "b\nc\n"
+    assert !redo.redo()
+    assert redo.text() == "b\nc\n"
+    // One of two empty lines ("\n" is two lines, not the sole
+    // empty line): deleting either leaves one empty line, is a
+    // real edit (dirty, one undo step back to "\n").
+    let pair = Buffer.from_text("\n")
+    assert pair.line_count() == 2
+    assert pair.delete_lines()
+    assert pair.text() == ""
+    assert pair.line_count() == 1
+    assert pair.caret().0 == 0 && pair.caret().1 == 0
+    assert pair.dirty()
+    assert pair.undo()
+    assert pair.text() == "\n"
+    assert !pair.dirty()
+    let pair2 = Buffer.from_text("\n")
+    pair2.set_caret(1, 0, false)
+    assert pair2.delete_lines()
+    assert pair2.text() == ""
+    assert pair2.line_count() == 1
+    assert pair2.caret().0 == 0 && pair2.caret().1 == 0
+    // Empty selection (anchor == caret) is no selection: the
+    // caret line is deleted, column kept on the surviving line.
+    let empty_sel = Buffer.from_text("one\ntwo\nthree\n")
+    empty_sel.set_caret(1, 2, false)
+    empty_sel.set_caret(1, 2, true)
+    assert empty_sel.selection().is_none()
+    assert empty_sel.delete_lines()
+    assert empty_sel.text() == "one\nthree\n"
+    assert empty_sel.caret().0 == 1 && empty_sel.caret().1 == 2
+    assert empty_sel.selection().is_none()
 }
 
 test "buffer: dirty revision semantics (undo clean, retype stays dirty)" {
