@@ -549,35 +549,10 @@ pub fn git_change_path(line: str) -> str {
 /// Line-comment token for a file by extension, or "" when the
 /// syntax is not known — Ctrl+/ is then a no-op with a status note
 /// instead of guessing "//" into a file that may not have line
-/// comments at all (JSON, CSS, plain text, ...).
+/// comments at all (JSON, CSS, plain text, ...). The mapping
+/// itself is pure core logic (core/comment.blood).
 pub fn comment_prefix(path: str) -> str {
-    let base = proposal_lower(vein.core.base_name(path))
-    if base == "dockerfile" || base == "makefile" || base == "cmakelists.txt"
-        || base == ".gitignore" || base == ".gitattributes"
-        || base == ".dockerignore" || base == ".env" || base == ".envrc" {
-        return "#"
-    }
-    let ext = vein.core.ext_of(path)
-    if ext == "py" || ext == "sh" || ext == "bash" || ext == "zsh"
-        || ext == "yaml" || ext == "yml" || ext == "toml" || ext == "rb"
-        || ext == "pl" || ext == "pm" || ext == "r" || ext == "jl"
-        || ext == "ex" || ext == "exs" || ext == "nim" || ext == "cr"
-        || ext == "ps1" || ext == "mk" || ext == "conf" || ext == "cfg" {
-        "#"
-    } else if ext == "blood" || ext == "rs" || ext == "js" || ext == "ts"
-        || ext == "jsx" || ext == "tsx" || ext == "mjs" || ext == "cjs"
-        || ext == "c" || ext == "h" || ext == "cpp" || ext == "cc"
-        || ext == "cxx" || ext == "hpp" || ext == "cs" || ext == "java"
-        || ext == "go" || ext == "swift" || ext == "kt" || ext == "kts"
-        || ext == "scala" || ext == "php" || ext == "dart" || ext == "zig"
-        || ext == "proto" || ext == "scss" || ext == "less" || ext == "groovy"
-        || ext == "gradle" {
-        "//"
-    } else if ext == "sql" || ext == "lua" || ext == "hs" || ext == "lhs" {
-        "--"
-    } else {
-        ""
-    }
+    vein.core.line_comment_prefix(path)
 }
 
 /// "+N -M" label for a proposed edit's diff preview header.
@@ -629,6 +604,7 @@ priv fn palette_commands_list() -> Vec<str> {
     [
         "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
         "Toggle file tree", "Toggle bottom panel", "Toggle agent panel",
+        "Toggle line comment",
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
@@ -1476,21 +1452,36 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .ToggleComment => {
-            if has_tab(s) {
+            // Refuse behind an overlay/bar/confirm, exactly like
+            // duplicate/move lines (the global chord can fire
+            // from a text field; it still acts from plain panel
+            // fields). The palette path closes the palette before
+            // this message is handled, so it is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Toggle comment: close the current panel first (Esc)"
+            } else if has_tab(s) {
                 let prefix = comment_prefix(s.tabs[s.active].path)
                 if prefix.is_empty() {
                     s.status = "No line-comment syntax known for ${s.tabs[s.active].path} — Ctrl+/ did nothing"
-                } else {
+                } else if s.tabs[s.active].buf.toggle_comment(prefix) {
                     disarm_agent_context(mut s)
-                    s.tabs[s.active].buf.toggle_comment(prefix)
                     ensure_visible(mut s)
+                    s.status = "Toggled line comment"
+                } else {
+                    // Blank lines / shebang only: nothing changed,
+                    // so an armed agent-context confirm (which
+                    // names the unchanged text) stays valid.
+                    s.status = "Nothing to comment or uncomment here"
                 }
+            } else {
+                s.status = "Toggle comment: no file open"
             }
         }
         .DuplicateLines => {
             // Refuse behind an overlay/bar/confirm (the global
-            // chord can fire from a text field; like ToggleComment
-            // it still acts from plain panel fields).
+            // chord can fire from a text field; like toggle
+            // comment it still acts from plain panel fields).
             if s.palette_open || s.show_help || s.goto_open || s.find_open
                 || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
                 s.status = "Duplicate line: close the current panel first (Esc)"
@@ -2266,6 +2257,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.ToggleBottom)
     } else if name == "Toggle agent panel" {
         cmds.send(.ToggleAgent)
+    } else if name == "Toggle line comment" {
+        cmds.send(.ToggleComment)
     } else if name == "Duplicate line(s)" {
         cmds.send(.DuplicateLines)
     } else if name == "Move line(s) up" {
