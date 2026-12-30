@@ -1896,3 +1896,195 @@ test "main: delete lines via palette Enter dispatch deletes caret line" {
         assert s.status == "Deleted line(s)"
     }
 }
+
+test "main: indent/outdent palette entries, guards, no-file and no-op status" {
+    provide { std.sys.Host } {
+        // The command palette offers both beside delete line(s).
+        let found_indent = false
+        let found_outdent = false
+        for name in palette_commands_list() {
+            if name == "Indent lines" { found_indent = true }
+            if name == "Outdent lines" { found_outdent = true }
+        }
+        assert found_indent && found_outdent
+        // No file open: status note, no-op, both directions.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .IndentLines, move c0)
+        assert empty.status == "Indent line: no file open"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .OutdentLines, move c1)
+        assert empty.status == "Outdent line: no file open"
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\n    two\nthree\n"),
+        })
+        s.tabs[0].buf.set_caret(1, 6, false)
+        // Armed sensitive-context confirm: guard refusals and
+        // no-ops preserve it (text unchanged); a real edit
+        // disarms it.
+        s.agent_context_armed_path = "a.txt"
+        s.agent_context_armed_text = "one\n    two\nthree\n"
+        // Behind any overlay/bar/confirm both chords refuse,
+        // exactly like delete lines and toggle comment.
+        for guard in 0..7 {
+            s.palette_open = guard == 0
+            s.show_help = guard == 1
+            s.goto_open = guard == 2
+            s.find_open = guard == 3
+            s.search_open = guard == 4
+            s.quit_confirm = guard == 5
+            s.confirm_close = if guard == 6 { 0 } else { -1 }
+            let cmds = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .IndentLines, move cmds)
+            assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+            assert s.status == "Indent line: close the current panel first (Esc)"
+            let cmds2 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .OutdentLines, move cmds2)
+            assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+            assert s.status == "Outdent line: close the current panel first (Esc)"
+        }
+        s.palette_open = false
+        s.show_help = false
+        s.goto_open = false
+        s.find_open = false
+        s.search_open = false
+        s.quit_confirm = false
+        s.confirm_close = -1
+        assert s.agent_context_armed_path == "a.txt"
+        // Clear of guards, outdent then indent round-trip the
+        // caret line and report each time.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OutdentLines, move cmds)
+        assert s.agent_context_armed_path == ""
+        assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 2
+        assert s.status == "Outdented line(s)"
+        s.agent_context_armed_path = "a.txt"
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .IndentLines, move cmds2)
+        assert s.agent_context_armed_path == ""
+        assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 6
+        assert s.status == "Indented line(s)"
+        // Flush-left caret line: outdent is a clean no-op with a
+        // note; blank caret line: indent likewise. Neither
+        // dirties a fresh buffer.
+        s.tabs.push(Tab {
+            path: "b.txt",
+            buf: vein.core.Buffer.from_text("flush\n\n"),
+        })
+        s.active = 1
+        s.agent_context_armed_path = "b.txt"
+        let cmds3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OutdentLines, move cmds3)
+        assert s.status == "Nothing to outdent here"
+        assert s.agent_context_armed_path == "b.txt"
+        assert !s.tabs[1].buf.dirty()
+        s.tabs[1].buf.set_caret(1, 0, false)
+        let cmds4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .IndentLines, move cmds4)
+        assert s.status == "Nothing to indent here"
+        assert s.agent_context_armed_path == "b.txt"
+        assert s.tabs[1].buf.text() == "flush\n\n"
+        assert !s.tabs[1].buf.dirty()
+        // Help overlay (with the indent/outdent rows) renders.
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
+test "main: indent/outdent via palette Enter dispatch and editor chords" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree\n"),
+        })
+        s.tabs[0].buf.set_caret(1, 2, false)
+        // Select each entry by its exact palette-list name and
+        // feed the dispatched message back through handle, like
+        // the runner does, so a typo in either the list string
+        // or the run_palette_command dispatch fails here.
+        for entry in ["Indent lines", "Outdent lines"] {
+            s.palette_open = true
+            s.palette_commands = true
+            s.palette_query = ""
+            let results = palette_results(s)
+            let found = false
+            for i in 0..results.len() {
+                if results[i] == entry {
+                    s.palette_sel = i
+                    found = true
+                }
+            }
+            assert found
+            let cmds = ui.Cmds.new<Msg>()
+            let cmds = handle(mut s, .PaletteEnter, move cmds)
+            assert !s.palette_open
+            let sent: u64 = 0
+            cmds.drain(|move e| {
+                match move e {
+                    .Send { msg } => {
+                        sent += 1
+                        let c = ui.Cmds.new<Msg>()
+                        let _ = handle(mut s, move msg, move c)
+                    }
+                    _ => {}
+                }
+            })
+            assert sent == 1
+            if entry == "Indent lines" {
+                assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+                assert s.status == "Indented line(s)"
+            } else {
+                assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+                assert s.status == "Outdented line(s)"
+            }
+        }
+        // Editor chords: Cmd/Ctrl+] indents, Cmd/Ctrl+[ outdents
+        // (dispatched as messages, fed back through handle);
+        // the shifted forms ({ and }) are not bound, like
+        // VS Code.
+        let chords: Vec<u32> = [']', '[', '}', '{']
+        for ch in chords {
+            let cmds = ui.Cmds.new<Msg>()
+            handle_editor_key(mut s, ui.KeyIn.Char { ch: ch }, false, true, mut cmds)
+            let sent: u64 = 0
+            cmds.drain(|move e| {
+                match move e {
+                    .Send { msg } => {
+                        sent += 1
+                        let c = ui.Cmds.new<Msg>()
+                        let _ = handle(mut s, move msg, move c)
+                    }
+                    _ => {}
+                }
+            })
+            if ch == ']' {
+                assert sent == 1
+                assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+            } else if ch == '[' {
+                assert sent == 1
+                assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+            } else {
+                assert sent == 0
+                assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+            }
+        }
+        // Even if an engine reported the unshifted character
+        // with Shift held, the chord stays unbound.
+        let cmds = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Char { ch: ']' }, true, true, mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { .. } => { sent += 1 }
+                _ => {}
+            }
+        })
+        assert sent == 0
+        assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+    }
+}
