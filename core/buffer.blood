@@ -509,16 +509,22 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
 /// otherwise `prefix + " "` is inserted at each non-blank line's
 /// first non-space column. Blank lines are skipped both ways. One
 /// undo step; caret/selection lines are preserved (columns clamped).
-pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) {
-    if prefix.is_empty() { return }
+/// Inclusive line range a line-wise op acts on: the selection's
+/// lines, or the caret line when nothing is selected. A selection
+/// ending at column 0 does not touch that final line.
+priv fn buf_line_range(b: Buffer) -> (u64, u64) {
     let range = buf_range(b)
-    let (first, last) = if range is .Some(r) {
-        // A selection ending at column 0 does not touch that line.
+    if range is .Some(r) {
         let end_line = if r.1.1 == 0 && r.1.0 > r.0.0 { r.1.0 - 1 } else { r.1.0 }
         (r.0.0, end_line)
     } else {
         (b.caret_line, b.caret_line)
     }
+}
+
+pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) {
+    if prefix.is_empty() { return }
+    let (first, last) = buf_line_range(b)
     let all_commented = true
     let any_content = false
     for i in first..last + 1 {
@@ -558,6 +564,71 @@ pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) {
         b.anchor_col = anchor.1
     }
     b.goal_col = b.caret_col
+}
+
+/// Duplicate the selected lines (or the caret line) directly below
+/// themselves. Caret and anchor shift down by the block height, so
+/// the selection — or the caret column — lands on the copy, ready
+/// to edit it. One undo step.
+pub fn Buffer.duplicate_lines(mut b: Buffer) {
+    let (first, last) = buf_line_range(b)
+    let height: u64 = last - first + 1
+    buf_push_undo(mut b)
+    let out: Vec<str> = []
+    for i in 0..last + 1 { out.push(b.lines[i].clone()) }
+    for i in first..last + 1 { out.push(b.lines[i].clone()) }
+    let i: u64 = last + 1
+    while i < b.lines.len() {
+        out.push(b.lines[i].clone())
+        i += 1
+    }
+    b.lines = move out
+    b.caret_line += height
+    if b.has_anchor { b.anchor_line += height }
+}
+
+/// Move the selected lines (or the caret line) one line up
+/// (`up` true) or down, swapping with the neighbouring line.
+/// Caret and anchor follow the block. At the document edge this
+/// is a no-op: returns false, records no undo step, and does not
+/// dirty the buffer. One undo step when it moves.
+pub fn Buffer.move_lines(mut b: Buffer, up: bool) -> bool {
+    let (first, last) = buf_line_range(b)
+    if up && first == 0 { return false }
+    if !up && last + 1 >= b.lines.len() { return false }
+    // A selection ending at column 0 of the final line (selecting
+    // the last content line including its newline) excludes that
+    // line from the block, but the endpoint sits on it: shifting
+    // it down would put caret/anchor past the document. That is
+    // the bottom edge — a clean no-op.
+    if !up && b.has_anchor
+        && ((b.caret_line == b.lines.len() - 1 && b.caret_col == 0)
+            || (b.anchor_line == b.lines.len() - 1 && b.anchor_col == 0)) {
+        return false
+    }
+    buf_push_undo(mut b)
+    if up {
+        let above = b.lines[first - 1].clone()
+        let i: u64 = first
+        while i <= last {
+            b.lines[i - 1] = b.lines[i].clone()
+            i += 1
+        }
+        b.lines[last] = move above
+        b.caret_line -= 1
+        if b.has_anchor { b.anchor_line -= 1 }
+    } else {
+        let below = b.lines[last + 1].clone()
+        let i: u64 = last + 1
+        while i > first {
+            b.lines[i] = b.lines[i - 1].clone()
+            i -= 1
+        }
+        b.lines[first] = move below
+        b.caret_line += 1
+        if b.has_anchor { b.anchor_line += 1 }
+    }
+    true
 }
 
 /// Byte column of the first non-space/tab byte (line.len when blank).
@@ -895,6 +966,85 @@ test "buffer: toggle_comment comments, uncomments, one undo step" {
 
 
 
+
+test "buffer: duplicate_lines copies caret line and selection, one undo" {
+    let buf = Buffer.from_text("one\ntwo\nthree\n")
+    buf.set_caret(1, 2, false)
+    buf.duplicate_lines()
+    assert buf.text() == "one\ntwo\ntwo\nthree\n"
+    // Caret lands on the copy, same column.
+    assert buf.caret().0 == 2 && buf.caret().1 == 2
+    assert buf.undo()
+    assert buf.text() == "one\ntwo\nthree\n"
+    assert buf.redo()
+    // Selection over lines 0-1 (ending col 0 of line 2): both
+    // lines copy below, selection moves onto the copy.
+    let buf2 = Buffer.from_text("a\nb\nc\nd\n")
+    buf2.set_caret(0, 1, false)
+    buf2.set_caret(2, 0, true)
+    buf2.duplicate_lines()
+    assert buf2.text() == "a\nb\na\nb\nc\nd\n"
+    let sel = buf2.selection()
+    assert sel.is_some()
+    assert (sel ?? ((0u64, 0u64), (0u64, 0u64))).0.0 == 2
+    assert (sel ?? ((0u64, 0u64), (0u64, 0u64))).1.0 == 4
+    // Last line (no trailing newline) duplicates too.
+    let buf3 = Buffer.from_text("only")
+    buf3.duplicate_lines()
+    assert buf3.text() == "only\nonly"
+    assert buf3.caret().0 == 1
+}
+
+test "buffer: move_lines swaps block, edges are clean no-ops" {
+    let buf = Buffer.from_text("one\ntwo\nthree\n")
+    buf.set_caret(1, 1, false)
+    assert buf.move_lines(true)
+    assert buf.text() == "two\none\nthree\n"
+    assert buf.caret().0 == 0 && buf.caret().1 == 1
+    // Already at the top: no-op, no undo entry, not dirty beyond
+    // the first move.
+    assert !buf.move_lines(true)
+    assert buf.text() == "two\none\nthree\n"
+    assert buf.undo()
+    assert buf.text() == "one\ntwo\nthree\n"
+    assert !buf.undo()
+    assert !buf.dirty()
+    // Selection block moves down over the next line; selection
+    // follows. Ending col 0 of the line below still counts the
+    // block as the two selected lines.
+    let buf2 = Buffer.from_text("a\nb\nc\nd\n")
+    buf2.set_caret(0, 0, false)
+    buf2.set_caret(2, 0, true)
+    assert buf2.move_lines(false)
+    assert buf2.text() == "c\na\nb\nd\n"
+    let sel = buf2.selection()
+    assert sel.is_some()
+    assert (sel ?? ((0u64, 0u64), (0u64, 0u64))).0.0 == 1
+    assert (sel ?? ((0u64, 0u64), (0u64, 0u64))).1.0 == 3
+    // Selection of the last content line including its newline
+    // (endpoint col 0 of the final empty line): move-down is a
+    // clean no-op, caret/anchor stay in bounds, typing after is
+    // safe. Both selection directions.
+    let buf4 = Buffer.from_text("a\nb\n")
+    buf4.set_caret(1, 0, false)
+    buf4.set_caret(2, 0, true)
+    assert !buf4.move_lines(false)
+    assert buf4.text() == "a\nb\n"
+    assert buf4.caret().0 == 2 && !buf4.dirty() && !buf4.undo()
+    buf4.insert("x")
+    assert buf4.text() == "a\nx"
+    let buf5 = Buffer.from_text("a\nb\n")
+    buf5.set_caret(2, 0, false)
+    buf5.set_caret(1, 0, true)
+    assert !buf5.move_lines(false)
+    assert buf5.text() == "a\nb\n"
+    // Bottom edge: caret on the final empty line cannot move down.
+    let buf3 = Buffer.from_text("x\n")
+    buf3.set_caret(1, 0, false)
+    assert !buf3.move_lines(false)
+    assert !buf3.dirty()
+    assert !buf3.undo()
+}
 
 test "buffer: dirty revision semantics (undo clean, retype stays dirty)" {
     let b = Buffer.from_text("x\n")
