@@ -117,15 +117,22 @@ architecture.md intact.
   every line touched by the selection (a selection ending at
   column 0 excludes that final line), caret column clamped to
   the surviving line, selection cleared, one undo step, also
-  in the command palette. Indent/outdent lines added on this
-  branch (not yet merged): Ctrl/Cmd+] / Ctrl/Cmd+[ indent or
+  in the command palette. Indent/outdent lines landed:
+  Ctrl/Cmd+] / Ctrl/Cmd+[ indent or
   outdent the caret line or every line touched by the
   selection (column-0 end excluded) by the Tab key's
   four-space unit — outdent removes a leading tab or up to
   four spaces — blank lines and a BOM first line skipped both
   ways, shebang line treated like any other, caret/selection shifted with the
   edit, clean no-op when nothing can move, one undo step,
-  also in the command palette. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  also in the command palette. Tab parity added on this branch
+  (not yet merged): Tab with a selection indents those lines
+  instead of replacing the selection with spaces, Shift+Tab
+  outdents, and Tab alone still inserts the four-space unit;
+  both share the indent/outdent implementation and status
+  notes with Ctrl/Cmd+] / Ctrl/Cmd+[, refuse behind
+  palette/help/confirm, work beside find/go-to-line/search
+  bars like typing, and Cmd/Ctrl+Tab still cycles tabs. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights
