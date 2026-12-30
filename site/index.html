@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vein.code — Vein, the lightweight agentic IDE being built in Blood</title>
-<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood: native GPU window, no Electron, agent proposes diffs you approve. 0.1.0-dev, unreleased — build from source, no downloads yet.">
+<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood: native GPU window, no Electron, agent proposes diffs you approve. 0.1.0-dev development prerelease — unsigned builds on GitHub, or build from source.">
 <meta name="theme-color" content="#0a0a0a">
 <!-- Canonical/OG base URL — update both together if a custom domain is added. -->
 <link rel="canonical" href="https://californiaalmonds.github.io/vein-code/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="vein.code">
 <meta property="og:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
-<meta property="og:description" content="Native GPU window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev in development, building in public — not released yet.">
+<meta property="og:description" content="Native GPU window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev development prerelease, building in public — unsigned builds on GitHub.">
 <meta property="og:url" content="https://californiaalmonds.github.io/vein-code/">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
-<meta name="twitter:description" content="Native window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev — no downloads yet.">
+<meta name="twitter:description" content="Native window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev development prerelease — unsigned builds on GitHub.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230a0a0a'/%3E%3Cg fill='none' stroke='%238a8a8a' stroke-width='3'%3E%3Cpath d='M32 54V18M32 34c0-9 7-13 14-19M32 40c0-8-6-11-12-16'/%3E%3C/g%3E%3Ccircle cx='32' cy='54' r='4' fill='%23e5484d'/%3E%3C/svg%3E" type="image/svg+xml">
 <style>
   /* Banner A palette: flat near-black, hairlines, one red accent */
@@ -162,7 +162,7 @@
 
   <section class="hero" aria-labelledby="hero-title">
     <div>
-      <p class="eyebrow">0.1.0-dev · not released</p>
+      <p class="eyebrow">0.1.0-dev · development prerelease</p>
       <h1 id="hero-title">vein<span>.code</span></h1>
       <p class="subtitle">Vein — the lightweight agentic IDE being built in Blood.</p>
       <p class="tagline">Code flows. Agents assist. Nothing ships without your say-so.</p>
@@ -174,21 +174,22 @@
         <strong>nothing is written or run until you approve it.</strong>
       </p>
       <div class="cta">
-        <a class="btn" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
+        <a class="btn" href="https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev">Prerelease builds</a>
+        <a class="btn ghost" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
         <a class="btn ghost" href="#build">Build from source</a>
         <a class="btn ghost" href="https://www.youtube.com/@ShipOrSlopAI">Building in public</a>
       </div>
       <ul class="pills" aria-label="Project facts">
-        <li><b>Not released</b> — 0.1.0-dev, no downloads yet</li>
+        <li><b>Development prerelease</b> — 0.1.0-dev, unsigned builds on GitHub</li>
         <li>153 tests · CI green on Linux, macOS, Windows*</li>
         <li>Blood 0.0.23 · pre-alpha</li>
         <li>MIT licensed</li>
       </ul>
-      <p class="note" role="note"><b>Dev build, not a release.</b>
+      <p class="note" role="note"><b>Dev prerelease, not a production release.</b>
       The editor, agent panel, run and git panels work and are
-      screenshot-verified on Linux; there are still no published binaries,
-      documented security residuals block a release claim, and dev builds
-      are unsigned. *Windows CI is continue-on-error while upstream Blood
+      screenshot-verified on Linux; unsigned prerelease builds are on GitHub,
+      documented security residuals block a production claim, and the builds
+      are not signed or notarized. *Windows CI is continue-on-error while upstream Blood
       <code>ui</code> is experimental there.</p>
     </div>
     <div class="hero-visual">
@@ -248,8 +249,10 @@
       Vein is at <code>0.1.0-dev</code> and Blood itself is pre-alpha
       (0.0.23, no backward compatibility promised before 1.0). Expect sharp
       edges, and do not use Vein in production yet.
-      <strong>There is no release and there are no downloads yet</strong> —
-      build from source (below) if you want to try the dev build.
+      <strong>The 0.1.0-dev
+      <a href="https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev">prerelease</a>
+      has unsigned builds for Linux, macOS, and Windows on GitHub</strong>,
+      or build from source (below).
     </p>
     <div class="table-scroll">
       <table>
@@ -268,14 +271,14 @@
           <tr><td>Tests</td><td class="state done">✓ 153 passing (91 core + 62 app)</td></tr>
           <tr><td>CI: Linux / macOS / Windows</td><td class="state done">✓ green on all three (Windows experimental upstream, continue-on-error)</td></tr>
           <tr><td>Editor clipboard, async agent/run</td><td class="state building">blocked on upstream Blood <code>ui</code></td></tr>
-          <tr><td>First release</td><td class="state later">not yet — security residuals first</td></tr>
+          <tr><td>First prerelease</td><td class="state done">0.1.0-dev on GitHub (unsigned) — security residuals block a production claim</td></tr>
         </tbody>
       </table>
     </div>
     <p class="note">
-      In short: the dev build works end to end and CI is green, but it is
-      unreleased, unsigned, and carries documented security residuals that
-      block a release claim. Detail in
+      In short: the dev build works end to end, CI is green, and unsigned
+      prerelease builds are up, but it carries documented security residuals
+      that block a production claim. Detail in
       <a href="https://github.com/californiaAlmonds/vein-code/blob/main/STATUS.md">STATUS.md</a>.
       Follow along in the
       <a href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>.
@@ -312,8 +315,8 @@
     <h2 id="platforms-title"><span class="tick" aria-hidden="true">04 ·</span> Platforms</h2>
     <p class="lede">
       CI builds and tests all three platforms — with the caveats stated plainly.
-      Dev/CI builds are <strong>unsigned / unnotarized</strong>, and there is
-      no release build yet.
+      Prerelease builds are <strong>unsigned / unnotarized</strong>; there is
+      no signed release build yet.
     </p>
     <div class="table-scroll">
       <table>
@@ -428,7 +431,7 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
         <ul>
           <li>Editor, command palette, agent diffs</li>
           <li>Run + git panels, find in files, dirty-quit guard</li>
-          <li>153 tests, 3-OS CI (unsigned dev builds)</li>
+          <li>153 tests, 3-OS CI (unsigned prerelease builds)</li>
         </ul>
       </article>
       <article class="card">
@@ -476,8 +479,8 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
     <p>
       Vein (vein.code) is an <strong>independent project</strong>. It is not affiliated
       with Anomaly (Blood's authors) or with other projects named “Vein” in the
-      Blood ecosystem. Vein is at 0.1.0-dev and not released; nothing on this page
-      is a download, a benchmark, or a promise.
+      Blood ecosystem. Vein is at 0.1.0-dev, a development prerelease with
+      unsigned builds on GitHub; nothing on this page is a benchmark or a promise.
     </p>
     <p>Licensed under the <a href="https://github.com/californiaAlmonds/vein-code/blob/main/LICENSE">MIT License</a> © Deepak Kumar.</p>
     <ul>

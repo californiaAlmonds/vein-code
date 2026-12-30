@@ -3,9 +3,10 @@
 <img src="assets/banner.svg" alt="vein.code — the lightweight agentic IDE being built in Blood. Code flows, agents assist, you approve." width="880">
 
 [![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-8b0000?style=flat-square&labelColor=1a0505)](https://github.com/anomalyco/blood)
-[![Status: 0.1.0-dev, unreleased](https://img.shields.io/badge/status-0.1.0--dev%20unreleased-b91c1c?style=flat-square&labelColor=1a0505)](#status)
+[![Status: 0.1.0-dev prerelease](https://img.shields.io/badge/status-0.1.0--dev%20prerelease-b91c1c?style=flat-square&labelColor=1a0505)](#status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8b0000?style=flat-square&labelColor=1a0505)](LICENSE)
 
+[Prerelease builds](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev) ·
 [Website](https://californiaalmonds.github.io/vein-code/) ·
 [Architecture](docs/architecture.md) ·
 [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI)
@@ -24,15 +25,16 @@ editing, proposes changes as a diff, and **nothing is written or run until
 you approve it**. Your code, your keys, your call.
 
 > [!WARNING]
-> **Vein is early.** The current build reports `0.1.0-dev` — unreleased, no
-> binaries published — and Blood itself is pre-alpha (0.0.23, no backward
+> **Vein is early.** The current build reports `0.1.0-dev` — a development
+> prerelease with unsigned binaries on GitHub — and Blood itself is pre-alpha (0.0.23, no backward
 > compatibility promised before 1.0). Expect sharp edges. Do not use Vein —
 > or Blood's unaudited crypto/TLS — in production yet.
 
 ## Status
 
-**`0.1.0-dev` — in development, building in public. Not released; no
-binaries published, nothing to download.** The code is on `main`
+**`0.1.0-dev` — development prerelease, building in public. Unsigned
+builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
+this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
 with the Blood toolchain (below). 153 tests pass (91 core + 62 app,
 headless), and CI is green on Linux, macOS and Windows — the Windows job
@@ -40,7 +42,7 @@ is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
 been rendered and screenshot-verified on Linux (software Vulkan under
 Xvfb/lavapipe — see Screenshots). Documented security residuals in
-[STATUS.md](STATUS.md) still block any release claim.
+[STATUS.md](STATUS.md) still block any production claim.
 
 | Piece | State |
 | --- | --- |
@@ -51,7 +53,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 | Find in files (Ctrl/Cmd+Shift+F), dirty-quit guard | Done in dev build |
 | CI: Linux / macOS / Windows | Green on all three (Windows experimental upstream, continue-on-error) |
 | Editor clipboard, async agent/run | Blocked on upstream Blood `ui` surface |
-| First release | Not yet — after security residuals close or are re-scoped |
+| First prerelease | 0.1.0-dev on GitHub (unsigned); production release after security residuals close or are re-scoped |
 
 Built in public on [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI).
 
@@ -121,7 +123,7 @@ actually proves is claimed per platform — nothing more.
 | **macOS** Apple Silicon | Xcode Command Line Tools ≥ 16.3 |
 | **Windows** | Experimental upstream in Blood (Win32 / Direct3D 12 / DirectWrite) |
 
-Dev/CI builds are unsigned/unnotarized; there is no release build yet.
+Prerelease builds are unsigned/unnotarized; there is no signed release build yet.
 
 ## Build from source
 
@@ -193,7 +195,7 @@ in the repo or the site.
 ## Roadmap
 
 - **Now (`0.1.0-dev`)** — editor, palette, agent diffs, run + git panels,
-  find in files, dirty-quit guard, 3-OS CI. Unreleased.
+  find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);
   streaming agent replies.
