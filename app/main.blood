@@ -206,6 +206,7 @@ pub enum Msg {
     ToggleComment
     DuplicateLines
     MoveLines { delta: i64 }
+    DeleteLines
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -606,6 +607,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Toggle file tree", "Toggle bottom panel", "Toggle agent panel",
         "Toggle line comment",
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
+        "Delete line(s)",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1510,6 +1512,31 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 }
             }
         }
+        .DeleteLines => {
+            // Refuse behind an overlay/bar/confirm, exactly like
+            // duplicate/move lines and toggle comment (the global
+            // chord can fire from a text field; it still acts
+            // from plain panel fields). The palette path closes
+            // the palette before this message is handled, so it
+            // is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Delete line: close the current panel first (Esc)"
+            } else if has_tab(s) {
+                if s.tabs[s.active].buf.delete_lines() {
+                    disarm_agent_context(mut s)
+                    ensure_visible(mut s)
+                    s.status = "Deleted line(s)"
+                } else {
+                    // Sole empty line: nothing changed, so an
+                    // armed agent-context confirm (which names
+                    // the unchanged text) stays valid.
+                    s.status = "Nothing to delete here"
+                }
+            } else {
+                s.status = "Delete line: no file open"
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2265,6 +2292,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.MoveLines { delta: -1 })
     } else if name == "Move line(s) down" {
         cmds.send(.MoveLines { delta: 1 })
+    } else if name == "Delete line(s)" {
+        cmds.send(.DeleteLines)
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
@@ -2308,6 +2337,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 else if ch == 108 { cmds.send(.ToggleAgent) }
                 else if ch == 47 { cmds.send(.ToggleComment) }
                 else if ch == 100 && shift { cmds.send(.DuplicateLines) }
+                else if ch == 107 && shift { cmds.send(.DeleteLines) }
                 else if ch == 63 { cmds.send(.ToggleHelp) }
                 else if ch == 96 { cmds.send(.ToggleRun) }
                 else if ch == 104 { cmds.send(.OpenReplace) }
@@ -2722,6 +2752,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
         v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleComment)
         v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .DuplicateLines)
+        v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true }, .DeleteLines)
         v.key(ui.KeyIn.Up, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: -1 })
         v.key(ui.KeyIn.Down, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: 1 })
         v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { cmd: true, shift: true }, .ToggleHelp)
@@ -3298,6 +3329,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+/        toggle line comment",
                 "Cmd/Ctrl+Shift+D  duplicate line(s)",
                 "Cmd/Ctrl+Shift+Up/Down  move line(s)",
+                "Cmd/Ctrl+Shift+K  delete line(s)",
                 "Cmd/Ctrl+B        toggle file tree",
                 "Cmd/Ctrl+J        toggle run/git panel",
                 "Cmd/Ctrl+`        toggle run panel",

@@ -1784,3 +1784,115 @@ test "main: toggle comment palette entry, guards, no-op status" {
         assert s.status.contains("Nothing to comment")
     }
 }
+
+test "main: delete lines palette entry, guards, no-file and no-op status" {
+    provide { std.sys.Host } {
+        // The command palette offers it beside duplicate/move.
+        let found = false
+        for name in palette_commands_list() {
+            if name == "Delete line(s)" { found = true }
+        }
+        assert found
+        // No file open: status note, no-op.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .DeleteLines, move c0)
+        assert empty.status == "Delete line: no file open"
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree\n"),
+        })
+        s.tabs[0].buf.set_caret(1, 2, false)
+        // Behind any overlay/bar/confirm the chord refuses,
+        // exactly like duplicate/move lines and toggle comment.
+        for guard in 0..7 {
+            s.palette_open = guard == 0
+            s.show_help = guard == 1
+            s.goto_open = guard == 2
+            s.find_open = guard == 3
+            s.search_open = guard == 4
+            s.quit_confirm = guard == 5
+            s.confirm_close = if guard == 6 { 0 } else { -1 }
+            let cmds = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .DeleteLines, move cmds)
+            assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+            assert s.status.contains("close the current panel")
+        }
+        s.palette_open = false
+        s.show_help = false
+        s.goto_open = false
+        s.find_open = false
+        s.search_open = false
+        s.quit_confirm = false
+        s.confirm_close = -1
+        // Clear of guards it deletes the caret line and reports.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .DeleteLines, move cmds)
+        assert s.tabs[0].buf.text() == "one\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 2
+        assert s.status == "Deleted line(s)"
+        // Sole empty line: clean no-op with a note, not dirtied.
+        s.tabs.push(Tab {
+            path: "blank.txt",
+            buf: vein.core.Buffer.from_text(""),
+        })
+        s.active = 1
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .DeleteLines, move cmds2)
+        assert s.tabs[1].buf.text() == ""
+        assert !s.tabs[1].buf.dirty()
+        assert s.status == "Nothing to delete here"
+        // Help overlay (with the delete-line row) renders.
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
+test "main: delete lines via palette Enter dispatch deletes caret line" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree\n"),
+        })
+        s.tabs[0].buf.set_caret(1, 2, false)
+        // Open the command palette as OpenCommands leaves it and
+        // select the entry by its exact palette-list name, so a
+        // typo in either that string or the run_palette_command
+        // dispatch string fails here instead of silently no-oping.
+        s.palette_open = true
+        s.palette_commands = true
+        s.palette_query = ""
+        let results = palette_results(s)
+        let found = false
+        for i in 0..results.len() {
+            if results[i] == "Delete line(s)" {
+                s.palette_sel = i
+                found = true
+            }
+        }
+        assert found
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = handle(mut s, .PaletteEnter, move cmds)
+        assert !s.palette_open
+        // The runner feeds .Send effects back into update before
+        // rendering; do the same with the actual dispatched
+        // message rather than re-sending .DeleteLines by hand.
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.text() == "one\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 2
+        assert s.status == "Deleted line(s)"
+    }
+}
