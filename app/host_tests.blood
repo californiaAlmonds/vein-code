@@ -23,7 +23,7 @@ priv fn hosttest_ws(temp: str) -> str needs { std.sys.Fs } {
 /// link; never use it there. Paths are unquoted: test temp dirs
 /// contain no spaces (runner temp is an 8.3 path).
 priv fn hosttest_link(dir: str, target: str, link: str, is_dir: bool)
-    -> bool needs { std.sys.Process }
+    -> bool needs { std.sys.Process, std.sys.Env }
 {
     let (code, _) = if std.path.host_flavor() == std.path.PathFlavor.Windows {
         let win_target = target.replace("/", "\\")
@@ -40,7 +40,7 @@ priv fn hosttest_link(dir: str, target: str, link: str, is_dir: bool)
 
 /// Hermetic git repo setup (see maintest_git_init): runner
 /// global/system config, templates, hooks must not leak in.
-priv fn hosttest_git_init(root: str) -> bool needs { std.sys.Process } {
+priv fn hosttest_git_init(root: str) -> bool needs { std.sys.Process, std.sys.Env } {
     let cmd = if std.path.host_flavor() == std.path.PathFlavor.Windows {
         "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath NUL"
     } else {
@@ -758,6 +758,108 @@ test "host: run timeout kills even a SIGTERM-ignoring command" {
         assert code == -2
         assert out.contains("timed out")
         assert elapsed_ns < 4000000000
+        t.close()?
+    }
+}
+
+test "host: child env allowlist keeps secrets and git/proxy vars out" {
+    // Allowlisted basics cross; everything else stays behind.
+    assert child_env_allowed("PATH")
+    assert child_env_allowed("Path")
+    assert child_env_allowed("HOME")
+    assert child_env_allowed("LANG")
+    assert child_env_allowed("LC_ALL")
+    assert child_env_allowed("lc_ctype")
+    assert child_env_allowed("SystemRoot")
+    assert !child_env_allowed("VEIN_AGENT_API_KEY")
+    assert !child_env_allowed("VEIN_AGENT_BASE_URL")
+    assert !child_env_allowed("OPENAI_API_KEY")
+    assert !child_env_allowed("MY_TOKEN")
+    assert !child_env_allowed("AWS_SECRET_ACCESS_KEY")
+    assert !child_env_allowed("GIT_DIR")
+    assert !child_env_allowed("GIT_CONFIG_GLOBAL")
+    assert !child_env_allowed("http_proxy")
+    assert !child_env_allowed("HTTPS_PROXY")
+    assert !child_env_allowed("LD_PRELOAD")
+    assert !child_env_allowed("DYLD_INSERT_LIBRARIES")
+    assert !child_env_allowed("LC_SECRET_TOKEN")
+    assert !child_env_allowed("lc_api_key")
+    assert !child_env_allowed("")
+}
+
+test "host: run_command child does not inherit the agent key or tokens" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+            std.sys.Env.Test.set("VEIN_AGENT_API_KEY", "sekrit-key-value")
+            std.sys.Env.Test.set("MY_TOKEN", "sekrit-token-value")
+            std.sys.Env.Test.set("HOME", "/vein-test-home")
+            let windows = std.path.host_flavor() == std.path.PathFlavor.Windows
+            if windows {
+                std.sys.Env.Test.set("PATH", "C:\\Windows\\System32;C:\\Windows")
+                std.sys.Env.Test.set("SystemRoot", "C:\\Windows")
+            } else {
+                std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+            }
+            let cmdline = if windows {
+                "echo k=[%VEIN_AGENT_API_KEY%] t=[%MY_TOKEN%] h=[%HOME%]"
+            } else {
+                "echo \"k=[$$VEIN_AGENT_API_KEY] t=[$$MY_TOKEN] h=[$$HOME]\""
+            }
+            let (code, out) = run_command(ws, cmdline)
+            assert code == 0
+            // Secrets never reach the child; allowlisted HOME does.
+            assert !out.contains("sekrit-key-value")
+            assert !out.contains("sekrit-token-value")
+            assert out.contains("/vein-test-home")
+        }
+        t.close()?
+    }
+}
+
+test "host: git child ignores inherited GIT_DIR (scrubbed, not inherited)" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        assert hosttest_git_init(ws)
+        assert write_file(ws, "tracked.txt", "one\n")
+        let (c1, _) = run_command(ws, "git add tracked.txt && git commit -qm init")
+        assert c1 == 0
+        assert write_file(ws, "tracked.txt", "two\n")
+        provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+            // A hostile/broken inherited GIT_DIR would make git fail
+            // or report on another repo if it crossed into the child.
+            std.sys.Env.Test.set("GIT_DIR", "/nonexistent-vein-test")
+            std.sys.Env.Test.set("VEIN_AGENT_API_KEY", "sekrit-key-value")
+            let windows = std.path.host_flavor() == std.path.PathFlavor.Windows
+            if windows {
+                std.sys.Env.Test.set("PATH", "C:\\Windows\\System32;C:\\Windows;C:\\Program Files\\Git\\cmd")
+                std.sys.Env.Test.set("SystemRoot", "C:\\Windows")
+            } else {
+                std.sys.Env.Test.set("PATH", "/usr/bin:/bin:/usr/local/bin")
+            }
+            let status = git_status(ws)
+            assert status.contains(" M tracked.txt")
+        }
+        t.close()?
+    }
+}
+
+test "host: write_file preserves executable mode, prompt_nonce shape" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let ws = hosttest_ws(t.path())
+        assert write_file(ws, "run.sh", "#!/bin/sh\necho hi\n")
+        if std.path.host_flavor() != std.path.PathFlavor.Windows {
+            let (code, _) = run_command(ws, "chmod 755 run.sh")
+            assert code == 0
+            assert write_file(ws, "run.sh", "#!/bin/sh\necho bye\n")
+            let mode = try { std.sys.Fs.lstat("$ws/run.sh")?.mode } catch { _ => 0u16 }
+            assert (mode / 64) % 8 == 7
+        }
+        let n = prompt_nonce()
+        assert n.starts_with("p") && n.contains("n") && n.len() > 2
         t.close()?
     }
 }

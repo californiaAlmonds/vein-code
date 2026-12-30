@@ -2,8 +2,10 @@
 
 **Vein — the lightweight agentic IDE written in Blood** (brand: vein.code).
 Independent project, not affiliated with Anomaly or other projects named
-"Vein". Blood is pre-alpha (0.0.23); Vein v0.1 is **in development, not
-released** (builds report version `0.1.0-dev`). This roadmap is intent, not a promise — upstream Blood
+"Vein". Blood is pre-alpha (0.0.23); Vein is **in development** —
+a v0.1.0-dev development prerelease with unsigned binaries is
+published, but there is no production release yet (builds report
+version `0.1.0-dev`). This roadmap is intent, not a promise — upstream Blood
 capabilities decide several items below. Architecture facts:
 [architecture.md](architecture.md).
 
@@ -19,7 +21,7 @@ Scope (matches architecture.md):
   public accessor), so an IDE built on it could not save files.
 - **Workspace basics:** open a folder, file tree, tabs, open/edit/save
   with dirty state, find in file, fuzzy file open (command palette).
-  Find-in-files landed in v0.2 over `core/search.blood`
+  Find-in-files landed over `core/search.blood`
   (Ctrl/Cmd+Shift+F).
 - **Syntax highlighting:** line-local lexer spans (generic + common
   languages by extension). Block comments/strings across lines are a
@@ -48,15 +50,15 @@ Scope (matches architecture.md):
   stdout/stderr/exit code. Synchronous; v0.2 adds a 60s deadline
   (git 30s) so a hanging command is killed. A command runner, not a
   PTY terminal.
-- **Known limits:** find-in-files UI and dirty-quit guard landed in
-  v0.2; still no editor clipboard (text fields only), synchronous
+- **Known limits:** find-in-files UI and dirty-quit guard landed;
+  still no editor clipboard (text fields only), synchronous
   agent/run (above).
   See architecture.md.
 - **Git panel:** status/diff basics via the system `git` (read-mostly;
   mutations stay explicit user actions).
 - **Platforms:** Linux + macOS (Apple Silicon) as the supported targets;
   Windows builds in CI as experimental (upstream `ui` is experimental:
-  Win32/D3D12/DirectWrite). Binaries will be unsigned/unnotarized.
+  Win32/D3D12/DirectWrite). Binaries are unsigned/unnotarized.
 - **CI:** GitHub Actions matrix (ubuntu / macos / windows) — `blood
   check`, headless `blood test core/`, app build, per-OS artifacts.
   Windows job continue-on-error until upstream drops "experimental".
@@ -73,7 +75,7 @@ architecture.md intact.
 ## v0.2+ — candidates, roughly in order
 
 - **Wire up what v0.1 lacks:** find-in-files UI over the existing
-  `core/search.blood` (landed on the v0.2 branch), run-command
+  `core/search.blood` (landed), run-command
   deadline (landed: 60s kill; git 30s), dirty-quit guard for
   Ctrl/Cmd+Q + palette Quit (landed; window-close veto waits on an
   upstream close-request hook), editor clipboard (waits on upstream
@@ -89,6 +91,12 @@ architecture.md intact.
 - **LSP client:** diagnostics, go-to-definition, hover, rename — starts
   with one server (e.g. Blood's own if/when usable) behind the same
   approval rules for workspace edits.
+- **Landed (roadmap hardening):** informed-approval diff
+  paging (Apply locked until full diff viewed) with bidi/control
+  display escaping, nonce-delimited untrusted context, save
+  newline-style + mode preservation, approval-gated read-only
+  agent search tool, and render virtualization (visible editor
+  window, sliced find matches, capped tree/transcript/diff).
 - **Multi-root workspaces** and workspace trust prompts.
 - **Themes + settings UI:** colour themes, font size/family, keybindings
   file. Settings stay plain files outside the repo.
@@ -103,9 +111,13 @@ architecture.md intact.
 - **Signed/notarized builds + auto-update:** macOS notarization,
   Windows signing, signed release artifacts, in-app update check.
   Until then every build is labelled unsigned/unnotarized.
+  (Packaging prep landed: artifact naming, SHA256SUMS, install
+  scripts — see packaging.md. Signing and a production release
+  remain open.)
 - **Agent depth:** multi-file context selection, tool use with per-tool
-  approval, session history — each addition keeps the rule: no silent
-  writes, no silent commands.
+  approval — each addition keeps the rule: no silent
+  writes, no silent commands. (Session history landed: bounded
+  asks+prose, sensitive exchanges excluded.)
 
 ## Explicit non-goals (for now)
 

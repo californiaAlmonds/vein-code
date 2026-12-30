@@ -17,3 +17,6 @@ demo
 .idea/
 .vscode/
 
+
+# Packaging outputs (scripts/package.sh)
+dist/

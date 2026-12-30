@@ -180,17 +180,109 @@ pub fn join_rel(root: str, rel: str) -> Option<str> {
     if is_within(r, q) { .Some(q) } else { .None }
 }
 
+/// True when `ext` (e.g. ".key") occurs in `seg` at a real extension
+/// boundary: followed by end-of-segment or another "." (suffix-append
+/// tails like ".key.bak"). A longer word sharing the prefix
+/// ("keyboard.keymap", "file.ascii", "x.environment") does not match.
+priv fn seg_contains_ext(seg: str, ext: str) -> bool {
+    if ext.len > seg.len { return false }
+    for i in 0..seg.len - ext.len + 1 {
+        if !seg.is_char_boundary(i) || !seg.is_char_boundary(i + ext.len) {
+            continue
+        }
+        if seg[i..i + ext.len] == ext {
+            let after: u64 = i + ext.len
+            if after == seg.len || seg.byte(after) == '.' { return true }
+        }
+    }
+    false
+}
+
+/// True when `needle` occurs in `seg` at a name boundary: preceded
+/// by start-of-segment or "-", "_" or ".", and followed by
+/// end-of-segment, "-", "_", "." or a digit. So "my-kubeconfig",
+/// "kubeconfig-prod.yaml" and "kubeconfig2" match "kubeconfig",
+/// while "notkubeconfig" and "kubeconfigs.md" do not; likewise
+/// "my-auth.json" matches "auth.json" but "oauth.json" does not.
+priv fn seg_contains_bounded(seg: str, needle: str) -> bool {
+    if needle.len > seg.len { return false }
+    for i in 0..seg.len - needle.len + 1 {
+        if !seg.is_char_boundary(i) || !seg.is_char_boundary(i + needle.len) {
+            continue
+        }
+        if seg[i..i + needle.len] != needle { continue }
+        let before_ok: bool = i == 0 || seg.byte(i - 1) == '-'
+            || seg.byte(i - 1) == '_' || seg.byte(i - 1) == '.'
+        let after: u64 = i + needle.len
+        let after_ok: bool = after == seg.len || seg.byte(after) == '-'
+            || seg.byte(after) == '_' || seg.byte(after) == '.'
+            || (seg.byte(after) >= '0' && seg.byte(after) <= '9')
+        if before_ok && after_ok { return true }
+    }
+    false
+}
+
+/// True when `seg` is `base` or an alternate/backup spelling of it:
+/// `base` followed by ".", "-", "_" or a digit (".github.bak",
+/// ".github-old", ".github2"). A longer word sharing the prefix
+/// (".githubfoo", ".dockerignore", ".gitignore") is not a variant.
+priv fn seg_is_dir_variant(seg: str, base: str) -> bool {
+    if seg == base { return true }
+    if seg.len <= base.len || !seg.starts_with(base) { return false }
+    let next: u8 = seg.byte(base.len)
+    next == '.' || next == '-' || next == '_'
+        || (next >= '0' && next <= '9')
+}
+
+/// Dir-variant for a named CI directory ("workflows"/"actions"):
+/// the base itself and its "-"/"_"/digit alternates
+/// ("workflows-old", "workflows2") flag even as the final segment,
+/// and a "."-suffixed spelling flags when it is a directory
+/// ("workflows.bak/ci.yml") or a backup name ("workflows.bak").
+/// A document file that merely shares the name (".github/
+/// actions.md", "workflows-old.md") stays ordinary, as does a
+/// longer word ("workflowsfoo/").
+priv fn seg_is_named_dir_variant(seg: str, base: str, is_last: bool) -> bool {
+    if is_last && (seg.ends_with(".md") || seg.ends_with(".markdown")
+        || seg.ends_with(".txt") || seg.ends_with(".rst")) {
+        return false
+    }
+    if seg == base { return true }
+    if seg.len <= base.len || !seg.starts_with(base) { return false }
+    let next: u8 = seg.byte(base.len)
+    if next == '-' || next == '_' || (next >= '0' && next <= '9') {
+        return true
+    }
+    if next != '.' { return false }
+    if !is_last { return true }
+    let suffix: str = seg[base.len + 1..seg.len].clone()
+    suffix == "bak" || suffix == "orig" || suffix == "old"
+        || suffix == "copy" || suffix == "save" || suffix == "tmp"
+        || suffix == "swp"
+}
+
 /// True when workspace-relative `rel` names a path an agent edit should
 /// never land on silently: VCS internals (anything under .git/, esp.
 /// hooks/ and config — both are code/config execution on the next git
 /// command), CI / automation config (.github/workflows/ and
-/// .github/actions/, .gitlab-ci.yml, .circleci/, .travis.yml,
-/// Jenkinsfile, bitbucket-pipelines.yml, .husky/ hooks,
+/// .github/actions/ incl. alternate workflows/actions dirs under
+/// .github/.gitea/.forgejo, action.yml/yaml anywhere,
+/// .gitlab-ci.yml, YAML at any depth under .gitlab/,
+/// compose/docker-compose YAML incl. digit/underscore variants,
+/// .circleci*/, YAML under .woodpecker/ and its dir variants,
+/// .woodpecker/.drone YAML incl. digit variants, .travis.yml,
+/// Jenkinsfile, bitbucket-pipelines.yml, .husky*/ hooks,
 /// .vscode/tasks.json and launch.json), env / credential material
-/// (.env*, *.pem, *.key, keystores, SSH/AWS/GnuPG/Kube/Docker dirs,
+/// (.env*, .envrc dir variants, *.pem, *.key, keystores, alternate
+/// credential homes .ssh*/.aws*/.kube*/.gnupg*/.vein* and Docker
+/// config, kubeconfig variants anywhere, boundary-matched
+/// service-account/service_account anywhere,
 /// credential/secret/password/token/api_key-named files), and Vein's
-/// own .vein/ state. Pure classification for a warn/confirm gate at
-/// Apply time; it does not itself block reads or writes. The path is
+/// own .vein/ state. Best-effort by name only: a secret under an
+/// innocent name (e.g. vault/data.json, notes.txt) is NOT detected —
+/// see STATUS.md known limits. Pure classification for a
+/// warn/confirm gate at Apply time; it does not itself block reads
+/// or writes. The path is
 /// normalized FIRST ("." / ".." resolved lexically, backslashes
 /// converted), so ".github/foo/../workflows/ci.yml" flags while a
 /// ".." that genuinely cancels a sensitive segment
@@ -200,29 +292,146 @@ pub fn join_rel(root: str, rel: str) -> Option<str> {
 pub fn is_sensitive_path(rel: str) -> bool {
     let segs: Vec<str> = path_segments(normalize_path(rel))
     let prev: str = ""
+    let in_gitlab: bool = false
+    let in_woodpecker: bool = false
     for i in 0..segs.len() {
         let raw: str = segs[i].clone()
         if raw.len == 0 || raw == "." || raw == ".." { continue }
-        let seg: str = path_lower(raw)
+        let seg0: str = path_lower(raw)
+        // Windows aliasing: trailing dots/spaces and ADS suffix
+        // ("id_rsa.", ".env:stream") name the same file there.
+        let seg_end = seg0.len
+        let colon = seg0.find(":") ?? seg0.len
+        if colon < seg_end { seg_end = colon }
+        while seg_end > 0 && (seg0.byte(seg_end - 1) == '.' || seg0.byte(seg_end - 1) == ' ') {
+            seg_end -= 1
+        }
+        let seg: str = if seg_end == 0 { seg0 } else { seg0[0..seg_end].clone() }
+        // Suffix-append bypass: prod.env.bak / private.key.orig /
+        // vars.tfvars.json are the same secret with a tail.
+        let stripped = true
+        while stripped {
+            stripped = false
+            for suffix in [".bak", ".orig", ".old", ".save", ".swp", ".tmp", ".json"] {
+                if seg.len() > suffix.len() && seg.ends_with(suffix)
+                    && (seg.contains(".env") || seg.contains(".key")
+                        || seg.contains(".pem") || seg.contains(".tfvars")
+                        || seg.contains(".tfstate")) {
+                    seg = seg[0..seg.len() - suffix.len()].clone()
+                    stripped = true
+                }
+            }
+        }
         let is_last: bool = i + 1 == segs.len()
-        if seg == ".git" || seg == ".vein" || seg == ".ssh" || seg == ".aws"
-            || seg == ".gnupg" || seg == ".circleci" || seg == ".husky"
-            || seg == ".kube" {
+        // Public keys are not secrets: exact id_*.pub names are
+        // exempt (a containing .ssh* directory still flags above
+        // its own segment, and id_rsa.pub.bak stays sensitive).
+        if seg == "id_rsa.pub" || seg == "id_ed25519.pub"
+            || seg == "id_ecdsa.pub" || seg == "id_dsa.pub"
+            || (seg.starts_with("id_") && seg.ends_with("_sk.pub")) {
+            prev = seg
+            continue
+        }
+        // Alternate/backup credential and automation homes are
+        // sensitive too, so for these the prefix is the boundary:
+        // .ssh2/.ssh.bak/.ssh-foo, .aws-old/.aws2, .kube2,
+        // .gnupg2, .circleci-old, .husky2, .vein-old all flag
+        // (an innocent .awsome-style name confirming is accepted).
+        // Non-credential dirs below (.github, .docker, .gitlab,
+        // .forgejo, ...) keep boundary matching so .githubfoo/ and
+        // .dockerignore/ stay ordinary. .git cannot take prefix
+        // treatment either (.gitignore/.github/.gitlab are ordinary
+        // names), so it flags only as itself or a ./-/_/digit
+        // variant (.git.bak, .git-old, .git2).
+        if seg.starts_with(".ssh") || seg.starts_with(".aws")
+            || seg.starts_with(".kube") || seg.starts_with(".gnupg")
+            || seg.starts_with(".circleci") || seg.starts_with(".husky")
+            || seg.starts_with(".vein") {
             return true
         }
-        if prev == ".github" && (seg == "workflows" || seg == "actions") {
+        if seg_is_dir_variant(seg, ".git") { return true }
+        // Kubeconfig and service-account variants under any
+        // name/dir (boundary-matched, so kubeconfig-prod,
+        // my-kubeconfig, kubeconfig_prod and
+        // my-service_account.json flag but kubeconfigs.md and
+        // serviceaccount.json do not; kubeconfig-notes.md
+        // flagging is an accepted extra confirm), GitHub
+        // composite-action definitions anywhere (action.yml/yaml
+        // is the definition file, wherever the action lives),
+        // compose/docker-compose YAML (they can mount host paths /
+        // run privileged; dir-variant boundary on the stem, so
+        // compose2.yml, docker-compose2.yml and
+        // docker-compose_prod.yml flag, while YAML-only keeps
+        // docs/compose.md and src/compose.rs ordinary, the
+        // boundary keeps composer.yml/composefoo.yml ordinary,
+        // and my-compose.yml stays ordinary), and Woodpecker/
+        // Drone CI definitions (YAML under a .woodpecker dir
+        // variant — the primary .woodpecker/ location — plus
+        // .woodpecker/.drone YAML files incl. digit alternates
+        // like .woodpecker2.yml/.drone2.yml; .woodpecker/
+        // readme.md and .woodpeckerfoo/ci.yml stay ordinary).
+        if seg_contains_bounded(seg, "kubeconfig")
+            || seg_contains_bounded(seg, "service-account")
+            || seg_contains_bounded(seg, "service_account")
+            || seg == "action.yml" || seg == "action.yaml"
+            || seg.starts_with("action.yml.") || seg.starts_with("action.yaml.")
+            || seg == "docker-compose"
+            || ((seg_is_dir_variant(seg, "docker-compose")
+                    || seg_is_dir_variant(seg, "compose"))
+                && (seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml")))
+            || ((seg_is_dir_variant(seg, ".woodpecker")
+                    || seg_is_dir_variant(seg, ".drone"))
+                && (seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml")))
+            || (in_woodpecker
+                && (seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml"))) {
             return true
         }
-        if prev == ".vscode" && (seg == "tasks.json" || seg == "launch.json") {
+        // GitLab CI includes live at any depth under .gitlab/
+        // (.gitlab/templates/deploy.yml), not just .gitlab/ci/ or
+        // directly under .gitlab/; ancestor tracking below covers
+        // every depth (alternate .gitlab-old/.gitlab2 spellings
+        // included, .gitlabfoo excluded).
+        if in_gitlab
+            && (seg == "ci" || seg.starts_with("ci.")
+                || seg_contains_ext(seg, ".yml") || seg_contains_ext(seg, ".yaml")) {
             return true
         }
-        if prev == ".docker" && seg == "config.json" { return true }
-        if seg == ".env" || seg.starts_with(".env.") || seg == ".envrc" {
+        // Workflows/actions dirs, incl. alternate spellings
+        // (workflows2, workflows-old, actions2, ...) under a
+        // .github/.gitea/.forgejo parent variant; workflowsfoo/
+        // and a final actions.md stay ordinary.
+        if (seg_is_dir_variant(prev, ".github")
+                || seg_is_dir_variant(prev, ".gitea")
+                || seg_is_dir_variant(prev, ".forgejo"))
+            && (seg_is_named_dir_variant(seg, "workflows", is_last)
+                || seg_is_named_dir_variant(seg, "actions", is_last)) {
+            return true
+        }
+        if seg_is_dir_variant(prev, ".vscode")
+            && (seg == "tasks.json" || seg == "launch.json") {
+            return true
+        }
+        if seg_is_dir_variant(prev, ".docker") && seg == "config.json" {
+            return true
+        }
+        if seg_is_dir_variant(prev, "gh") && seg == "hosts.yml" { return true }
+        if seg_is_dir_variant(prev, ".devcontainer")
+            && seg == "devcontainer.json" {
+            return true
+        }
+        // .envrc itself and its dir variants (.envrc.local,
+        // .envrc2, .envrc-old); envrc.local without the leading
+        // dot is an ordinary name.
+        if seg == ".env" || seg.starts_with(".env.") || seg.ends_with(".env")
+            || seg_is_dir_variant(seg, ".envrc") {
             return true
         }
         if seg.ends_with(".pem") || seg.ends_with(".key")
             || seg.ends_with(".p12") || seg.ends_with(".pfx")
-            || seg.ends_with(".keystore") {
+            || seg.ends_with(".keystore") || seg.ends_with(".jks")
+            || seg.ends_with(".p8") || seg.ends_with(".ppk")
+            || seg.ends_with(".tfstate") || seg.ends_with(".tfvars")
+            || seg.contains(".tfstate.") {
             return true
         }
         if seg == ".npmrc" || seg == ".pypirc" || seg == ".netrc"
@@ -232,9 +441,85 @@ pub fn is_sensitive_path(rel: str) -> bool {
             || seg == "jenkinsfile" || seg.starts_with("jenkinsfile.")
             || seg == "bitbucket-pipelines.yml"
             || seg == "bitbucket-pipelines.yaml"
-            || seg == "authorized_keys"
+            || seg == "authorized_keys" || seg == ".git-credentials"
+            || seg == "auth.json" || seg == "deploy_key"
+            || seg.starts_with("id_rsa") || seg.starts_with("id_ed25519")
+            || seg.ends_with(".kdbx") || seg.ends_with(".age")
+            || seg.ends_with(".asc") || seg.ends_with(".ovpn")
+            || seg == "azure-pipelines.yml" || seg == "azure-pipelines.yaml"
+            || seg == ".pre-commit-config.yaml" || seg == ".pre-commit-config.yml"
+            || seg == "env.local" || seg == ".terraformrc" || seg == ".boto"
+            || seg == ".dockercfg"
             || seg == "id_rsa" || seg == "id_ed25519" || seg == "id_ecdsa"
             || seg == "id_dsa" {
+            return true
+        }
+        // Suffix-append class: any sensitive stem/ext anywhere in
+        // the segment (prod.env.txt, private.key.bak.txt, ...), at
+        // an extension boundary so keyboard.keymap / file.ascii /
+        // x.environment are not flagged. Weak exts (.p8/.age/.asc/
+        // .ovpn) embedded before a final image extension
+        // (image.p8.png) are not flagged on that basis alone;
+        // strong exts (.env/.key/...) flag regardless of tail.
+        let image_tail: bool = seg.ends_with(".png") || seg.ends_with(".jpg")
+            || seg.ends_with(".jpeg") || seg.ends_with(".gif")
+            || seg.ends_with(".webp") || seg.ends_with(".svg")
+            || seg.ends_with(".ico") || seg.ends_with(".bmp")
+            || seg.ends_with(".avif")
+        if seg_contains_ext(seg, ".env") || seg_contains_ext(seg, ".pem")
+            || seg_contains_ext(seg, ".key")
+            || seg_contains_ext(seg, ".p12") || seg_contains_ext(seg, ".pfx")
+            || seg_contains_ext(seg, ".kdbx")
+            || seg_contains_ext(seg, ".tfstate") || seg_contains_ext(seg, ".tfvars")
+            || seg_contains_ext(seg, ".jks") || seg_contains_ext(seg, ".ppk")
+            || (!image_tail && (seg_contains_ext(seg, ".p8")
+                || seg_contains_ext(seg, ".age") || seg_contains_ext(seg, ".asc")
+                || seg_contains_ext(seg, ".ovpn")))
+            || seg.contains("id_rsa") || seg.contains("id_ed25519")
+            || seg.contains("id_ecdsa") || seg.contains("id_dsa")
+            || seg.contains("deploy_key") || seg_contains_bounded(seg, "auth.json")
+            || seg_contains_ext(seg, ".npmrc") || seg_contains_ext(seg, ".netrc")
+            || seg.contains("authorized_keys") || seg_contains_ext(seg, ".gitlab-ci")
+            || seg_contains_ext(seg, ".travis") || seg.contains("jenkinsfile")
+            || seg.contains("bitbucket-pipelines") || seg.contains("azure-pipelines")
+            || seg_contains_ext(seg, ".pre-commit-config")
+            || seg_contains_ext(seg, "env.local")
+            || seg_contains_ext(seg, ".terraformrc") || seg_contains_ext(seg, ".boto")
+            || seg_contains_ext(seg, ".dockercfg")
+            || seg_contains_ext(seg, ".pypirc")
+            || seg_contains_ext(seg, ".kubeconfig") || seg.starts_with(".docker.")
+            || seg.starts_with(".devcontainer.") || seg.starts_with(".gitea.")
+            || seg_contains_ext(seg, ".git-credentials")
+            || seg.starts_with(".git.") || seg.starts_with(".ssh.")
+            || seg.starts_with(".aws.") || seg.starts_with(".gnupg.")
+            || seg.starts_with(".circleci.") || seg.starts_with(".husky.")
+            || seg.starts_with(".kube.") || seg.starts_with(".vein.") {
+            return true
+        }
+        if seg_is_dir_variant(prev, ".github")
+            && (seg == "workflows" || seg == "workflows.bak") { return true }
+        // Parent-dir matches need a boundary: .docker.bak/ and
+        // .docker2/ count, .dockerignore/ does not; .github.bak/
+        // and .github-old/ count, .githubfoo/, .giteafoo/ and
+        // .forgejofoo/ do not.
+        if seg_is_dir_variant(prev, ".docker")
+            && seg.starts_with("config.json") {
+            return true
+        }
+        if seg == "workflows" || seg == "workflows.bak" || seg == "workflows.orig" || seg == "workflows.old" || seg == "workflows.copy" || seg == "actions" || seg == "actions.bak" || seg == "actions.orig" || seg == "actions.old" || seg == "actions.copy"
+            || seg.starts_with("action.yml") || seg.starts_with("action.yaml")
+            || seg.starts_with("hosts.yml")
+            || seg.starts_with("devcontainer.json") {
+            if seg_is_dir_variant(prev, ".github")
+                || seg_is_dir_variant(prev, ".gitea")
+                || seg_is_dir_variant(prev, ".forgejo")
+                || seg_is_dir_variant(prev, ".devcontainer")
+                || seg_is_dir_variant(prev, "gh") {
+                return true
+            }
+        }
+        if seg_is_dir_variant(prev, ".vscode")
+            && (seg.starts_with("tasks.json") || seg.starts_with("launch.json")) {
             return true
         }
         if seg.contains("credential") || seg.contains("secret")
@@ -250,6 +535,8 @@ pub fn is_sensitive_path(rel: str) -> bool {
             || seg.contains("api_key") || seg.contains("api-key")) {
             return true
         }
+        if seg_is_dir_variant(seg, ".gitlab") { in_gitlab = true }
+        if seg_is_dir_variant(seg, ".woodpecker") { in_woodpecker = true }
         prev = seg
     }
     false
@@ -441,6 +728,29 @@ test "paths: is_sensitive_path flags vcs, ci, env, keys, credentials" {
     assert is_sensitive_path("credentials.json")
     assert is_sensitive_path("app/secrets.yaml")
     assert is_sensitive_path(".npmrc")
+    assert is_sensitive_path("prod.env")
+    assert is_sensitive_path("infra/main.tfstate")
+    assert is_sensitive_path("vars.tfvars")
+    assert is_sensitive_path("service-account-prod.json")
+    assert is_sensitive_path(".git-credentials")
+    assert is_sensitive_path("id_rsa.")
+    assert is_sensitive_path(".env:stream")
+    assert is_sensitive_path("prod.env.bak")
+    assert is_sensitive_path("private.key.orig")
+    assert is_sensitive_path("vars.tfvars.json")
+    assert is_sensitive_path("id_rsa_backup")
+    assert is_sensitive_path("wallet.kdbx")
+    assert is_sensitive_path(".devcontainer/devcontainer.json")
+    assert is_sensitive_path("prod.env.txt")
+    assert is_sensitive_path("private.key.bak.txt")
+    assert is_sensitive_path("cert.p12.bak")
+    assert is_sensitive_path(".git.bak/config")
+    assert is_sensitive_path(".github/workflows.bak/ci.yml")
+    assert is_sensitive_path("auth.json.bak")
+    assert is_sensitive_path("wallet.age.txt")
+    assert is_sensitive_path(".docker.bak/config.json")
+    assert is_sensitive_path("gh/hosts.yml.bak")
+    assert is_sensitive_path(".gitea/workflows.bak/ci.yml")
 }
 
 test "paths: is_sensitive_path leaves ordinary paths alone" {
@@ -502,4 +812,183 @@ test "paths: is_sensitive_path new coverage leaves neighbours alone" {
     assert !is_sensitive_path("bitbucket.yml")
     assert !is_sensitive_path("src/tokenizer/model.blood")
     assert !is_sensitive_path(".github/actions.md")
+}
+
+test "paths: is_sensitive_path kubeconfig/action/compose/gitlab/ssh variants" {
+    assert is_sensitive_path("kubeconfig")
+    assert is_sensitive_path("config/kubeconfig.yaml")
+    assert is_sensitive_path("action.yaml")
+    assert is_sensitive_path("local/action.yml")
+    assert is_sensitive_path(".github/actions-foo/action.yml")
+    assert is_sensitive_path("setup/action.yaml")
+    assert is_sensitive_path(".gitlab/ci/deploy.yml")
+    assert is_sensitive_path("docker-compose.yml")
+    assert is_sensitive_path("docker-compose.override.yaml")
+    assert is_sensitive_path(".ssh2/config")
+    assert is_sensitive_path(".ssh.bak/config")
+}
+
+test "paths: is_sensitive_path boundary neighbours are not flagged" {
+    assert !is_sensitive_path(".dockerignore/config.json")
+    assert !is_sensitive_path(".githubfoo/workflows/ci.yml")
+    assert !is_sensitive_path(".giteafoo/workflows/ci.yml")
+    assert !is_sensitive_path("src/keyboard.keymap")
+    assert !is_sensitive_path("file.ascii")
+    assert !is_sensitive_path("x.environment")
+    assert !is_sensitive_path("id_rsa.pub")
+    assert !is_sensitive_path("image.p8.png")
+    assert !is_sensitive_path("src/café.keymap")
+    assert is_sensitive_path("café/prod.env.txt")
+    // Deliberate keeps (extra confirm beats a bypass): an
+    // action.yml under docs/ is still a composite-action
+    // definition by name, gh/hosts.yml is the gh credential file
+    // by name, and notes.age.md is indistinguishable from the
+    // suffix-append secret wallet.age.txt.
+    assert is_sensitive_path("docs/setup/action.yml")
+    assert is_sensitive_path("docs/gh/hosts.yml")
+    assert is_sensitive_path("notes.age.md")
+    assert is_sensitive_path("id_rsa.pub.bak")
+    assert is_sensitive_path(".ssh/id_rsa.pub")
+}
+
+test "paths: is_sensitive_path re-QA neighbours flag" {
+    // Compose YAML in its modern spelling, incl. override and
+    // hyphen/underscore variants, anywhere in the tree.
+    assert is_sensitive_path("compose.yml")
+    assert is_sensitive_path("compose.yaml")
+    assert is_sensitive_path("compose.override.yml")
+    assert is_sensitive_path("compose-prod.yaml")
+    assert is_sensitive_path("compose_prod.yml")
+    assert is_sensitive_path("infra/compose.yml")
+    assert is_sensitive_path("compose.yml.bak")
+    // Kubeconfig variants at a -/_/. boundary (notes about one
+    // confirming too is accepted).
+    assert is_sensitive_path("kubeconfig-prod")
+    assert is_sensitive_path("kubeconfig-prod.yaml")
+    assert is_sensitive_path("my-kubeconfig")
+    assert is_sensitive_path("kubeconfig_prod")
+    assert is_sensitive_path("kubeconfig2")
+    assert is_sensitive_path("config/kubeconfig-notes.md")
+    // Alternate credential/automation homes (.ssh-style prefix),
+    // plus .git boundary variants.
+    assert is_sensitive_path(".aws-old/config")
+    assert is_sensitive_path(".aws2/config")
+    assert is_sensitive_path(".kube2/config")
+    assert is_sensitive_path(".gnupg2/private-keys-v1.d/key")
+    assert is_sensitive_path(".circleci-old/config.yml")
+    assert is_sensitive_path(".husky2/pre-commit")
+    assert is_sensitive_path(".vein-old/state.json")
+    assert is_sensitive_path(".git2/config")
+    assert is_sensitive_path(".git-old/hooks/pre-commit")
+    // Underscore service account and direnv variants.
+    assert is_sensitive_path("service_account.json")
+    assert is_sensitive_path("service_account-prod.json")
+    assert is_sensitive_path(".envrc.local")
+    assert is_sensitive_path("config/.envrc.production")
+    // Forgejo/Woodpecker/Drone CI and GitLab YAML at any depth.
+    assert is_sensitive_path(".forgejo/workflows/ci.yml")
+    assert is_sensitive_path(".forgejo.bak/workflows/ci.yml")
+    assert is_sensitive_path(".forgejo/workflows.bak/ci.yml")
+    assert is_sensitive_path(".woodpecker.yml")
+    assert is_sensitive_path(".woodpecker.yaml")
+    assert is_sensitive_path(".drone.yml")
+    assert is_sensitive_path(".drone.yaml")
+    assert is_sensitive_path(".gitlab/templates/deploy.yml")
+    assert is_sensitive_path(".gitlab/a/b/c.yaml")
+    assert is_sensitive_path(".gitlab-old/templates/deploy.yml")
+    // auth.json at a real boundary still flags.
+    assert is_sensitive_path("auth.json.bak")
+    assert is_sensitive_path("my-auth.json")
+}
+
+test "paths: is_sensitive_path re-QA neighbours stay ordinary" {
+    // Compose is YAML-only: docs/code/generic names do not flag.
+    assert !is_sensitive_path("docs/compose.md")
+    assert !is_sensitive_path("src/compose.rs")
+    assert !is_sensitive_path("composer.yml")
+    assert !is_sensitive_path("my-compose.yml")
+    assert !is_sensitive_path("compose.json")
+    // Kubeconfig needs a boundary on both sides.
+    assert !is_sensitive_path("docs/kubeconfigs.md")
+    assert !is_sensitive_path("notkubeconfig")
+    // .git prefix neighbours and non-credential dir lookalikes.
+    assert !is_sensitive_path(".gitignore")
+    assert !is_sensitive_path(".github/ISSUE_TEMPLATE/bug.md")
+    assert !is_sensitive_path(".forgejofoo/workflows/ci.yml")
+    assert !is_sensitive_path(".gitlabfoo/templates/deploy.yml")
+    assert !is_sensitive_path(".dockerignore/config.json")
+    // CI lookalikes and non-YAML GitLab/Forgejo content.
+    assert !is_sensitive_path(".woodpecker.json")
+    assert !is_sensitive_path("drone.yml")
+    assert !is_sensitive_path(".gitlab/templates/readme.md")
+    assert !is_sensitive_path(".gitlab/issue_templates/bug.md")
+    assert !is_sensitive_path(".forgejo/README.md")
+    // oauth.json is not auth.json; FIDO public keys are public.
+    assert !is_sensitive_path("oauth.json")
+    assert !is_sensitive_path("id_ed25519_sk.pub")
+    assert !is_sensitive_path("id_ecdsa_sk.pub")
+    assert is_sensitive_path(".ssh/id_ed25519_sk.pub")
+}
+
+test "paths: is_sensitive_path re-QA round-3 neighbours flag" {
+    // Woodpecker primary location: YAML under .woodpecker/ and
+    // its dir variants, plus digit-alternate CI files.
+    assert is_sensitive_path(".woodpecker/ci.yml")
+    assert is_sensitive_path(".woodpecker/ci.yaml")
+    assert is_sensitive_path(".woodpecker/sub/ci.yml")
+    assert is_sensitive_path(".woodpecker-old/ci.yml")
+    assert is_sensitive_path(".woodpecker2/ci.yml")
+    assert is_sensitive_path(".woodpecker2.yml")
+    assert is_sensitive_path(".drone2.yml")
+    // Alternate workflows/actions dirs under the CI parents.
+    assert is_sensitive_path(".github/workflows2/ci.yml")
+    assert is_sensitive_path(".github/workflows-old/ci.yml")
+    assert is_sensitive_path(".github/actions2/setup.yml")
+    assert is_sensitive_path(".github/actions-old/setup.yml")
+    assert is_sensitive_path(".forgejo/workflows2/ci.yml")
+    assert is_sensitive_path(".forgejo/workflows-old/ci.yml")
+    assert is_sensitive_path(".forgejo/workflows2")
+    assert is_sensitive_path(".gitea/workflows-old/ci.yml")
+    assert is_sensitive_path(".gitea/actions2/setup.yml")
+    // Compose digit/underscore variants.
+    assert is_sensitive_path("docker-compose_prod.yml")
+    assert is_sensitive_path("compose2.yml")
+    assert is_sensitive_path("docker-compose2.yml")
+    assert is_sensitive_path("compose2.yaml")
+    // Service-account at a name boundary, not only as a prefix.
+    assert is_sensitive_path("my-service_account.json")
+    assert is_sensitive_path("my-service-account.json")
+    assert is_sensitive_path("config/my_service-account.json")
+    // .envrc dir variants.
+    assert is_sensitive_path(".envrc2")
+    assert is_sensitive_path(".envrc-old")
+    assert is_sensitive_path(".envrc2.local")
+}
+
+test "paths: is_sensitive_path re-QA round-3 neighbours stay ordinary" {
+    // Woodpecker: non-YAML content and lookalike dirs/files.
+    assert !is_sensitive_path(".woodpecker/readme.md")
+    assert !is_sensitive_path(".woodpecker/ci.json")
+    assert !is_sensitive_path(".woodpeckerfoo/ci.yml")
+    assert !is_sensitive_path(".woodpeckerfoo.yml")
+    assert !is_sensitive_path(".dronefoo.yml")
+    // Workflows/actions lookalikes and document files.
+    assert !is_sensitive_path(".github/workflowsfoo/ci.yml")
+    assert !is_sensitive_path(".github/actionsfoo/setup.yml")
+    assert !is_sensitive_path(".forgejo/workflowsfoo/ci.yml")
+    assert !is_sensitive_path(".github/actions.md")
+    assert !is_sensitive_path(".github/workflows-old.md")
+    // Compose lookalikes stay ordinary.
+    assert !is_sensitive_path("composer.yml")
+    assert !is_sensitive_path("my-compose.yml")
+    assert !is_sensitive_path("docs/compose.md")
+    assert !is_sensitive_path("composefoo.yml")
+    assert !is_sensitive_path("docker-composefoo.yml")
+    // No boundary, no service-account flag.
+    assert !is_sensitive_path("serviceaccount.json")
+    assert !is_sensitive_path("myservice-account.json")
+    // envrc without the leading dot is ordinary.
+    assert !is_sensitive_path("envrc.local")
+    assert !is_sensitive_path("envrc2")
+    assert !is_sensitive_path(".envrcfoo")
 }

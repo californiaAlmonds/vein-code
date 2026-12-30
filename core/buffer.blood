@@ -9,6 +9,7 @@ namespace vein.core
 
 priv struct BufSnap {
     lines: Vec<str>
+    revision: u64
     caret_line: u64
     caret_col: u64
     anchor_line: u64
@@ -26,7 +27,20 @@ pub struct Buffer {
     priv goal_col: u64 = 0
     priv undo_stack: Vec<BufSnap> = []
     priv redo_stack: Vec<BufSnap> = []
-    priv saved: str = ""
+    // Dirty tracking by revision, not text comparison: dirty() is
+    // called on every frame for every tab, and the old
+    // join-and-compare allocated the full buffer text per call.
+    // Every edit (buf_push_undo is the single gate) takes a fresh
+    // monotonic revision; snapshots carry their revision, so undo
+    // back to the saved state is clean again, and a new edit after
+    // undo can never reuse the saved revision. One deliberate
+    // semantic change: manually editing back to the exact saved
+    // text still reports dirty (changed since save), where the old
+    // text comparison reported clean. That is the safe direction
+    // for the quit/close guards, and Save clears it.
+    priv revision: u64 = 0
+    priv next_revision: u64 = 1
+    priv saved_revision: u64 = 0
 }
 
 /// Normalize CRLF and lone CR to LF.
@@ -88,6 +102,7 @@ priv fn buf_clamp_pos(lines: Vec<str>, line: u64, col: u64) -> (u64, u64) {
 priv fn buf_snapshot(b: Buffer) -> BufSnap {
     BufSnap {
         lines: b.lines.clone(),
+        revision: b.revision,
         caret_line: b.caret_line,
         caret_col: b.caret_col,
         anchor_line: b.anchor_line,
@@ -99,6 +114,11 @@ priv fn buf_snapshot(b: Buffer) -> BufSnap {
 /// Record pre-edit state for undo and invalidate redo.
 priv fn buf_push_undo(mut b: Buffer) {
     b.undo_stack.push(buf_snapshot(b))
+    // The mutation that follows is a new revision. next_revision
+    // never rewinds (it is not part of snapshots), so revisions
+    // are unique for the life of the buffer.
+    b.revision = b.next_revision
+    b.next_revision += 1
     if b.undo_stack.len() > 200 {
         b.undo_stack.drop_front(b.undo_stack.len() - 200)
     }
@@ -112,6 +132,7 @@ priv fn buf_restore(mut b: Buffer, move snap: BufSnap) {
     b.anchor_col = snap.anchor_col
     b.has_anchor = snap.has_anchor
     b.goal_col = snap.caret_col
+    b.revision = snap.revision
     b.lines = move snap.lines
 }
 
@@ -182,7 +203,7 @@ priv fn buf_apply_move(mut b: Buffer, line: u64, col: u64, extend: bool, update_
 /// text is the initial saved state).
 pub fn Buffer.from_text(move text: str) -> Buffer {
     let normalized: str = buf_normalize(text)
-    Buffer { lines: buf_split(normalized), saved: move normalized }
+    Buffer { lines: buf_split(normalized) }
 }
 
 /// Full text, lines joined with "\n" (trailing newline preserved).
@@ -459,13 +480,15 @@ pub fn Buffer.redo(mut b: Buffer) -> bool {
     true
 }
 
-/// True when the text differs from the last saved state.
-pub fn Buffer.dirty(b: Buffer) -> bool { b.text() != b.saved }
+/// True when the buffer changed since the last saved state.
+/// O(1) revision check (see the revision fields); undoing back
+/// to the saved revision reports clean, manually retyping the
+/// saved text does not.
+pub fn Buffer.dirty(b: Buffer) -> bool { b.revision != b.saved_revision }
 
-/// Mark the current text as saved.
+/// Mark the current state as saved.
 pub fn Buffer.mark_saved(mut b: Buffer) {
-    let current: str = b.text()
-    b.saved = move current
+    b.saved_revision = b.revision
 }
 
 /// All non-overlapping occurrences of `needle` as (line, byte-column),
@@ -860,4 +883,46 @@ test "buffer: toggle_comment comments, uncomments, one undo step" {
     buf2.toggle_comment("//")
     assert buf2.text() == "   \n"
     assert !buf2.undo()
+}
+
+
+
+
+test "buffer: dirty revision semantics (undo clean, retype stays dirty)" {
+    let b = Buffer.from_text("x\n")
+    assert !b.dirty()
+    b.set_caret(0, 1, false)
+    b.insert("y")
+    assert b.dirty()
+    // Manually deleting back to the saved text: changed since
+    // save, still dirty (safe direction for quit/close guards).
+    b.backspace()
+    assert b.text() == "x\n"
+    assert b.dirty()
+    // Undo twice returns to the saved revision: clean.
+    assert b.undo()
+    assert b.dirty()
+    assert b.undo()
+    assert !b.dirty()
+    // Redo away and back.
+    assert b.redo()
+    assert b.dirty()
+    assert b.undo()
+    assert !b.dirty()
+    // A fresh edit after undo never reuses the saved revision,
+    // even when it reproduces the saved text exactly.
+    b.insert("y")
+    b.backspace()
+    assert b.text() == "x\n"
+    assert b.dirty()
+    b.mark_saved()
+    assert !b.dirty()
+    // No-op edits do not dirty a clean buffer.
+    let c = Buffer.from_text("a")
+    c.backspace()
+    assert !c.dirty()
+    assert c.replace_all("zzz", "q") == 0
+    assert !c.dirty()
+    c.insert("")
+    assert !c.dirty()
 }

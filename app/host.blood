@@ -22,6 +22,14 @@
 ///   write_file execute exactly what the caller passes, and callers must
 ///   only pass user-typed input or a proposal the user explicitly
 ///   approved/applied in the UI.
+/// - Child processes (run panel / approved commands, git, agent curl)
+///   inherit ONLY an allowlisted environment (child_env_allowed):
+///   PATH/HOME/locale/temp basics, never VEIN_AGENT_* or any other
+///   secret-bearing variable from Vein's own environment. The BYOK
+///   key therefore cannot leak to a command the agent proposed and
+///   the user approved, nor to git/curl children. A user who wants a
+///   variable in a run-panel command sets it in the command itself
+///   (`FOO=bar make`), which is their explicit choice.
 /// - The agent API key never appears in argv, logs, or error strings.
 ///   agent_ask passes it to curl through a config file in the OS temp
 ///   directory (deleted immediately after the call); see agent_ask.
@@ -118,7 +126,18 @@ pub fn write_file(root: str, rel: str, text: str) -> bool needs { std.sys.Fs } {
     // inside the workspace (a dangling symlink to outside is refused
     // too; write_atomic would rename over the link, but refuse anyway).
     if !host_resolved_within(root, abs) { return false }
-    try { std.sys.Fs.write_atomic(abs, text)?; true } catch { _ => false }
+    // Fs.write (save_atomic): sibling temp + fsync + atomic rename,
+    // preserving an existing file's 0777 mode bits (executable
+    // scripts stay executable); new files get 0600 masked by umask.
+    try { std.sys.Fs.write(abs, std.bytes.of_str(text))?; true } catch { _ => false }
+}
+
+/// Per-send nonce for untrusted-data prompt delimiters. Derived
+/// from the OS temp seed (pid + nonce), so file content written
+/// before this send cannot know it and forge the delimiter.
+pub fn prompt_nonce() -> str needs { std.sys.Fs } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("vein-prompt")
+    "p${pid}n${nonce}"
 }
 
 /// True when the RESOLVED target of workspace-relative `rel` is a
@@ -180,7 +199,7 @@ pub fn resolved_is_sensitive(root: str, rel: str) -> bool needs { std.sys.Fs } {
 /// Run a shell command line in the workspace root: `sh -c` on Unix,
 /// `cmd /C` on Windows (detected via std.path.host_flavor()), with the
 /// default RUN_TIMEOUT_SECS budget. See run_command_with_timeout.
-pub fn run_command(root: str, cmdline: str) -> (i64, str) needs { std.sys.Process } {
+pub fn run_command(root: str, cmdline: str) -> (i64, str) needs { std.sys.Process, std.sys.Env } {
     run_command_with_timeout(root, cmdline, RUN_TIMEOUT_SECS)
 }
 
@@ -205,14 +224,14 @@ pub fn run_command_with_timeout(
     root: str,
     cmdline: str,
     timeout_secs: u64,
-) -> (i64, str) needs { std.sys.Process } {
+) -> (i64, str) needs { std.sys.Process, std.sys.Env } {
     let windows = std.path.host_flavor() == std.path.PathFlavor.Windows
     let prog = if windows { "cmd" } else { "sh" }
     let flag = if windows { "/C" } else { "-c" }
     // Clamp before the ns multiply so a huge budget cannot wrap.
     let budget_secs = if timeout_secs > 86400 { 86400 } else { timeout_secs }
     let (code, stdout, stderr) = host_run(
-        prog, [flag, cmdline.clone()], root, budget_secs * 1000000000)
+        prog, [flag, cmdline.clone()], root, budget_secs * 1000000000, [])
     if code == -2 {
         return (-2, "[timed out after ${budget_secs}s — command killed; output before the kill is not shown]")
     }
@@ -303,9 +322,9 @@ pub fn git_empty_tree(object_format: str) -> str {
 /// exist and in-tree attributes are read as usual. The trust gate
 /// is the control for both — only open the GIT panel in a
 /// workspace you trust.
-priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process } {
+priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } {
     let args: Vec<str> = ["-C", root.clone()]
-    let (vcode, version, _) = host_run("git", ["--version"], "", HOST_GIT_TIMEOUT_NS)
+    let (vcode, version, _) = host_run("git", ["--version"], "", HOST_GIT_TIMEOUT_NS, host_git_env())
     if vcode == 0 && git_version_supports_attr_source(version) {
         // Object-format probe: reads repo config only, selects no
         // attributes and runs no repo program (fsmonitor off).
@@ -315,6 +334,7 @@ priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process } {
              "rev-parse", "--show-object-format"],
             root,
             HOST_GIT_TIMEOUT_NS,
+            host_git_env(),
         )
         let empty_tree = if fcode == 0 {
             git_empty_tree(format)
@@ -339,13 +359,13 @@ priv fn host_git_prefix(root: str) -> Vec<str> needs { std.sys.Process } {
 /// the branch header). "" if git is missing or root is not a repo.
 /// Only called after the user's explicit GIT-panel action (trust
 /// gate in main.blood); hardened per host_git_prefix.
-pub fn git_status(root: str) -> str needs { std.sys.Process } {
+pub fn git_status(root: str) -> str needs { std.sys.Process, std.sys.Env } {
     let args = host_git_prefix(root)
     args.push("status")
     args.push("--porcelain=v1")
     args.push("--branch")
     args.push("--ignore-submodules=all")
-    let (code, stdout, _) = host_run("git", args, root, HOST_GIT_TIMEOUT_NS)
+    let (code, stdout, _) = host_run("git", args, root, HOST_GIT_TIMEOUT_NS, host_git_env())
     if code != 0 { return "" }
     host_cap(stdout, HOST_OUTPUT_CAP)
 }
@@ -355,7 +375,7 @@ pub fn git_status(root: str) -> str needs { std.sys.Process } {
 /// Explicit user action only; hardened per host_git_prefix, plus
 /// `--no-ext-diff --no-textconv` so repo-configured external diff
 /// drivers and textconv filters never execute for a preview.
-pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process } {
+pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process, std.sys.Env } {
     if !rel.is_empty() && vein.core.join_rel(root, rel) is .None {
         return ""
     }
@@ -367,7 +387,7 @@ pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process } {
     args.push("--ignore-submodules=all")
     args.push("--")
     if !rel.is_empty() { args.push(rel.clone()) }
-    let (code, stdout, _) = host_run("git", args, root, HOST_GIT_TIMEOUT_NS)
+    let (code, stdout, _) = host_run("git", args, root, HOST_GIT_TIMEOUT_NS, host_git_env())
     if code != 0 { return "" }
     host_cap(stdout, HOST_DIFF_CAP)
 }
@@ -440,6 +460,17 @@ pub fn agent_ask(
     system: str,
     user: str,
 ) -> vein.core.AgentReply needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    agent_ask_with_history(c, system, [], user)
+}
+
+/// agent_ask with bounded multi-turn history (vein.core.ChatTurn:
+/// prior asks + reply prose only, never prior file context).
+pub fn agent_ask_with_history(
+    c: vein.core.AgentConfig,
+    system: str,
+    history: Vec<vein.core.ChatTurn>,
+    user: str,
+) -> vein.core.AgentReply needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if !vein.core.config_ready(c) {
         return vein.core.AgentReply {
             ok: false,
@@ -453,7 +484,7 @@ pub fn agent_ask(
     }
     let base = host_trim_trailing_slash(c.base_url.trim())
     let url = "$base/chat/completions"
-    let body = vein.core.build_request(c, system, user)
+    let body = vein.core.build_request_with_history(c, system, history, user)
     let proto = if host_lower_ascii(base).starts_with("https://") { "=https" } else { "=http" }
 
     let tmp = std.sys.temp_dir()
@@ -496,7 +527,7 @@ pub fn agent_ask(
         "--",
         url,
     ]
-    let (code, stdout, _) = host_run("curl", args, "", HOST_AGENT_TIMEOUT_NS)
+    let (code, stdout, _) = host_run("curl", args, "", HOST_AGENT_TIMEOUT_NS, [])
     std.sys.Fs.remove(body_path) ?? ()
     std.sys.Fs.remove(cfg_path) ?? ()
     if code == 63 || stdout.len() > 4194304 {
@@ -781,16 +812,24 @@ priv fn host_norm(p: str) -> str {
 /// -2 = timeout_ns budget expired and the child was killed (captured
 /// output is discarded by the runtime on timeout), 128+signal =
 /// killed by signal. `cwd` "" means inherit; timeout_ns 0 = no budget.
+/// `extra_env` is "NAME=value" entries pinned by the caller (they win
+/// over any same-named allowlisted variable); everything else in the
+/// child environment comes from the child_env_allowed allowlist.
 priv fn host_run(
     prog: str,
     args: Vec<str>,
     cwd: str,
     timeout_ns: u64,
-) -> (i64, str, str) needs { std.sys.Process } {
+    extra_env: Vec<str>,
+) -> (i64, str, str) needs { std.sys.Process, std.sys.Env } {
     let cmd = std.sys.command(prog)
     cmd.args = args.clone()
     cmd.cwd = cwd.clone()
     cmd.timeout_ns = timeout_ns
+    // Exact replacement environment, NOT inheritance: only the
+    // allowlist (plus caller extras like git's prompt/pager pins)
+    // crosses into the child. See child_env_allowed.
+    cmd.env = .Some(host_child_env(extra_env))
     let ran = try { std.sys.Process.run_status(cmd)? } catch {
         e => return (if e.kind is .TimedOut { -2 } else { -1 }, "", "")
     }
@@ -800,6 +839,92 @@ priv fn host_run(
         .Unknown => -1
     }
     (code, ran.stdout, ran.stderr)
+}
+
+/// True when environment variable `name` may cross into a child
+/// process. Allowlist, not denylist: anything not named here —
+/// VEIN_AGENT_API_KEY and every other *_KEY/*_TOKEN/*_SECRET, GIT_*
+/// (GIT_DIR/GIT_CONFIG_* could redirect git), proxy variables
+/// (http_proxy & friends could redirect the agent curl), loader
+/// hooks (LD_PRELOAD, DYLD_*) — stays in Vein's own environment.
+/// Matching is ASCII case-insensitive because Windows environment
+/// names are. Locale variables are named individually, not by
+/// LC_ prefix: a prefix would let any LC_-named secret cross.
+pub fn child_env_allowed(name: str) -> bool {
+    let upper = host_upper_ascii(name)
+    for allowed in [
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG",
+        "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC", "LC_TIME",
+        "LC_COLLATE", "LC_MONETARY", "LC_PAPER", "LC_NAME",
+        "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT",
+        "LC_IDENTIFICATION",
+        "TZ", "TMPDIR", "TEMP", "TMP", "DISPLAY", "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        // Windows basics a shell/git/curl child needs to start at all.
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "APPDATA",
+        "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+        "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+    ] {
+        if upper == allowed { return true }
+    }
+    false
+}
+
+/// ASCII-uppercase copy (non-ASCII bytes pass through).
+priv fn host_upper_ascii(s: str) -> str {
+    let out: str = ""
+    let upper: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' {
+            let k = (b - 'a').to_u64()
+            out.push(upper[k..k + 1])
+            i += 1
+        } else if b < 128 {
+            out.push(s[i..i + 1])
+            i += 1
+        } else {
+            let j: u64 = i + 1
+            while j < s.len() && !s.is_char_boundary(j) { j += 1 }
+            out.push(s[i..j])
+            i = j
+        }
+    }
+    out
+}
+
+/// The exact child environment: allowlisted variables copied from
+/// Vein's environment (original name casing preserved), with caller
+/// `extra` "NAME=value" pins winning over same-named variables and
+/// appended last. Duplicates in the parent environment collapse to
+/// the first occurrence.
+priv fn host_child_env(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    for pin in extra {
+        let eq = pin.find("=") ?? pin.len()
+        if eq < pin.len() { seen.push(host_upper_ascii(pin[0..eq])) }
+    }
+    for (name, value) in std.sys.Env.vars() {
+        if !child_env_allowed(name) { continue }
+        let folded = host_upper_ascii(name)
+        let dup = false
+        for prev in seen { if prev == folded { dup = true } }
+        if dup { continue }
+        seen.push(folded)
+        out.push("${name}=${value}")
+    }
+    for pin in extra { out.push(pin.clone()) }
+    out
+}
+
+/// Environment pins for every git child: never prompt for credentials
+/// on a terminal Vein does not have (a credential prompt would hang
+/// until the deadline), and never page. These are Vein's pins, not
+/// inherited GIT_* — inherited GIT_DIR/GIT_CONFIG_* stay scrubbed.
+priv fn host_git_env() -> Vec<str> {
+    ["GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat"]
 }
 
 priv fn host_cap(text: str, cap: u64) -> str {

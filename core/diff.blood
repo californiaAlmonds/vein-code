@@ -156,7 +156,7 @@ priv fn diff_range(start0: u64, count: u64) -> str {
 pub fn unified_diff(old: str, new: str, path: str) -> str {
     if diff_normalize(old) == diff_normalize(new) { return "" }
     let prep: DiffPrep = diff_prepare(old, new)
-    let label: str = if path.len == 0 { "file" } else { path.clone() }
+    let label: str = sanitize_display(if path.len == 0 { "file" } else { path.clone() })
     let out: str = ""
     out.push("--- a/")
     out.push(label)
@@ -203,15 +203,17 @@ pub fn unified_diff(old: str, new: str, path: str) -> str {
         out.push(" @@\n")
         for k in hs..he {
             let op: DiffOp = prep.ops[k]
+            // Display-sanitize every line: bidi/control escapes
+            // stay visible, so the preview cannot spoof the edit.
             if op.kind == 0 {
                 out.push(" ")
-                out.push(prep.old_lines[op.oi])
+                out.push(sanitize_display(prep.old_lines[op.oi]))
             } else if op.kind == 1 {
                 out.push("-")
-                out.push(prep.old_lines[op.oi])
+                out.push(sanitize_display(prep.old_lines[op.oi]))
             } else {
                 out.push("+")
-                out.push(prep.new_lines[op.ni])
+                out.push(sanitize_display(prep.new_lines[op.ni]))
             }
             out.push("\n")
             let old_marker: bool = op.kind != 2 && prep.old_lines.len() > 0
@@ -329,4 +331,10 @@ test "diff: apply_proposed guard" {
     let noop: PatchResult = apply_proposed("same\n", "same\n")
     assert noop.ok
     assert noop.text == "same\n"
+}
+
+test "diff: bidi controls are escaped in preview" {
+    let d: str = unified_diff("a\n", "a\u{202E}evil\n", "f\u{202E}.txt")
+    assert d.contains("\\u{202E}")
+    assert !d.contains("\u{202E}")
 }
