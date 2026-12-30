@@ -499,16 +499,6 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
     b.saved_revision = b.revision
 }
 
-/// All non-overlapping occurrences of `needle` as (line, byte-column),
-/// case-sensitive. Empty needle matches nothing. A needle containing "\n"
-/// matches across lines and reports its starting position.
-/// Toggle line comments over the selection (or the caret line when
-/// nothing is selected). `prefix` is the comment token ("//", "#").
-/// If every non-blank line in range is already commented (token after
-/// the indent), the token — plus one following space — is removed;
-/// otherwise `prefix + " "` is inserted at each non-blank line's
-/// first non-space column. Blank lines are skipped both ways. One
-/// undo step; caret/selection lines are preserved (columns clamped).
 /// Inclusive line range a line-wise op acts on: the selection's
 /// lines, or the caret line when nothing is selected. A selection
 /// ending at column 0 does not touch that final line.
@@ -522,24 +512,90 @@ priv fn buf_line_range(b: Buffer) -> (u64, u64) {
     }
 }
 
-pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) {
-    if prefix.is_empty() { return }
+/// True when line `i` takes part in a toggle over [first, last]:
+/// in range, non-blank, and not a shebang line (line 0 starting
+/// "#!" is never commented or uncommented — it must stay the
+/// first bytes of the file for the kernel/interpreter). A UTF-8
+/// BOM on line 0 is likewise left alone: the loader does not
+/// strip it, and inserting a token before it (or between it and
+/// a shebang) would corrupt both, so that line simply does not
+/// toggle.
+priv fn buf_comment_eligible(b: Buffer, i: u64, first: u64, last: u64) -> bool {
+    if i < first || i > last { return false }
+    if i == 0 && (b.lines[0].starts_with("#!")
+        || b.lines[0].starts_with("\u{feff}")) { return false }
+    buf_indent_of(b.lines[i]) < b.lines[i].len
+}
+
+/// Adjusted column for a caret/anchor endpoint at (line, col)
+/// after a toggle, computed against the pre-edit text. Commenting
+/// inserts `prefix + " "` at `min_indent` on every eligible line,
+/// so an endpoint at/past that column on such a line shifts right
+/// by the inserted width (it stays on the same character);
+/// endpoints inside the indent, on blank lines, on the shebang
+/// line, or on the excluded column-0 selection-end line stay put.
+/// Uncommenting removes the token (plus one following space) at
+/// each line's own indent: endpoints past the removal shift left
+/// by its width, endpoints inside it clamp to the indent.
+priv fn buf_comment_adjust(
+    b: Buffer, line: u64, col: u64, first: u64, last: u64,
+    uncomment: bool, min_indent: u64, prefix: str,
+) -> u64 {
+    if !buf_comment_eligible(b, line, first, last) { return col }
+    if !uncomment {
+        if col >= min_indent { col + prefix.len + 1 } else { col }
+    } else {
+        let text = b.lines[line]
+        let indent = buf_indent_of(text)
+        let width = prefix.len
+            + (if text[indent + prefix.len..text.len].starts_with(" ") { 1 } else { 0 })
+        if col <= indent { col }
+        else if col < indent + width { indent }
+        else { col - width }
+    }
+}
+
+/// Toggle line comments over the selection (or the caret line when
+/// nothing is selected; a selection ending at column 0 excludes
+/// that final line). `prefix` is the comment token ("//", "#",
+/// "--", ";", "%" — see line_comment_prefix in comment.blood);
+/// an empty prefix is a clean no-op. If every non-blank eligible
+/// line is already commented (token after the indent), the token
+/// plus one following space is removed from each; otherwise
+/// `prefix + " "` is inserted at the minimum indent column of
+/// the eligible lines (VS Code style, so tokens align), blank
+/// lines untouched. Tabs count as single indent bytes, like every
+/// other column here; CRLF was normalized to LF at load, so no
+/// line carries a "\r". A shebang first line is skipped entirely.
+/// One undo step; caret/selection shift with the edit (see
+/// buf_comment_adjust). Returns false — recording no undo step
+/// and not dirtying — when nothing was eligible (empty prefix,
+/// blank lines only, or only the shebang line in range).
+pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) -> bool {
+    if prefix.is_empty() { return false }
     let (first, last) = buf_line_range(b)
     let all_commented = true
     let any_content = false
+    let min_indent: u64 = 0
     for i in first..last + 1 {
+        if !buf_comment_eligible(b, i, first, last) { continue }
         let line = b.lines[i]
         let indent = buf_indent_of(line)
-        if indent >= line.len { continue }
+        if !any_content || indent < min_indent { min_indent = indent }
         any_content = true
         if !line[indent..line.len].starts_with(prefix) { all_commented = false }
     }
-    if !any_content { return }
+    if !any_content { return false }
+    // Endpoint columns against the pre-edit text.
+    let new_caret_col = buf_comment_adjust(
+        b, b.caret_line, b.caret_col, first, last, all_commented, min_indent, prefix)
+    let new_anchor_col = buf_comment_adjust(
+        b, b.anchor_line, b.anchor_col, first, last, all_commented, min_indent, prefix)
     buf_push_undo(mut b)
     for i in first..last + 1 {
+        if !buf_comment_eligible(b, i, first, last) { continue }
         let line = b.lines[i].clone()
         let indent = buf_indent_of(line)
-        if indent >= line.len { continue }
         if all_commented {
             let rest = line[indent + prefix.len..line.len].clone()
             let rest = if rest.starts_with(" ") { rest[1..rest.len].clone() } else { rest }
@@ -547,23 +603,19 @@ pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) {
             out.push(rest)
             b.lines[i] = move out
         } else {
-            let out = line[0..indent].clone()
+            // Insert at the shared minimum indent, not each
+            // line's own indent, so the tokens align in a column.
+            let out = line[0..min_indent].clone()
             out.push(prefix)
             out.push(" ")
-            out.push(line[indent..line.len])
+            out.push(line[min_indent..line.len])
             b.lines[i] = move out
         }
     }
-    // Keep caret/anchor on their lines, clamped to the new lengths.
-    let caret = buf_clamp_pos(b.lines, b.caret_line, b.caret_col)
-    b.caret_line = caret.0
-    b.caret_col = caret.1
-    if b.has_anchor {
-        let anchor = buf_clamp_pos(b.lines, b.anchor_line, b.anchor_col)
-        b.anchor_line = anchor.0
-        b.anchor_col = anchor.1
-    }
+    b.caret_col = new_caret_col
+    if b.has_anchor { b.anchor_col = new_anchor_col }
     b.goal_col = b.caret_col
+    true
 }
 
 /// Duplicate the selected lines (or the caret line) directly below
@@ -638,6 +690,9 @@ priv fn buf_indent_of(line: str) -> u64 {
     i
 }
 
+/// All non-overlapping occurrences of `needle` as (line, byte-column),
+/// case-sensitive. Empty needle matches nothing. A needle containing "\n"
+/// matches across lines and reports its starting position.
 pub fn Buffer.find_all(b: Buffer, needle: str) -> Vec<(u64, u64)> {
     let hits: Vec<(u64, u64)> = []
     if needle.len == 0 { return hits }
@@ -931,41 +986,159 @@ test "buffer: unicode caret never splits a character" {
 test "buffer: toggle_comment comments, uncomments, one undo step" {
     let buf = Buffer.from_text("let x = 1\n    let y = 2\n\nlet z = 3\n")
     buf.set_caret(0, 3, false)
-    buf.toggle_comment("//")
+    assert buf.toggle_comment("//")
     assert buf.text() == "// let x = 1\n    let y = 2\n\nlet z = 3\n"
-    buf.toggle_comment("//")
+    // Caret shifts with the inserted token, staying on its char.
+    assert buf.caret().0 == 0 && buf.caret().1 == 6
+    assert buf.toggle_comment("//")
     assert buf.text() == "let x = 1\n    let y = 2\n\nlet z = 3\n"
+    assert buf.caret().1 == 3
     // Selection over lines 0-2 (ending at col 0 of line 3): blank
-    // line skipped, indent preserved.
+    // line skipped, tokens align at the minimum indent (0), so
+    // the indented line keeps its indent after the token.
     buf.set_caret(0, 0, false)
     buf.set_caret(3, 0, true)
-    buf.toggle_comment("#")
-    assert buf.text() == "# let x = 1\n    # let y = 2\n\nlet z = 3\n"
+    assert buf.toggle_comment("#")
+    assert buf.text() == "# let x = 1\n#     let y = 2\n\nlet z = 3\n"
     // One undo restores the whole toggle.
     assert buf.undo()
     assert buf.text() == "let x = 1\n    let y = 2\n\nlet z = 3\n"
     assert buf.redo()
-    // Fully-commented range uncomments.
+    // Fully-commented range uncomments back to the original text.
     buf.set_caret(0, 0, false)
     buf.set_caret(1, 13, true)
-    buf.toggle_comment("#")
+    assert buf.toggle_comment("#")
     assert buf.text() == "let x = 1\n    let y = 2\n\nlet z = 3\n"
     // Mixed range (one commented, one not) comments everything.
     buf.set_caret(0, 0, false)
-    buf.toggle_comment("#")
+    assert buf.toggle_comment("#")
     buf.set_caret(0, 0, false)
     buf.set_caret(1, 13, true)
-    buf.toggle_comment("#")
-    assert buf.text() == "# # let x = 1\n    # let y = 2\n\nlet z = 3\n"
-    // Blank-only line is a no-op (no undo entry).
+    assert buf.toggle_comment("#")
+    assert buf.text() == "# # let x = 1\n#     let y = 2\n\nlet z = 3\n"
+    // Blank-only line is a no-op (no undo entry, not dirty).
     let buf2 = Buffer.from_text("   \n")
-    buf2.toggle_comment("//")
+    assert !buf2.toggle_comment("//")
     assert buf2.text() == "   \n"
     assert !buf2.undo()
+    assert !buf2.dirty()
+    // Empty prefix (unknown file type) is a clean no-op.
+    let buf3 = Buffer.from_text("x = 1\n")
+    assert !buf3.toggle_comment("")
+    assert buf3.text() == "x = 1\n"
+    assert !buf3.dirty() && !buf3.undo()
 }
 
+test "buffer: toggle_comment min-indent alignment, tabs, caret shift" {
+    // Tokens align at the minimum indent; blank lines untouched;
+    // final line without a trailing newline works; one undo step
+    // and dirty tracking follow the revision.
+    let buf = Buffer.from_text("    a\n        b\n\n    c")
+    buf.select_all()
+    assert buf.toggle_comment("//")
+    assert buf.text() == "    // a\n    //     b\n\n    // c"
+    assert buf.dirty()
+    // Anchor inside the shared indent stays; caret past the
+    // insertion column shifts by the token width ("// ").
+    let sel = buf.selection() ?? ((0u64, 0u64), (0u64, 0u64))
+    assert sel.0.0 == 0 && sel.0.1 == 0
+    assert sel.1.0 == 3 && sel.1.1 == 8
+    // Toggling again restores the exact original text/columns.
+    assert buf.toggle_comment("//")
+    assert buf.text() == "    a\n        b\n\n    c"
+    assert buf.caret().0 == 3 && buf.caret().1 == 5
+    assert buf.undo()
+    assert buf.text() == "    // a\n    //     b\n\n    // c"
+    assert buf.undo()
+    assert buf.text() == "    a\n        b\n\n    c"
+    assert !buf.dirty()
+    // Tabs count as single indent bytes for the minimum column.
+    let tabs = Buffer.from_text("\ta\n\t\tb\n")
+    tabs.set_caret(0, 0, false)
+    tabs.set_caret(2, 0, true)
+    assert tabs.toggle_comment("#")
+    assert tabs.text() == "\t# a\n\t# \tb\n"
+    assert tabs.toggle_comment("#")
+    assert tabs.text() == "\ta\n\t\tb\n"
+    // Caret at column 0 shifts past the token; a caret inside
+    // the indent (before the insertion column) stays put.
+    let one = Buffer.from_text("x")
+    assert one.toggle_comment("//")
+    assert one.text() == "// x"
+    assert one.caret().1 == 3
+    let ind = Buffer.from_text("    x")
+    ind.set_caret(0, 2, false)
+    assert ind.toggle_comment("//")
+    assert ind.text() == "    // x"
+    assert ind.caret().1 == 2
+    assert ind.toggle_comment("//")
+    assert ind.text() == "    x"
+    assert ind.caret().1 == 2
+}
 
-
+test "buffer: toggle_comment shebang, col-0 end, uncomment widths" {
+    // A shebang first line is skipped when commenting...
+    let sh = Buffer.from_text("#!/bin/sh\necho hi\necho yo\n")
+    sh.select_all()
+    assert sh.toggle_comment("#")
+    assert sh.text() == "#!/bin/sh\n# echo hi\n# echo yo\n"
+    // ...and when uncommenting (it must not lose its "#").
+    assert sh.toggle_comment("#")
+    assert sh.text() == "#!/bin/sh\necho hi\necho yo\n"
+    let sh2 = Buffer.from_text("#!/bin/sh\n# echo hi\n")
+    sh2.select_all()
+    assert sh2.toggle_comment("#")
+    assert sh2.text() == "#!/bin/sh\necho hi\n"
+    // Shebang as the only touched line: clean no-op.
+    let only = Buffer.from_text("#!/usr/bin/env node\nlet x = 1\n")
+    assert !only.toggle_comment("//")
+    assert only.text() == "#!/usr/bin/env node\nlet x = 1\n"
+    assert !only.dirty() && !only.undo()
+    // Selection ending at column 0 excludes that line, and its
+    // endpoint does not shift; the start endpoint does.
+    let buf = Buffer.from_text("a\nb\nc\n")
+    buf.set_caret(0, 0, false)
+    buf.set_caret(2, 0, true)
+    assert buf.toggle_comment("//")
+    assert buf.text() == "// a\n// b\nc\n"
+    assert buf.caret().0 == 2 && buf.caret().1 == 0
+    let sel = buf.selection() ?? ((0u64, 0u64), (0u64, 0u64))
+    assert sel.0.0 == 0 && sel.0.1 == 3
+    assert sel.1.0 == 2 && sel.1.1 == 0
+    // Uncomment removes the token plus ONE following space when
+    // present, and works without the space too.
+    let nospace = Buffer.from_text("//x\n  //y\n//  z")
+    nospace.select_all()
+    assert nospace.toggle_comment("//")
+    assert nospace.text() == "x\n  y\n z"
+    // Caret inside the removed token/space clamps to the indent;
+    // past it, it shifts left by the removed width.
+    let clamp = Buffer.from_text("// x")
+    clamp.set_caret(0, 1, false)
+    assert clamp.toggle_comment("//")
+    assert clamp.text() == "x"
+    assert clamp.caret().1 == 0
+    let past = Buffer.from_text("// x")
+    past.set_caret(0, 4, false)
+    assert past.toggle_comment("//")
+    assert past.caret().1 == 1
+    // A BOM first line (incl. BOM + shebang) is never touched;
+    // the rest of the selection still toggles.
+    let bom = Buffer.from_text("\u{feff}#!/bin/sh\necho hi\n")
+    bom.select_all()
+    assert bom.toggle_comment("#")
+    assert bom.text() == "\u{feff}#!/bin/sh\n# echo hi\n"
+    let bom_only = Buffer.from_text("\u{feff}x = 1\n")
+    assert !bom_only.toggle_comment("#")
+    assert bom_only.text() == "\u{feff}x = 1\n"
+    assert !bom_only.dirty() && !bom_only.undo()
+    // CRLF input was normalized at load, so toggling never sees
+    // or produces a stray carriage return.
+    let crlf = Buffer.from_text("a\r\nb\r\n")
+    crlf.select_all()
+    assert crlf.toggle_comment("//")
+    assert crlf.text() == "// a\n// b\n"
+}
 
 test "buffer: duplicate_lines copies caret line and selection, one undo" {
     let buf = Buffer.from_text("one\ntwo\nthree\n")

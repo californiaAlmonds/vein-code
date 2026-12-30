@@ -1107,11 +1107,21 @@ test "main: tab labels disambiguate duplicates, find grammar, git paths" {
     assert comment_prefix("a.blood") == "//"
     assert comment_prefix("a.rs") == "//"
     assert comment_prefix("a.sql") == "--"
+    assert comment_prefix("a.lua") == "--"
+    assert comment_prefix("a.hs") == "--"
+    assert comment_prefix("a.lisp") == ";"
+    assert comment_prefix("a.ini") == ";"
+    assert comment_prefix("a.tex") == "%"
+    assert comment_prefix("a.erl") == "%"
+    assert comment_prefix("a.jsonc") == "//"
     assert comment_prefix("Dockerfile") == "#"
     assert comment_prefix(".gitignore") == "#"
     // Unknown syntax: no-op token, never a guessed "//".
     assert comment_prefix("a.json") == ""
     assert comment_prefix("a.css") == ""
+    assert comment_prefix("a.html") == ""
+    assert comment_prefix("a.xml") == ""
+    assert comment_prefix("a.md") == ""
     assert comment_prefix("a.txt") == ""
     assert comment_prefix("LICENSE") == ""
     // Deeper duplicate: parent alone collides, grow the suffix.
@@ -1706,5 +1716,71 @@ test "main: duplicate and move lines via handle, guards, no stacking" {
         let _ = handle(mut s, .ToggleHelp, move c18)
         assert !s.show_help
         maintest_render(s)
+    }
+}
+
+test "main: toggle comment palette entry, guards, no-op status" {
+    provide { std.sys.Host } {
+        // The command palette offers it beside duplicate/move.
+        let found = false
+        for name in palette_commands_list() {
+            if name == "Toggle line comment" { found = true }
+        }
+        assert found
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.py",
+            buf: vein.core.Buffer.from_text("x = 1\n"),
+        })
+        // Behind any overlay/bar/confirm the chord refuses,
+        // exactly like duplicate/move lines.
+        for guard in 0..7 {
+            s.palette_open = guard == 0
+            s.show_help = guard == 1
+            s.goto_open = guard == 2
+            s.find_open = guard == 3
+            s.search_open = guard == 4
+            s.quit_confirm = guard == 5
+            s.confirm_close = if guard == 6 { 0 } else { -1 }
+            let cmds = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ToggleComment, move cmds)
+            assert s.tabs[0].buf.text() == "x = 1\n"
+            assert s.status.contains("close the current panel")
+        }
+        s.palette_open = false
+        s.show_help = false
+        s.goto_open = false
+        s.find_open = false
+        s.search_open = false
+        s.quit_confirm = false
+        s.confirm_close = -1
+        // Clear of guards it toggles and reports.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleComment, move cmds)
+        assert s.tabs[0].buf.text() == "# x = 1\n"
+        assert s.status == "Toggled line comment"
+        // Unknown line-comment syntax: clean no-op with a note,
+        // buffer untouched and not dirtied.
+        s.tabs.push(Tab {
+            path: "page.html",
+            buf: vein.core.Buffer.from_text("<p>hi</p>\n"),
+        })
+        s.active = 1
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleComment, move cmds2)
+        assert s.tabs[1].buf.text() == "<p>hi</p>\n"
+        assert !s.tabs[1].buf.dirty()
+        assert s.status.contains("No line-comment syntax known")
+        // Shebang-only caret line: no-op with a note.
+        s.tabs.push(Tab {
+            path: "run.sh",
+            buf: vein.core.Buffer.from_text("#!/bin/sh\necho hi\n"),
+        })
+        s.active = 2
+        let cmds3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleComment, move cmds3)
+        assert s.tabs[2].buf.text() == "#!/bin/sh\necho hi\n"
+        assert !s.tabs[2].buf.dirty()
+        assert s.status.contains("Nothing to comment")
     }
 }

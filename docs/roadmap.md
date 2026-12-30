@@ -103,7 +103,13 @@ architecture.md intact.
 - **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
-  (Duplicate/move lines landed: Ctrl/Cmd+Shift+D copies the
+  (Toggle line comment landed: Ctrl/Cmd+/ and the command
+  palette toggle `//`/`#`/`--`/`;`/`%` by file type over the
+  caret line or selection, tokens aligned at the minimum
+  indent, blank lines and a shebang first line skipped, one
+  undo step, caret/selection shifted with the edit, and a
+  clean no-op where a file type has no line comment.
+  Duplicate/move lines landed: Ctrl/Cmd+Shift+D copies the
   selected lines below with the selection landing on the copy;
   Ctrl/Cmd+Shift+Up/Down swaps the block with the neighbouring
   line; both one undo step, edge moves are clean no-ops, also
