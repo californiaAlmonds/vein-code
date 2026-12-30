@@ -20,6 +20,23 @@ pub struct Tab {
     path: str
     buf: vein.core.Buffer
     scroll: u64 = 0
+    // External-change save guard: the exact disk text this tab was
+    // opened from / last saved as (raw, pre-normalization, so a
+    // CRLF file does not false-positive against its LF buffer).
+    // disk_known=false means no baseline was captured (only test
+    // tabs; open_path and agent Apply always capture one) and the
+    // guard stays off. external_armed + armed_* record the exact
+    // on-disk state the user was warned about: a second Save
+    // overwrites only that exact state, never a newer external
+    // change that landed after the warning.
+    disk_snapshot: str = ""
+    disk_known: bool = false
+    external_armed: bool = false
+    armed_snapshot: str = ""
+    armed_known: bool = false
+    // Dominant newline style detected on open; save re-encodes
+    // the LF buffer to it so CRLF files stay CRLF.
+    newline_style: vein.core.NewlineStyle = .Lf
 }
 
 pub struct State {
@@ -96,6 +113,22 @@ pub struct State {
     agent_context_armed_ask: str = ""
     agent_context_armed_text: str = ""
     agent_context_armed_selection: str = ""
+    // Bounded multi-turn agent history for this session/workspace:
+    // prior asks + reply prose only (never file context, never
+    // exchanges whose context file was sensitive). Cleared with
+    // the panel (Clear) and on workspace switch. Bounds live in
+    // vein.core (HISTORY_MAX_*).
+    agent_history: Vec<vein.core.ChatTurn> = []
+    // Endpoint (base URL + model, vein.core.agent_endpoint_key)
+    // the history was accumulated against. Config is reloaded per
+    // send, so a config edit must not silently ship prior turns
+    // to a different endpoint/model: mismatch clears history.
+    agent_history_endpoint: str = ""
+    // Read-only agent search result awaiting the user's next Send.
+    // Never auto-sent: running the search and sending its results
+    // are two separate user clicks.
+    agent_tool_result: str = ""
+    agent_tool_endpoint: str = ""
 }
 
 pub enum Msg {
@@ -266,7 +299,15 @@ priv fn open_path(mut s: State, path: str) -> bool needs { std.sys.Fs } {
     match read_file(s.root, path) {
         .Some(text) => {
             disarm_agent_context(mut s)
-            s.tabs.push(Tab { path: path.clone(), buf: vein.core.Buffer.from_text(move text) })
+            let snapshot = text.clone()
+            let style = vein.core.detect_newline_style(text)
+            s.tabs.push(Tab {
+                path: path.clone(),
+                buf: vein.core.Buffer.from_text(move text),
+                disk_snapshot: move snapshot,
+                disk_known: true,
+                newline_style: style,
+            })
             s.active = s.tabs.len() - 1
             s.status = path.clone()
             true
@@ -278,11 +319,83 @@ priv fn open_path(mut s: State, path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// Pure external-change save gate, extracted for headless tests.
+/// Proceed when there is no captured baseline, when disk still holds
+/// exactly the baseline, or when the user already confirmed
+/// overwriting this exact on-disk state (armed_* matches current).
+/// ExternalChanged covers edited, deleted, and became-unreadable
+/// (binary / over 2 MiB) alike: all three would lose data Vein has
+/// not shown the user.
+@derive(Copy, Eq)
+pub enum SaveDecision {
+    Proceed
+    ExternalChanged
+}
+
+pub fn save_decision(
+    baseline_known: bool,
+    baseline: str,
+    current_known: bool,
+    current: str,
+    armed: bool,
+    armed_known: bool,
+    armed_snapshot: str,
+) -> SaveDecision {
+    if !baseline_known { return .Proceed }
+    if current_known && current == baseline { return .Proceed }
+    if armed && armed_known == current_known
+        && (!current_known || armed_snapshot == current) {
+        return .Proceed
+    }
+    .ExternalChanged
+}
+
+/// Save one tab, refusing to silently overwrite an external change.
+/// First Save after the file changed on disk (edited, deleted, or
+/// unreadable since open/last save) only warns and arms; a second
+/// Save overwrites that exact state. If disk changed AGAIN after
+/// the warning, the arm no longer matches and Save warns afresh.
+/// The check is at save time only (no file watcher upstream yet),
+/// so the status line is the warning surface.
 priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
     if ix >= s.tabs.len() { return false }
     let path = s.tabs[ix].path.clone()
-    let text = s.tabs[ix].buf.text()
+    let text = vein.core.encode_newlines(
+        s.tabs[ix].buf.text(), s.tabs[ix].newline_style)
+    let current_opt = read_file(s.root, path)
+    let current_known = current_opt.is_some()
+    let current = current_opt ?? ""
+    if current_known && current == text {
+        // Disk already holds exactly this text (external edit made
+        // the same change, or save pressed on a clean tab whose
+        // file was rewritten identically): nothing to overwrite.
+        s.tabs[ix].disk_snapshot = move current
+        s.tabs[ix].disk_known = true
+        s.tabs[ix].external_armed = false
+        s.tabs[ix].buf.mark_saved()
+        s.status = "Saved ${path}"
+        return true
+    }
+    let decision = save_decision(
+        s.tabs[ix].disk_known, s.tabs[ix].disk_snapshot,
+        current_known, current,
+        s.tabs[ix].external_armed, s.tabs[ix].armed_known,
+        s.tabs[ix].armed_snapshot)
+    if decision is .ExternalChanged {
+        s.tabs[ix].external_armed = true
+        s.tabs[ix].armed_known = current_known
+        s.tabs[ix].armed_snapshot = move current
+        s.status = if current_known {
+            "${path} changed on disk since you opened it — Save again to overwrite, or close without saving to keep the disk version"
+        } else {
+            "${path} was deleted or became unreadable on disk — Save again to recreate it from this tab"
+        }
+        return false
+    }
     if write_file(s.root, path, text) {
+        s.tabs[ix].disk_snapshot = move text
+        s.tabs[ix].disk_known = true
+        s.tabs[ix].external_armed = false
         s.tabs[ix].buf.mark_saved()
         s.status = "Saved ${path}"
         true
@@ -448,6 +561,10 @@ pub fn diff_stats_label(old: str, new: str) -> str {
 /// quote the old workspace's files too.
 pub fn clear_agent_state(mut s: State) {
     s.agent = AgentPanel {}
+    s.agent_history = []
+    s.agent_history_endpoint = ""
+    s.agent_tool_result = ""
+    s.agent_tool_endpoint = ""
     s.proposal_base = ""
     s.proposal_disk_base = ""
     s.proposal_base_path = ""
@@ -535,52 +652,7 @@ priv fn run_search(mut s: State) needs { std.sys.Fs } {
         s.search_note = "Type a query and press Enter."
         return
     }
-    collect_files(mut s)
-    let pairs: Vec<(str, str)> = []
-    let scanned: u64 = 0
-    let skipped: u64 = 0
-    let bytes_read: u64 = 0
-    let truncated = false
-    for path in s.palette_files {
-        if bytes_read >= 33554432 {
-            truncated = true
-            break
-        }
-        let text = ""
-        let have = false
-        for i in 0..s.tabs.len() {
-            if s.tabs[i].path == path {
-                text = s.tabs[i].buf.text()
-                have = true
-            }
-        }
-        if !have {
-            match read_file(s.root, path) {
-                .Some(disk) => {
-                    text = move disk
-                    have = true
-                }
-                .None => skipped += 1
-            }
-        }
-        if have {
-            bytes_read += text.len()
-            scanned += 1
-            pairs.push((path.clone(), move text))
-        }
-    }
-    // Open tabs not covered by the walk (unsaved new files, or files
-    // beyond the walk caps) still get searched from their buffers.
-    for i in 0..s.tabs.len() {
-        let covered = false
-        for pair in pairs {
-            if pair.0 == s.tabs[i].path { covered = true }
-        }
-        if !covered {
-            scanned += 1
-            pairs.push((s.tabs[i].path.clone(), s.tabs[i].buf.text()))
-        }
-    }
+    let (pairs, scanned, skipped, truncated) = collect_search_pairs(mut s, false)
     let opts = vein.core.SearchOptions {
         case_sensitive: s.search_case,
         whole_word: s.search_word,
@@ -608,6 +680,109 @@ priv fn run_search(mut s: State) needs { std.sys.Fs } {
     s.status = s.search_note.clone()
 }
 
+/// Bounded workspace text collection shared by find-in-files and
+/// the agent's read-only search tool. When exclude_sensitive is
+/// true (agent tool), sensitive paths — lexical or symlink-
+/// resolved — are never read into the pair list, so their content
+/// cannot reach search results or the model.
+priv fn collect_search_pairs(mut s: State, exclude_sensitive: bool)
+    -> (Vec<(str, str)>, u64, u64, bool) needs { std.sys.Fs }
+{
+    collect_files(mut s)
+    let pairs: Vec<(str, str)> = []
+    let scanned: u64 = 0
+    let skipped: u64 = 0
+    let bytes_read: u64 = 0
+    let truncated = false
+    for path in s.palette_files {
+        if bytes_read >= 33554432 {
+            truncated = true
+            break
+        }
+        if exclude_sensitive && proposal_is_sensitive(s, path) {
+            skipped += 1
+            continue
+        }
+        let text = ""
+        let have = false
+        for i in 0..s.tabs.len() {
+            if s.tabs[i].path == path {
+                text = s.tabs[i].buf.text()
+                have = true
+            }
+        }
+        if !have {
+            match read_file(s.root, path) {
+                .Some(disk) => {
+                    text = move disk
+                    have = true
+                }
+                .None => skipped += 1
+            }
+        }
+        if have {
+            bytes_read += text.len()
+            scanned += 1
+            pairs.push((path.clone(), move text))
+        }
+    }
+    for i in 0..s.tabs.len() {
+        if exclude_sensitive && proposal_is_sensitive(s, s.tabs[i].path) {
+            continue
+        }
+        let covered = false
+        for pair in pairs {
+            if pair.0 == s.tabs[i].path { covered = true }
+        }
+        if !covered {
+            scanned += 1
+            pairs.push((s.tabs[i].path.clone(), s.tabs[i].buf.text()))
+        }
+    }
+    (pairs, scanned, skipped, truncated)
+}
+
+/// Format agent search hits for the next user Send. Capped and
+/// plain; the prompt layer wraps this as untrusted data.
+pub fn format_agent_search_result(query: str, hits: Vec<vein.core.SearchHit>, scanned: u64) -> str {
+    let out = "Search query: ${query}\n${hits.len()} hit(s), scanned ${scanned} file(s), paths classified sensitive excluded (best-effort name classifier).\n"
+    for hit in hits {
+        let line = hit.line_text.trim()
+        let shown = if line.len() > 120 {
+            "${line[0..line.floor_char_boundary(120)]}…"
+        } else { line }
+        out.push("${hit.path}:${hit.line + 1}:${hit.col + 1}: ${shown}\n")
+        if out.len() > 19000 { break }
+    }
+    out
+}
+
+/// Execute an approved read-only agent search. Results are stored
+/// for the user's NEXT Send — never auto-sent to the model.
+priv fn agent_search_flow(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    if !s.agent.has_proposal || !s.agent.proposal.has_search { return }
+    if !s.agent.proposal.valid {
+        s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
+    let query = s.agent.proposal.search_query.clone()
+    let (pairs, scanned, _skipped, _truncated) = collect_search_pairs(mut s, true)
+    let opts = vein.core.SearchOptions { max_hits: 10, max_per_file: 10 }
+    let hits = vein.core.search_files(pairs, query, opts)
+    s.agent_tool_result = format_agent_search_result(query, hits, scanned)
+    s.agent_tool_endpoint = vein.core.agent_endpoint_key(load_agent_config())
+    agent_panel_set_tool_result(mut s.agent, s.agent_tool_result)
+    s.agent.proposal.has_search = false
+    s.agent.proposal.search_query = ""
+    if !s.agent.proposal.has_edit && !s.agent.proposal.has_command {
+        s.agent.has_proposal = false
+    }
+    agent_panel_note(mut s.agent,
+        "Search done: ${s.agent_tool_result.lines().len()} result line(s). Review, then Send a follow-up to share results with the agent.")
+    s.status = "Agent search done — results held until your next Send"
+}
+
 /// Total run-history cap. Each run's output is already capped at
 /// 64 KiB by host.run_command, but history appended forever would
 /// grow without bound in a long session; keep the newest ~256 KiB
@@ -628,7 +803,7 @@ pub fn cap_run_output(text: str) -> str {
     out
 }
 
-priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process } {
+priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process, std.sys.Env } {
     let (code, out) = run_command(s.root, cmdline)
     // History: append, never replace — earlier runs stay scrollable
     // (the panel renders the tail, so the newest run is in view),
@@ -655,7 +830,7 @@ priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process } {
 /// an explicit GIT-panel action). The guard lives here, not just
 /// at call sites, so no present or future auto-run path (startup,
 /// workspace switch) can exec git in an untrusted folder.
-priv fn refresh_git(mut s: State) needs { std.sys.Process } {
+priv fn refresh_git(mut s: State) needs { std.sys.Process, std.sys.Env } {
     if !s.git_trusted {
         s.git_output = ""
         s.git_is_diff = false
@@ -675,7 +850,7 @@ priv fn refresh_git(mut s: State) needs { std.sys.Process } {
 /// Explicit user opt-in to running git in this workspace, then
 /// refresh. Called from the GIT tab, Refresh button, diff actions,
 /// and the palette "Git status" command — never automatically.
-priv fn trust_git_and_refresh(mut s: State) needs { std.sys.Process } {
+priv fn trust_git_and_refresh(mut s: State) needs { std.sys.Process, std.sys.Env } {
     s.git_trusted = true
     refresh_git(mut s)
 }
@@ -1073,7 +1248,8 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
             } else {
                 // Stay open with the guard up: quitting now would
                 // lose the tabs that could not be saved.
-                s.status = "Save failed for ${failed} tab(s) — not quitting"
+                let last = s.status.clone()
+                s.status = "${failed} tab(s) not saved — not quitting. ${last}"
             }
         }
         .QuitDiscard => {
@@ -1191,6 +1367,18 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
             if m is .InputChanged || m is .Clear {
                 disarm_agent_context(mut s)
             }
+            if m is .Clear {
+                // Clearing the transcript clears the context the
+                // agent would otherwise keep receiving.
+                s.agent_history = []
+                s.agent_history_endpoint = ""
+                s.agent_tool_result = ""
+                s.agent_tool_endpoint = ""
+            }
+            if m is .DiscardToolResult {
+                s.agent_tool_result = ""
+                s.agent_tool_endpoint = ""
+            }
             if m is .Send && !agent_context_send_allowed(mut s) {
                 return move cmds
             }
@@ -1207,10 +1395,11 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
                     }
                     let cmdline = s.agent.proposal.command.clone()
                     s.agent.proposal.has_command = false
-                    if !s.agent.proposal.has_edit { s.agent.has_proposal = false }
+                    if !s.agent.proposal.has_edit && !s.agent.proposal.has_search { s.agent.has_proposal = false }
                     agent_panel_note(mut s.agent, "Approved command: ${cmdline}")
                     run_into_panel(mut s, cmdline)
                 }
+                .RunSearch => agent_search_flow(mut s)
             }
         }
     }
@@ -1561,6 +1750,15 @@ priv fn capture_proposal_base(mut s: State) needs { std.sys.Fs } {
         s.proposal_base = s.proposal_disk_base.clone()
         s.proposal_base_known = disk_known
     }
+    if s.agent.has_proposal && s.agent.proposal.has_edit {
+        let diff = vein.core.unified_diff(
+            s.proposal_base, s.agent.proposal.new_text, s.agent.proposal.path)
+        agent_panel_set_diff(mut s.agent,
+            if diff.is_empty() {
+                "(no textual change — applying rewrites the file with the same text, preserving newline style)"
+            } else { diff },
+            diff_stats_label(s.proposal_base, s.agent.proposal.new_text))
+    }
 }
 
 /// Sensitive for the Apply confirm gate: lexical classification of
@@ -1634,18 +1832,60 @@ priv fn agent_send_flow_with_config(
     let path = if has_tab(s) { s.tabs[s.active].path.clone() } else { "" }
     let file_text = if has_tab(s) { s.tabs[s.active].buf.text() } else { "" }
     let selection = if has_tab(s) { s.tabs[s.active].buf.selected_text() } else { "" }
+    // An exchange whose context file is sensitive is never added to
+    // history: the user confirmed sending that file for THIS ask,
+    // and reply prose may quote it. History would re-send those
+    // quotes on later asks (possibly about other files) with no
+    // fresh confirm.
+    let sensitive_context = !path.is_empty() && proposal_is_sensitive(s, path)
+    if s.agent_history_endpoint != vein.core.agent_endpoint_key(cfg) {
+        s.agent_history = []
+        s.agent_history_endpoint = vein.core.agent_endpoint_key(cfg)
+    }
     // v0.1 is synchronous: the UI freezes during the request (the panel's
     // busy flag is set, but no frame renders until the reply lands).
     // ui.inbox / a worker thread is the planned fix.
-    let reply = agent_ask(cfg, vein.core.system_prompt(),
-        vein.core.user_prompt(path, file_text, selection, ask))
+    if !s.agent_tool_result.is_empty()
+        && s.agent_tool_endpoint != vein.core.agent_endpoint_key(cfg) {
+        s.agent_tool_result = ""
+        s.agent_tool_endpoint = ""
+        agent_panel_set_tool_result(mut s.agent, "")
+        agent_panel_note(mut s.agent,
+            "Held search results dropped: agent endpoint changed since the search.")
+    }
+    let tool_result = s.agent_tool_result.clone()
+    let reply = agent_ask_with_history(cfg, vein.core.system_prompt(),
+        s.agent_history,
+        vein.core.user_prompt_with_nonce(path, file_text, selection, ask,
+            prompt_nonce(), tool_result))
+    let reply_ok = reply.ok
+    if reply_ok {
+        s.agent_tool_result = ""
+        s.agent_tool_endpoint = ""
+        agent_panel_set_tool_result(mut s.agent, "")
+    }
     agent_panel_on_reply(mut s.agent, reply)
+    if reply_ok && !sensitive_context {
+        // Record ask + prose (or a one-line proposal summary), not
+        // the file context and not the proposed file text. A failed
+        // call records nothing, so a retry starts from clean state.
+        s.agent_history = vein.core.append_history(s.agent_history, "user", ask)
+        let summary = if !s.agent.proposal.prose.is_empty() {
+            s.agent.proposal.prose.clone()
+        } else if s.agent.proposal.has_edit {
+            "[proposed an edit to ${s.agent.proposal.path}; user reviews it in the panel]"
+        } else if s.agent.proposal.has_command {
+            "[proposed a command; user reviews it in the panel]"
+        } else if s.agent.proposal.has_search {
+            "[proposed a read-only search; user reviews it in the panel]"
+        } else {
+            "(empty reply)"
+        }
+        s.agent_history = vein.core.append_history(
+            s.agent_history, "assistant", summary)
+    }
     if s.agent.has_proposal && s.agent.proposal.has_edit {
         capture_proposal_base(mut s)
-        s.agent.diff_text = vein.core.unified_diff(
-            s.proposal_base, s.agent.proposal.new_text, s.agent.proposal.path)
-        s.agent.diff_stats = diff_stats_label(
-            s.proposal_base, s.agent.proposal.new_text)
         if !s.agent.proposal.valid {
             s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
             agent_panel_note(mut s.agent, s.status.clone())
@@ -1662,6 +1902,11 @@ priv fn agent_send_flow_with_config(
 
 priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
     if !s.agent.has_proposal || !s.agent.proposal.has_edit { return }
+    if s.agent.proposal.valid && !agent_panel_can_apply(s.agent) {
+        s.status = "Review the full diff first — page to the end before Apply."
+        agent_panel_note(mut s.agent, s.status.clone())
+        return
+    }
     // Canonicalized once at capture; re-deriving here (lexical, then
     // on-disk / open-tab case) is a guard against a proposal that
     // never went through capture, and against a case-variant tab or
@@ -1759,8 +2004,16 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
         return
     }
     let pre_apply = disk_now.clone()
+    // Preserve the existing file's newline style (tab's detected
+    // style, else disk's); new files default to LF.
+    let style = if ix >= 0 {
+        s.tabs[ix.to_u64()].newline_style
+    } else {
+        vein.core.detect_newline_style(disk_now)
+    }
+    let encoded = vein.core.encode_newlines(result.text, style)
     // Write first: on failure the buffer is untouched.
-    if !write_file(s.root, path, result.text) {
+    if !write_file(s.root, path, encoded) {
         s.status = "Could not write ${path}"
         agent_panel_note(mut s.agent, s.status.clone())
         return
@@ -1768,6 +2021,10 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
     if ix >= 0 {
         apply_text_to_buffer(mut s.tabs[ix.to_u64()].buf, result.text)
         s.tabs[ix.to_u64()].buf.mark_saved()
+        s.tabs[ix.to_u64()].disk_snapshot = encoded.clone()
+        s.tabs[ix.to_u64()].newline_style = style
+        s.tabs[ix.to_u64()].disk_known = true
+        s.tabs[ix.to_u64()].external_armed = false
         s.active = ix.to_u64()
         ensure_visible(mut s)
     } else if existed_before && disk_known {
@@ -1777,7 +2034,11 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
         let buf = vein.core.Buffer.from_text(pre_apply)
         apply_text_to_buffer(mut buf, result.text)
         buf.mark_saved()
-        s.tabs.push(Tab { path: path.clone(), buf: move buf })
+        s.tabs.push(Tab {
+            path: path.clone(), buf: move buf,
+            disk_snapshot: encoded.clone(), disk_known: true,
+            newline_style: style,
+        })
         s.active = s.tabs.len() - 1
         ensure_visible(mut s)
     } else if !open_path(mut s, path) {
@@ -1785,11 +2046,10 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
         agent_panel_note(mut s.agent, s.status.clone())
     }
     s.agent.proposal.has_edit = false
-    s.agent.diff_text = ""
-    s.agent.diff_stats = ""
+    agent_panel_set_diff(mut s.agent, "", "")
     s.proposal_sensitive_armed = false
     s.proposal_base_path = ""
-    if !s.agent.proposal.has_command { s.agent.has_proposal = false }
+    if !s.agent.proposal.has_command && !s.agent.proposal.has_search { s.agent.has_proposal = false }
     agent_panel_note(mut s.agent, "Applied edit to ${path}")
     if s.status.starts_with("Applied edit to") == false {
         s.status = "Applied agent edit: ${path}"
@@ -2272,13 +2532,19 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                             v.button_styled("keepquit", "Keep editing", th.ghost_btn, .QuitCancel)
                         }
                     }
+                    let find_matches = if s.find_open && has_tab(s) && !s.find_query.is_empty() {
+                        s.tabs[s.active].buf.find_all(s.find_query)
+                    } else {
+                        let empty: Vec<(u64, u64)> = []
+                        empty
+                    }
                     if s.find_open {
-                        draw_find(s, mut v, th)
+                        draw_find(s, mut v, th, find_matches.len())
                     }
                     if s.search_open {
                         draw_search(s, mut v, th)
                     }
-                    draw_editor(s, mut v, th, st, char_w, win_h)
+                    draw_editor(s, mut v, th, st, char_w, win_h, find_matches)
                     if s.show_bottom {
                         draw_bottom(s, mut v, th)
                     }
@@ -2346,7 +2612,8 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
                     "Empty folder."
                 }, th.muted)
             }
-            for i in 0..s.tree.len() {
+            let tree_shown = if s.tree.len() > 500 { 500 } else { s.tree.len() }
+            for i in 0..tree_shown {
                 let e = s.tree[i]
                 v.row_at("entry", i, ui.Box {
                     h: .Fixed { pt: 22.0 }, gap: 5.0, align: .Center, style: th.tree_row,
@@ -2361,6 +2628,9 @@ priv fn draw_tree(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
                     }
                     v.text("name", e.name, if e.is_dir { th.text } else { th.muted })
                 }
+            }
+            if s.tree.len() > tree_shown {
+                v.text("treemore", "… ${s.tree.len() - tree_shown} more entries not rendered — use Ctrl+P", th.muted)
             }
         }
     }
@@ -2390,7 +2660,7 @@ priv fn draw_tabs(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
     }
 }
 
-priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles, match_count: u64) {
     v.row("find", ui.Box {
         h: .Fixed { pt: 40.0 }, gap: 6.0, align: .Center, style: th.panel,
     }) { mut v =>
@@ -2402,9 +2672,7 @@ priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
         v.on_key(.Enter, ui.Mods {}, .FindNext)
         v.on_key(.Enter, ui.Mods { shift: true }, .FindPrev)
         v.on_key(.Escape, ui.Mods {}, .CloseFind)
-        let count = if has_tab(s) && !s.find_query.is_empty() {
-            s.tabs[s.active].buf.find_all(s.find_query).len()
-        } else { 0 }
+        let count = match_count
         v.text("count", find_count_label(count), th.mono_muted)
         v.button_styled("next", "Next ↓", th.secondary_btn, .FindNext)
         v.button_styled("prev", "Prev ↑", th.secondary_btn, .FindPrev)
@@ -2485,6 +2753,16 @@ priv fn welcome_action(
     }
 }
 
+/// Find matches whose line is in [first, last). Matches are in
+/// document order, so this is a single linear slice.
+pub fn matches_in_range(matches: Vec<(u64, u64)>, first: u64, last: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for m in matches {
+        if m.0 >= first && m.0 < last { out.push(m) }
+    }
+    out
+}
+
 priv fn draw_editor(
     s: State,
     mut v: ui.View<Msg>,
@@ -2492,6 +2770,7 @@ priv fn draw_editor(
     st: Styles,
     char_w: f32,
     win_h: f32,
+    find_matches: Vec<(u64, u64)>,
 ) {
     v.col("editor", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: th.editor }) { mut v =>
         if !has_tab(s) {
@@ -2534,16 +2813,13 @@ priv fn draw_editor(
             let tab = s.active
             let scroll = s.tabs[tab].scroll
             let total = s.tabs[tab].buf.line_count()
-            let matches = if s.find_open && !s.find_query.is_empty() {
-                s.tabs[tab].buf.find_all(s.find_query)
-            } else {
-                let empty: Vec<(u64, u64)> = []
-                empty
-            }
-            for vis in 0..count {
-                let line_ix = scroll + vis
-                if line_ix >= total { break }
-                draw_line(s, mut v, line_ix, vis, st, matches)
+            // Virtualized: only the visible window is rendered,
+            // and find matches are sliced to that window so
+            // draw_line never scans off-screen matches per line.
+            let (first, last) = vein.core.visible_range(total, scroll, count, 0)
+            let matches = matches_in_range(find_matches, first, last)
+            for line_ix in first..last {
+                draw_line(s, mut v, line_ix, line_ix - first, st, matches)
             }
         }
     }

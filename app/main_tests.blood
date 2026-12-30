@@ -17,7 +17,7 @@ priv fn maintest_case_insensitive(root: str) -> bool needs { std.sys.Fs } {
 /// Real directory link `link` in `dir` -> absolute `target`:
 /// ln -s on POSIX, mklink /J junction on Windows (MSYS ln copies).
 priv fn maintest_link_dir(dir: str, target: str, link: str)
-    -> bool needs { std.sys.Process }
+    -> bool needs { std.sys.Process, std.sys.Env }
 {
     let (code, _) = if std.path.host_flavor() == std.path.PathFlavor.Windows {
         let win_target = target.replace("/", "\\")
@@ -44,7 +44,7 @@ priv fn maintest_binary(root: str, rel_dir: str, name: str)
 /// CI while the same setup passed locally). POSIX pins config
 /// files to /dev/null and hooks off; cmd.exe has no VAR=val
 /// prefix, so Windows keeps plain git (it passed CI as-is).
-priv fn maintest_git_init(root: str) -> bool needs { std.sys.Process } {
+priv fn maintest_git_init(root: str) -> bool needs { std.sys.Process, std.sys.Env } {
     let cmd = if std.path.host_flavor() == std.path.PathFlavor.Windows {
         "git init -q && git config user.email vein@test.invalid && git config user.name VeinTest && git config commit.gpgsign false && git config core.hooksPath NUL"
     } else {
@@ -1233,4 +1233,145 @@ test "main: render welcome, palette, help, agent, find headless" {
     s.bottom_tab = 1
     s.git_output = "## main\n M src/main.py\n?? new.txt\n"
     maintest_render(s)
+}
+
+test "main: save decision gate (external change, arm, re-change)" {
+    // No baseline captured: guard off.
+    assert save_decision(false, "", true, "anything", false, false, "") is .Proceed
+    // Disk unchanged since open.
+    assert save_decision(true, "old\n", true, "old\n", false, false, "") is .Proceed
+    // External edit, not yet warned.
+    assert save_decision(true, "old\n", true, "new\n", false, false, "") is .ExternalChanged
+    // Warned about exactly this state: second save proceeds.
+    assert save_decision(true, "old\n", true, "new\n", true, true, "new\n") is .Proceed
+    // Disk changed AGAIN after the warning: arm does not match.
+    assert save_decision(true, "old\n", true, "newer\n", true, true, "new\n") is .ExternalChanged
+    // Deleted / unreadable, then confirmed recreation.
+    assert save_decision(true, "old\n", false, "", false, false, "") is .ExternalChanged
+    assert save_decision(true, "old\n", false, "", true, false, "") is .Proceed
+    // Armed for deletion but a file reappeared: warn afresh.
+    assert save_decision(true, "old\n", true, "back\n", true, false, "") is .ExternalChanged
+}
+
+test "main: save refuses external change once, then overwrites on confirm" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let ws = t.path()
+        assert write_file(ws, "a.txt", "original\n")
+        let s = State { root: ws.clone(), workspace_input: ws.clone() }
+        assert open_path(mut s, "a.txt")
+        s.tabs[0].buf.set_caret(0, 8, false)
+        s.tabs[0].buf.insert(" mine")
+        // Someone else edits the file under the open tab.
+        assert write_file(ws, "a.txt", "external\n")
+        assert !save_tab(mut s, 0)
+        assert s.status.contains("changed on disk")
+        assert (read_file(ws, "a.txt") ?? "") == "external\n"
+        assert s.tabs[0].buf.dirty()
+        // Second save overwrites the exact warned-about state.
+        assert save_tab(mut s, 0)
+        assert (read_file(ws, "a.txt") ?? "") == "original mine\n"
+        assert !s.tabs[0].buf.dirty()
+        // Baseline moved with the save: a further edit saves cleanly.
+        s.tabs[0].buf.insert("!")
+        assert save_tab(mut s, 0)
+        assert (read_file(ws, "a.txt") ?? "") == "original mine!\n"
+        t.close()?
+    }
+}
+
+test "main: save guard re-arms when disk changes again, covers deletion" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let ws = t.path()
+        assert write_file(ws, "a.txt", "v1\n")
+        let s = State { root: ws.clone(), workspace_input: ws.clone() }
+        assert open_path(mut s, "a.txt")
+        s.tabs[0].buf.insert("mine ")
+        assert write_file(ws, "a.txt", "v2 external\n")
+        assert !save_tab(mut s, 0)
+        // Another external change after the warning: still refused.
+        assert write_file(ws, "a.txt", "v3 external\n")
+        assert !save_tab(mut s, 0)
+        assert (read_file(ws, "a.txt") ?? "") == "v3 external\n"
+        assert save_tab(mut s, 0)
+        // Deletion is an external change too.
+        std.sys.Fs.remove("$ws/a.txt") ?? ()
+        s.tabs[0].buf.insert("again ")
+        assert !save_tab(mut s, 0)
+        assert s.status.contains("deleted or became unreadable")
+        assert read_file(ws, "a.txt").is_none()
+        assert save_tab(mut s, 0)
+        assert (read_file(ws, "a.txt") ?? "").contains("mine")
+        t.close()?
+    }
+}
+
+test "main: CRLF file saves without a false external-change warning" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let ws = t.path()
+        std.sys.Fs.write_atomic("$ws/crlf.txt", "one\r\ntwo\r\n") ?? ()
+        let s = State { root: ws.clone(), workspace_input: ws.clone() }
+        assert open_path(mut s, "crlf.txt")
+        assert !s.tabs[0].buf.dirty()
+        s.tabs[0].buf.set_caret(0, 3, false)
+        s.tabs[0].buf.insert("!")
+        // First save proceeds (baseline is the raw CRLF disk text).
+        assert save_tab(mut s, 0)
+        assert s.status == "Saved crlf.txt"
+        // CRLF preserved on disk, not converted to LF.
+        assert (read_file(ws, "crlf.txt") ?? "") == "one!\r\ntwo\r\n"
+        t.close()?
+    }
+}
+
+test "main: agent history clears with panel and workspace, not on failed send" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let ws = t.path()
+        let s = State { root: ws.clone(), workspace_input: ws.clone() }
+        s.agent_history = vein.core.append_history(s.agent_history, "user", "earlier ask")
+        assert s.agent_history.len() == 1
+        // Unconfigured send fails before any call: history untouched,
+        // nothing half-recorded for a retry to trip over.
+        agent_send_flow_with_config(mut s, "new ask", vein.core.AgentConfig {})
+        assert s.agent_history.len() == 1
+        // Panel Clear drops history with the transcript.
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .Agent(.Clear), move cmds)
+        assert s.agent_history.len() == 0
+        // Workspace switch (clear_agent_state) drops it too.
+        s.agent_history = vein.core.append_history(s.agent_history, "user", "old ws ask")
+        clear_agent_state(mut s)
+        assert s.agent_history.len() == 0
+        t.close()?
+    }
+}
+
+test "main: matches_in_range slices to visible window" {
+    let matches: Vec<(u64, u64)> = [(0, 1), (5, 2), (9, 0), (20, 3)]
+    let sliced = matches_in_range(matches, 5, 10)
+    assert sliced.len() == 2
+    assert sliced[0].0 == 5 && sliced[1].0 == 9
+    assert matches_in_range(matches, 0, 0).len() == 0
+}
+
+test "main: agent search excludes sensitive paths and holds results" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let ws = t.path()
+        std.sys.Fs.write_atomic("$ws/code.txt", "needle here\n") ?? ()
+        std.sys.Fs.write_atomic("$ws/.env", "needle secret\n") ?? ()
+        let s = State { root: ws.clone(), workspace_input: ws.clone() }
+        s.agent.has_proposal = true
+        s.agent.proposal.has_search = true
+        s.agent.proposal.search_query = "needle"
+        s.agent.proposal.valid = true
+        agent_search_flow(mut s)
+        assert s.agent_tool_result.contains("code.txt:1:1")
+        assert !s.agent_tool_result.contains("secret")
+        assert !s.agent.proposal.has_search
+        t.close()?
+    }
 }

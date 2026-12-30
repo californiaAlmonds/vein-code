@@ -67,6 +67,15 @@ pub struct AgentPanel {
     /// "+N -M" line stats for the proposed edit, set by main alongside
     /// diff_text (vein.core.diff_stats). "" = not computed.
     pub diff_stats: str = ""
+    // Informed approval: diff is paged (DIFF_PAGE_LINES at a time);
+    // Apply stays disabled until the final page has been viewed.
+    pub diff_scroll: u64 = 0
+    pub diff_seen_end: bool = false
+    pub diff_rows: Vec<str> = []
+    pub tool_result: str = ""
+    pub tool_rows: Vec<str> = []
+    pub tool_scroll: u64 = 0
+    pub tool_seen_end: bool = false
     pub status: str = ""
 }
 
@@ -81,6 +90,11 @@ pub enum AgentMsg {
     RejectEdit
     ApproveCommand
     RejectCommand
+    RunSearch
+    RejectSearch
+    DiffPage { delta: i64 }
+    DiscardToolResult
+    ToolPage { delta: i64 }
     Clear
 }
 
@@ -91,6 +105,68 @@ pub enum AgentAction {
     Send { ask: str }
     ApplyEdit
     ApproveCommand
+    RunSearch
+}
+
+pub const DIFF_PAGE_LINES: u64 = 10
+
+/// Set diff preview and reset paging. Seen-end starts true only
+/// when the whole diff fits on the first page.
+pub fn agent_panel_set_diff(mut p: AgentPanel, text: str, stats: str) {
+    p.diff_text = text.clone()
+    p.diff_stats = stats.clone()
+    p.diff_rows = []
+    for line in text.lines() {
+        let safe = vein.core.sanitize_display(line)
+        if safe.is_empty() {
+            p.diff_rows.push(" ")
+        } else {
+            let at: u64 = 0
+            let first = true
+            while at < safe.len() {
+                let end0 = at + 32
+                let end = safe.floor_char_boundary(
+                    if end0 < safe.len() { end0 } else { safe.len() })
+                let chunk = safe[at..end].clone()
+                p.diff_rows.push(if first { chunk } else { "  ${chunk}" })
+                first = false
+                at = if end > at { end } else { at + 1 }
+            }
+        }
+    }
+    p.diff_scroll = 0
+    p.diff_seen_end = p.diff_rows.len() <= DIFF_PAGE_LINES && !text.is_empty()
+}
+
+pub fn agent_panel_diff_total(p: AgentPanel) -> u64 {
+    p.diff_rows.len()
+}
+
+pub fn agent_panel_can_apply(p: AgentPanel) -> bool {
+    p.has_proposal && p.proposal.has_edit && p.proposal.valid
+        && p.diff_seen_end && !p.diff_text.is_empty()
+}
+
+pub fn agent_panel_set_tool_result(mut p: AgentPanel, text: str) {
+    p.tool_result = text.clone()
+    p.tool_rows = []
+    for line in text.lines() {
+        let safe = vein.core.sanitize_display(line)
+        if safe.is_empty() {
+            p.tool_rows.push(" ")
+        } else {
+            let at: u64 = 0
+            while at < safe.len() {
+                let end0 = at + 32
+                let end = safe.floor_char_boundary(
+                    if end0 < safe.len() { end0 } else { safe.len() })
+                p.tool_rows.push(safe[at..end].clone())
+                at = if end > at { end } else { at + 1 }
+            }
+        }
+    }
+    p.tool_scroll = 0
+    p.tool_seen_end = p.tool_rows.len() <= DIFF_PAGE_LINES
 }
 
 pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction {
@@ -102,6 +178,10 @@ pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction 
         .Send => {
             let ask = p.input.trim()
             if p.busy || ask.is_empty() { return .None }
+            if !p.tool_result.is_empty() && !p.tool_seen_end {
+                p.status = "Page through held search results to the end before Send, or Discard them."
+                return .None
+            }
             agent_panel_push(mut p, "you", ask.clone())
             p.input = ""
             p.busy = true
@@ -111,15 +191,23 @@ pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction 
         .ApplyEdit => {
             // Invalid proposals never reach main, even if a stale
             // button event arrives; draw hides the button too.
-            if p.has_proposal && p.proposal.has_edit && p.proposal.valid { .ApplyEdit } else { .None }
+            if agent_panel_can_apply(p) { .ApplyEdit } else {
+                if p.has_proposal && p.proposal.has_edit && p.proposal.valid {
+                    p.status = "Review the full diff first — page to the end before Apply."
+                }
+                .None
+            }
         }
         .RejectEdit => {
             if p.has_proposal && p.proposal.has_edit {
                 p.proposal.has_edit = false
                 p.sensitive = false
                 p.diff_text = ""
-    p.diff_stats = ""
-                if !p.proposal.has_command { p.has_proposal = false }
+                p.diff_stats = ""
+                p.diff_scroll = 0
+                p.diff_seen_end = false
+            p.diff_rows = []
+                if !p.proposal.has_command && !p.proposal.has_search { p.has_proposal = false }
                 p.status = "Edit rejected. Nothing was written."
                 agent_panel_push(mut p, "system", "Proposed edit rejected; nothing was written.")
             }
@@ -131,20 +219,76 @@ pub fn agent_panel_handle(mut p: AgentPanel, move msg: AgentMsg) -> AgentAction 
         .RejectCommand => {
             if p.has_proposal && p.proposal.has_command {
                 p.proposal.has_command = false
-                if !p.proposal.has_edit { p.has_proposal = false }
+                if !p.proposal.has_edit && !p.proposal.has_search { p.has_proposal = false }
                 p.status = "Command rejected. Nothing was run."
                 agent_panel_push(mut p, "system", "Proposed command rejected; nothing was run.")
             }
             .None
         }
+        .RunSearch => {
+            if p.has_proposal && p.proposal.has_search && p.proposal.valid { .RunSearch } else { .None }
+        }
+        .RejectSearch => {
+            if p.has_proposal && p.proposal.has_search {
+                p.proposal.has_search = false
+                p.proposal.search_query = ""
+                if !p.proposal.has_edit && !p.proposal.has_command { p.has_proposal = false }
+                p.status = "Search rejected. Nothing was searched."
+                agent_panel_push(mut p, "system", "Proposed search rejected; nothing was searched.")
+            }
+            .None
+        }
+        .DiffPage { delta } => {
+            let total = agent_panel_diff_total(p)
+            if delta > 0 {
+                let next = p.diff_scroll + DIFF_PAGE_LINES
+                let max_start = if total > DIFF_PAGE_LINES { total - DIFF_PAGE_LINES } else { 0 }
+                p.diff_scroll = if next < max_start { next } else { max_start }
+            } else if delta < 0 {
+                p.diff_scroll = if p.diff_scroll >= DIFF_PAGE_LINES {
+                    p.diff_scroll - DIFF_PAGE_LINES
+                } else { 0 }
+            }
+            if p.diff_scroll + DIFF_PAGE_LINES >= total { p.diff_seen_end = true }
+            .None
+        }
+        .ToolPage { delta } => {
+            let total = p.tool_rows.len()
+            if delta > 0 {
+                let next = p.tool_scroll + DIFF_PAGE_LINES
+                let max_start = if total > DIFF_PAGE_LINES { total - DIFF_PAGE_LINES } else { 0 }
+                p.tool_scroll = if next < max_start { next } else { max_start }
+            } else if delta < 0 {
+                p.tool_scroll = if p.tool_scroll >= DIFF_PAGE_LINES {
+                    p.tool_scroll - DIFF_PAGE_LINES
+                } else { 0 }
+            }
+            if p.tool_scroll + DIFF_PAGE_LINES >= total { p.tool_seen_end = true }
+            .None
+        }
+        .DiscardToolResult => {
+            p.tool_result = ""
+            p.tool_rows = []
+            p.tool_scroll = 0
+            p.tool_seen_end = false
+            p.status = "Search results discarded; they will not be sent."
+            .None
+        }
         .Clear => {
             p.turns.clear()
+            p.tool_result = ""
+            p.tool_rows = []
+            p.tool_scroll = 0
+            p.tool_seen_end = false
             p.input = ""
             p.has_proposal = false
             p.proposal = vein.core.Proposal {}
             p.sensitive = false
             p.diff_text = ""
-    p.diff_stats = ""
+            p.diff_stats = ""
+            p.diff_scroll = 0
+            p.diff_seen_end = false
+            p.diff_rows = []
             p.status = ""
             .None
         }
@@ -164,17 +308,20 @@ pub fn agent_panel_on_reply(mut p: AgentPanel, reply: vein.core.AgentReply) {
     let proposal = vein.core.parse_proposal(reply.content)
     if !proposal.prose.is_empty() {
         agent_panel_push(mut p, "agent", proposal.prose.clone())
-    } else if proposal.has_edit || proposal.has_command {
+    } else if proposal.has_edit || proposal.has_command || proposal.has_search {
         agent_panel_push(mut p, "agent", "Proposal below — review it before applying or approving.")
     } else {
         agent_panel_push(mut p, "agent", "(empty reply)")
     }
-    p.has_proposal = proposal.has_edit || proposal.has_command
+    p.has_proposal = proposal.has_edit || proposal.has_command || proposal.has_search
     p.proposal = move proposal
     // Main sets p.sensitive (and p.diff_text) after this returns.
     p.sensitive = false
     p.diff_text = ""
     p.diff_stats = ""
+    p.diff_scroll = 0
+    p.diff_seen_end = false
+            p.diff_rows = []
     p.status = if p.has_proposal && !p.proposal.valid {
         "Proposal invalid — Apply/Approve disabled. Reject it and ask the agent to re-send."
     } else if p.has_proposal {
@@ -184,8 +331,17 @@ pub fn agent_panel_on_reply(mut p: AgentPanel, reply: vein.core.AgentReply) {
     }
 }
 
+/// Transcript cap: a long session must not grow the panel (and
+/// every redraw of it) without bound. Oldest turns drop first;
+/// the agent's multi-turn history is bounded separately in
+/// vein.core and is not derived from this transcript.
+pub const AGENT_TRANSCRIPT_MAX_TURNS: u64 = 100
+
 pub fn agent_panel_push(mut p: AgentPanel, role: str, text: str) {
     p.turns.push(AgentTurn { role: role.clone(), text: text.clone() })
+    while p.turns.len() > AGENT_TRANSCRIPT_MAX_TURNS {
+        p.turns.drop_front(1)
+    }
 }
 
 /// Append a system note (e.g. command output, "applied to src/x") and
@@ -202,6 +358,9 @@ pub fn agent_panel_clear_proposal(mut p: AgentPanel) {
     p.sensitive = false
     p.diff_text = ""
     p.diff_stats = ""
+    p.diff_scroll = 0
+    p.diff_seen_end = false
+            p.diff_rows = []
 }
 
 /// Draw the panel: transcript, proposal diff preview with Apply/Reject,
@@ -223,7 +382,11 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                 v.text("empty2", "proposes edits and commands; nothing", th.muted)
                 v.text("empty3", "is written or run without your click.", th.muted)
             }
-            for i in 0..p.turns.len() {
+            let turn_start = if p.turns.len() > 50 { p.turns.len() - 50 } else { 0 }
+            if turn_start > 0 {
+                v.text("earlier", "… ${turn_start} earlier turn(s) not rendered", th.muted)
+            }
+            for i in turn_start..p.turns.len() {
                 v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
                     v.text("role", agent_role_label(p.turns[i].role),
                         agent_role_style(th, p.turns[i].role))
@@ -231,6 +394,11 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                 }
             }
         }
+        let has_cards = (p.has_proposal && (p.proposal.has_edit
+            || p.proposal.has_command || p.proposal.has_search))
+            || !p.tool_result.is_empty()
+        if has_cards {
+        v.scroll("agent-cards", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         if p.has_proposal && p.proposal.has_edit {
             v.col("agent-edit", ui.Box { gap: 6.0, style: th.card }) { mut v =>
                 v.row("edit-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -239,7 +407,7 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                         v.text("edit-stats", p.diff_stats, th.mono_small)
                     }
                 }
-                v.text("edit-path", p.proposal.path, th.mono)
+                v.text("edit-path", vein.core.sanitize_display(p.proposal.path), th.mono)
                 if !p.proposal.valid {
                     agent_panel_warning(mut v, th.remove, "edit-invalid",
                         "[!] Invalid proposal — Apply disabled: ${p.proposal.invalid_reason}")
@@ -248,17 +416,29 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                     agent_panel_warning(mut v, th.amber, "edit-sensitive",
                         "[!] Sensitive path — Apply will ask for a second click to confirm. Check exactly what this changes before applying.")
                 }
-                v.scroll("agent-diff", ui.Box { gap: 1.0 }) { mut v =>
-                    if p.diff_text.is_empty() {
-                        v.text("nodiff", "(diff preview not computed)", th.muted)
-                    } else {
-                        agent_panel_diff_lines(mut v, th, p.diff_text, 200,
-                            agent_panel_line_count(p.proposal.new_text))
+                if p.diff_text.is_empty() {
+                    v.text("nodiff", "(diff preview not computed)", th.muted)
+                } else {
+                    let total = agent_panel_diff_total(p)
+                    let end = if p.diff_scroll + DIFF_PAGE_LINES < total {
+                        p.diff_scroll + DIFF_PAGE_LINES
+                    } else { total }
+                    v.text("diff-range",
+                        "Diff rows ${p.diff_scroll + 1}–${end} of ${total}${if p.diff_seen_end { "" } else { " — page to the end to enable Apply" }}",
+                        th.mono_small)
+                    agent_panel_diff_window(mut v, th, p)
+                    v.row("agent-diff-nav", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button_styled("diff-prev", "← Prev diff", th.ghost_btn,
+                            .DiffPage { delta: -1 })
+                        v.button_styled("diff-next", "Next diff →", th.secondary_btn,
+                            .DiffPage { delta: 1 })
                     }
                 }
                 v.row("agent-edit-buttons", ui.Box { gap: 8.0 }) { mut v =>
-                    if p.proposal.valid {
+                    if agent_panel_can_apply(p) {
                         v.button_styled("agent-apply", "Apply edit", th.primary_btn, .ApplyEdit)
+                    } else if p.proposal.valid {
+                        v.text("apply-locked", "Apply locked until full diff viewed", th.amber)
                     }
                     v.button_styled("agent-reject-edit", "Reject", th.secondary_btn, .RejectEdit)
                 }
@@ -280,6 +460,43 @@ pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
                     v.button_styled("agent-reject-command", "Reject", th.secondary_btn, .RejectCommand)
                 }
             }
+        }
+        if p.has_proposal && p.proposal.has_search {
+            v.col("agent-search", ui.Box { gap: 6.0, style: th.card }) { mut v =>
+                v.text("search-title", "PROPOSED SEARCH (read-only)", th.label)
+                if !p.proposal.valid {
+                    agent_panel_warning(mut v, th.remove, "search-invalid",
+                        "[!] Invalid proposal — search disabled: ${p.proposal.invalid_reason}")
+                }
+                v.text("search-sub", "Literal workspace search. Sensitive paths excluded; results return only if you send them.", th.muted)
+                agent_panel_text_lines(mut v, th, p.proposal.search_query)
+                v.row("agent-search-buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    if p.proposal.valid {
+                        v.button_styled("agent-run-search", "Run search", th.primary_btn, .RunSearch)
+                    }
+                    v.button_styled("agent-reject-search", "Reject", th.secondary_btn, .RejectSearch)
+                }
+            }
+        }
+        if !p.tool_result.is_empty() {
+            v.col("agent-tool-result", ui.Box { gap: 6.0, style: th.card }) { mut v =>
+                v.text("tool-title", "SEARCH RESULTS — held, not sent", th.label)
+                let total = p.tool_rows.len()
+                let end = if p.tool_scroll + DIFF_PAGE_LINES < total {
+                    p.tool_scroll + DIFF_PAGE_LINES
+                } else { total }
+                v.text("tool-sub", "Rows ${p.tool_scroll + 1}–${end} of ${total}. Page to end to enable Send, or Discard.", th.muted)
+                for ix in p.tool_scroll..end {
+                    v.text("tool${ix}", p.tool_rows[ix], th.mono_small)
+                }
+                v.row("tool-nav", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("tool-prev", "← Prev", th.ghost_btn, .ToolPage { delta: -1 })
+                    v.button_styled("tool-next", "Next →", th.secondary_btn, .ToolPage { delta: 1 })
+                    v.button_styled("tool-discard", "Discard", th.secondary_btn, .DiscardToolResult)
+                }
+            }
+        }
+        }
         }
         if !p.status.is_empty() {
             v.row("agent-status-row", ui.Box { gap: 5.0, align: .Center }) { mut v =>
@@ -321,7 +538,8 @@ priv fn agent_role_style(th: VeinStyles, role: str) -> ui.StyleId {
 priv fn agent_panel_text_lines(mut v: ui.View<AgentMsg>, th: VeinStyles, text: str) {
     let n: u64 = 0
     for line in text.lines() {
-        v.text("l${n}", if line.is_empty() { " " } else { line }, th.text)
+        let safe = vein.core.sanitize_display(line)
+        v.text("l${n}", if safe.is_empty() { " " } else { safe }, th.text)
         n += 1
     }
 }
@@ -351,20 +569,51 @@ priv fn agent_panel_line_count(text: str) -> u64 {
     n
 }
 
-/// Diff preview: green + / red - (sign + colour, never colour alone),
-/// violet @@ headers, muted context. Capped at `cap` lines; when the
-/// cap bites, say plainly that Apply writes the full proposed text
-/// (`proposed_lines` lines), not just what is shown.
-priv fn agent_panel_diff_lines(mut v: ui.View<AgentMsg>, th: VeinStyles, text: str, cap: u64, proposed_lines: u64) {
-    let shown: u64 = 0
-    for line in text.lines() {
-        if shown >= cap {
-            v.text("trunc1", "Preview truncated — Apply writes the FULL proposed text (${proposed_lines} lines).", th.amber)
-            v.text("trunc2", "Review via Reject + re-ask in parts if unsure.", th.amber)
-            return
-        }
-        v.text("d${shown}", if line.is_empty() { " " } else { line },
-            th_diff_style(th, line))
-        shown += 1
+/// Diff preview window: exactly one page of lines is rendered
+/// (virtualized), so a huge diff costs one page per frame and the
+/// user must page through all of it before Apply unlocks. Lines
+/// are display-sanitized in core unified_diff; sanitize again here
+/// so a diff_text set by any other path cannot spoof with bidi.
+priv fn agent_panel_diff_window(mut v: ui.View<AgentMsg>, th: VeinStyles, p: AgentPanel) {
+    let end = if p.diff_scroll + DIFF_PAGE_LINES < p.diff_rows.len() {
+        p.diff_scroll + DIFF_PAGE_LINES
+    } else { p.diff_rows.len() }
+    for ix in p.diff_scroll..end {
+        v.text("d${ix}", p.diff_rows[ix], th_diff_style(th, p.diff_rows[ix]))
     }
+}
+
+test "agent panel: apply locked until diff end viewed" {
+    let p = AgentPanel {}
+    p.has_proposal = true
+    p.proposal.has_edit = true
+    p.proposal.valid = true
+    let diff = ""
+    for i in 0..95 { diff.push("+line ${i}\n") }
+    agent_panel_set_diff(mut p, diff, "+95 -0")
+    assert !agent_panel_can_apply(p)
+    assert agent_panel_handle(mut p, .ApplyEdit) is .None
+    let _ = agent_panel_handle(mut p, .DiffPage { delta: 1 })
+    assert p.diff_scroll == 10
+    assert !agent_panel_can_apply(p)
+    for _i in 0..9 { let _ = agent_panel_handle(mut p, .DiffPage { delta: 1 }) }
+    assert p.diff_seen_end
+    assert agent_panel_can_apply(p)
+    assert agent_panel_handle(mut p, .ApplyEdit) is .ApplyEdit
+    let _ = agent_panel_handle(mut p, .DiffPage { delta: -1 })
+    assert p.diff_scroll == 75
+}
+
+test "agent panel: short diff applies immediately, search action gated" {
+    let p = AgentPanel {}
+    p.has_proposal = true
+    p.proposal.has_edit = true
+    p.proposal.valid = true
+    agent_panel_set_diff(mut p, "+x\n", "+1 -0")
+    assert agent_panel_can_apply(p)
+    p.proposal.has_search = true
+    p.proposal.search_query = "needle"
+    assert agent_panel_handle(mut p, .RunSearch) is .RunSearch
+    p.proposal.valid = false
+    assert agent_panel_handle(mut p, .RunSearch) is .None
 }
