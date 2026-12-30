@@ -1,5 +1,12 @@
 # Vein build verification
 
+> **Historical snapshot (2026-12-28).** This document records one
+> verification run from 2026-12-28, when the core suite had 57
+> tests. It is kept as a dated record of that run and is **not**
+> the current state of the project: test counts, features, and
+> build results below are superseded by [STATUS.md](../STATUS.md)
+> and by CI on `main`. Do not cite the numbers here as current.
+
 Run: 2026-12-28, approx. 04:32–04:41 IST (2026-12-27 23:02–23:11 UTC),
 on this Linux VM only. Each command below was run once.
 
