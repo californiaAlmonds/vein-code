@@ -113,6 +113,11 @@ architecture.md intact.
   selected lines below with the selection landing on the copy;
   Ctrl/Cmd+Shift+Up/Down swaps the block with the neighbouring
   line; both one undo step, edge moves are clean no-ops, also
+  in the command palette. Delete line(s) added on this branch
+  (not yet merged): Ctrl/Cmd+Shift+K deletes the caret line or
+  every line touched by the selection (a selection ending at
+  column 0 excludes that final line), caret column clamped to
+  the surviving line, selection cleared, one undo step, also
   in the command palette. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
