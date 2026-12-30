@@ -103,7 +103,11 @@ architecture.md intact.
 - **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
-  (Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  (Duplicate/move lines landed: Ctrl/Cmd+Shift+D copies the
+  selected lines below with the selection landing on the copy;
+  Ctrl/Cmd+Shift+Up/Down swaps the block with the neighbouring
+  line; both one undo step, edge moves are clean no-ops, also
+  in the command palette. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights
