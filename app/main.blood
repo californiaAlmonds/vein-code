@@ -80,6 +80,11 @@ pub struct State {
     find_open: bool = false
     find_query: str = ""
     find_ix: u64 = 0
+    // Go-to-line bar (Ctrl/Cmd+G): one small input above the
+    // editor, same pattern as the find bar. Parsing/clamping is
+    // vein.core.resolve_goto (1-based byte columns).
+    goto_open: bool = false
+    goto_input: str = ""
     // Find-in-files panel (core/search.blood wired into the shell).
     // Hits are from the last explicit SearchRun; editing files does
     // not refresh them (picking a stale hit clamps the caret).
@@ -173,6 +178,10 @@ pub enum Msg {
     FindNext
     FindPrev
     CloseFind
+    OpenGoto
+    GotoInput { text: str }
+    GotoEnter
+    GotoCancel
     ReplaceInput { text: str }
     ReplaceAll
     OpenSearch
@@ -212,6 +221,9 @@ priv fn palette_field_id() -> ui.Id {
 }
 priv fn find_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("center").child("find").child("query")
+}
+priv fn goto_field_id() -> ui.Id {
+    ui.key("root").child("main").child("body").child("center").child("goto").child("query")
 }
 priv fn search_field_id() -> ui.Id {
     ui.key("root").child("main").child("body").child("center").child("search")
@@ -603,7 +615,7 @@ pub fn workspace_label(root: str) -> str {
 
 priv fn palette_commands_list() -> Vec<str> {
     [
-        "Save file", "Close tab", "Find in file", "Find in files",
+        "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
         "Toggle file tree", "Toggle bottom panel", "Toggle agent panel",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
@@ -1039,6 +1051,8 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                     s.run_output = ""
                     s.find_open = false
                     s.find_query = ""
+                    s.goto_open = false
+                    s.goto_input = ""
                     refresh_tree(mut s)
                     s.status = "Workspace: ${s.root} — git not run yet (open the GIT panel to run it)"
                 }
@@ -1125,6 +1139,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             if s.show_agent { cmds.focus(agent_field_id()) }
         }
         .ToggleHelp => {
+            s.goto_open = false
             s.show_help = !s.show_help
             // Focus the Close button so Esc/Enter work while the
             // overlay holds input; back to the editor on close.
@@ -1132,6 +1147,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             else { cmds.focus(editor_id()) }
         }
         .OpenPalette => {
+            s.goto_open = false
             collect_files(mut s)
             s.palette_open = true
             s.palette_commands = false
@@ -1140,6 +1156,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             cmds.focus(palette_field_id())
         }
         .OpenCommands => {
+            s.goto_open = false
             s.palette_open = true
             s.palette_commands = true
             s.palette_query = ""
@@ -1193,6 +1210,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             run_palette_command(mut s, name, mut cmds)
         }
         .OpenFind => {
+            s.goto_open = false
             s.find_open = true
             cmds.focus(find_field_id())
         }
@@ -1215,6 +1233,54 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             s.find_open = false
             cmds.focus(editor_id())
         }
+        .OpenGoto => {
+            // Gating: draw registers the global Ctrl/Cmd+G only
+            // while palette/help are closed (like the other
+            // chords), and this handler additionally refuses
+            // while palette/help/find/search or a quit/close
+            // confirm hold input.
+            // Already open: keep the typed input, do not reset.
+            if s.goto_open {
+                cmds.focus(goto_field_id())
+            } else if s.palette_open || s.show_help || s.find_open || s.search_open
+                || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Go to line: close the current panel first (Esc)"
+            } else if !has_tab(s) {
+                s.status = "Go to line: no file open — Ctrl/Cmd+P to quick-open"
+            } else {
+                s.goto_open = true
+                s.goto_input = ""
+                cmds.focus(goto_field_id())
+            }
+        }
+        .GotoInput { text } => s.goto_input = move text
+        .GotoEnter => {
+            if s.goto_open {
+                if !has_tab(s) {
+                    s.goto_open = false
+                    s.status = "Go to line: no file open — Ctrl/Cmd+P to quick-open"
+                } else if vein.core.resolve_goto(s.goto_input, s.tabs[s.active].buf)
+                    is .Some((line, col)) {
+                    // Jump: selection collapses, scroll follows
+                    // the existing ensure_visible logic.
+                    s.tabs[s.active].buf.set_caret(line, col, false)
+                    s.goto_open = false
+                    ensure_visible(mut s)
+                    s.status = "Ln ${line + 1}, Col ${col + 1}"
+                    cmds.focus(editor_id())
+                } else {
+                    // Invalid input: stay open so it can be
+                    // fixed; the caret does not move.
+                    s.status = "Go to line: enter N or N:col (1-based) — \"${s.goto_input}\" is not valid"
+                    cmds.focus(goto_field_id())
+                }
+            }
+        }
+        .GotoCancel => {
+            // Esc: close without moving the caret.
+            s.goto_open = false
+            cmds.focus(editor_id())
+        }
         .ReplaceInput { text } => s.replace_query = move text
         .ReplaceAll => {
             if has_tab(s) && !s.find_query.is_empty() {
@@ -1225,6 +1291,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .OpenSearch => {
+            s.goto_open = false
             s.search_open = true
             if s.search_note.is_empty() {
                 s.search_note = "Type a query and press Enter."
@@ -1306,6 +1373,9 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             } else if s.palette_open {
                 s.palette_open = false
                 cmds.focus(editor_id())
+            } else if s.goto_open {
+                s.goto_open = false
+                cmds.focus(editor_id())
             } else if s.find_open {
                 s.find_open = false
                 cmds.focus(editor_id())
@@ -1335,6 +1405,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .OpenReplace => {
+            s.goto_open = false
             s.find_open = true
             // With no find query yet, focus Find first — typing the
             // replacement before the search text helps no one.
@@ -2102,6 +2173,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.OpenFind)
     } else if name == "Find in files" {
         cmds.send(.OpenSearch)
+    } else if name == "Go to line" {
+        cmds.send(.OpenGoto)
     } else if name == "Quit Vein" {
         cmds.send(.QuitRequest)
     } else if name == "Toggle file tree" {
@@ -2146,6 +2219,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 else if ch == 112 { cmds.send(.OpenPalette) }
                 else if ch == 102 && shift { cmds.send(.OpenSearch) }
                 else if ch == 102 { cmds.send(.OpenFind) }
+                else if ch == 103 && !shift { cmds.send(.OpenGoto) }
                 else if ch == 113 { cmds.send(.QuitRequest) }
                 else if ch == 98 { s.show_tree = !s.show_tree }
                 else if ch == 106 { cmds.send(.ToggleBottom) }
@@ -2223,6 +2297,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
             if s.quit_confirm { s.quit_confirm = false }
             else if s.show_help { s.show_help = false }
             else if s.palette_open { s.palette_open = false }
+            else if s.goto_open { s.goto_open = false }
             else if s.find_open { s.find_open = false }
             else if s.search_open { s.search_open = false }
             else if has_tab(s) {
@@ -2551,6 +2626,10 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, .OpenCommands)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .OpenSearch)
+        // Registered like Ctrl+F/P/H: the chord also fires from
+        // text fields (the agent field has no Ctrl/Cmd+G of its
+        // own), so help can state it unconditionally.
+        v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods { cmd: true }, .OpenGoto)
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .QuitRequest)
         v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
         v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
@@ -2625,6 +2704,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                     if s.search_open {
                         draw_search(s, mut v, th)
+                    }
+                    if s.goto_open {
+                        draw_goto(s, mut v, th)
                     }
                     draw_editor(s, mut v, th, st, char_w, win_h, find_matches)
                     if s.show_bottom {
@@ -2768,6 +2850,32 @@ priv fn draw_find(s: State, mut v: ui.View<Msg>, th: VeinStyles, match_count: u6
     }
 }
 
+/// Go-to-line bar: same row/field pattern as the find bar.
+/// Enter jumps (invalid input keeps the bar open with a status
+/// message), Esc cancels without moving the caret.
+priv fn draw_goto(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    v.row("goto", ui.Box {
+        h: .Fixed { pt: 40.0 }, gap: 6.0, align: .Center, style: th.panel,
+    }) { mut v =>
+        v.text("glabel", "GO TO LINE", th.label)
+        v.field("query", "Line or line:col (e.g. 42 or 42:7)", s.goto_input,
+            ui.FieldSpec { w: .Fixed { pt: 260.0 }, h: .Fixed { pt: 30.0 } }) { move t =>
+            .GotoInput { text: move t }
+        }
+        v.on_key(.Enter, ui.Mods {}, .GotoEnter)
+        v.on_key(.Escape, ui.Mods {}, .GotoCancel)
+        v.button_styled("go", "Go", th.secondary_btn, .GotoEnter)
+        v.button_styled("close", "×", th.ghost_btn, .GotoCancel)
+        let hint = if has_tab(s) {
+            "${s.tabs[s.active].buf.line_count()} lines · Enter jumps · Esc cancels"
+        } else {
+            "Enter jumps · Esc cancels"
+        }
+        v.text("hint", hint, th.mono_muted)
+        v.space()
+    }
+}
+
 priv fn draw_search(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
     v.col("search", ui.Box {
         h: .Fixed { pt: 220.0 }, gap: 4.0, style: th.panel,
@@ -2887,6 +2995,7 @@ priv fn draw_editor(
             let chrome = 38.0 + 36.0 + 26.0
                 + (if s.show_bottom { 224.0 } else { 0.0 })
                 + (if s.find_open { 40.0 } else { 0.0 })
+                + (if s.goto_open { 40.0 } else { 0.0 })
                 + (if s.search_open { 220.0 } else { 0.0 })
                 + (if s.quit_confirm { 40.0 } else { 0.0 })
                 + (if s.confirm_close >= 0 { 40.0 } else { 0.0 })
@@ -3094,6 +3203,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+Tab      next tab (Shift: previous)",
                 "Cmd/Ctrl+F        find in file (Enter next, Shift+Enter prev)",
                 "Cmd/Ctrl+Shift+F  find in files (Enter searches, click a hit)",
+                "Cmd/Ctrl+G        go to line (N or N:col, Enter jumps)",
                 "Cmd/Ctrl+Q        quit (asks if unsaved; window × does not)",
                 "Cmd/Ctrl+H        find & replace",
                 "Cmd/Ctrl+/        toggle line comment",
@@ -3106,7 +3216,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
                 "Caret on/after a bracket highlights its pair",
-                "Esc               close overlay / find / clear selection",
+                "Esc               close overlay / find / go-to-line / clear selection",
                 "Copy/paste works in text fields; editor clipboard waits on upstream ui",
                 "Run commands are killed after 60s (no mid-run cancel yet)",
             ]

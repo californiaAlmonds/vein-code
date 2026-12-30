@@ -36,7 +36,7 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 153 tests pass (91 core + 62 app,
+with the Blood toolchain (below). 214 tests pass (135 core + 79 app,
 headless), and CI is green on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
@@ -46,7 +46,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard | Done; 91 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line | Done; 135 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -73,7 +73,8 @@ workspace shown is a throwaway test folder.
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
-  (Ctrl/Cmd+Shift+F), syntax highlighting, quick file switch, and a
+  (Ctrl/Cmd+Shift+F), go to line (Ctrl/Cmd+G, `N` or `N:col`), bracket-pair
+  highlighting, syntax highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
   close-request hook).

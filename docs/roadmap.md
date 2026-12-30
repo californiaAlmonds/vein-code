@@ -103,7 +103,10 @@ architecture.md intact.
 - **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
-  (Bracket matching landed: caret on/after `()[]{}` highlights
+  (Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  `:N`, `:N:col` with 1-based byte columns consistent with the
+  buffer caret, clamped to the buffer, Esc cancels; also in the
+  command palette. Bracket matching landed: caret on/after `()[]{}` highlights
   the pair, stack-based nesting, 100k-byte scan cap per recompute,
   result cached per tab by buffer revision/caret/extension so
   frames never rescan. Same-line string/comment brackets are

@@ -1480,3 +1480,141 @@ test "main: agent search excludes sensitive paths and holds results" {
         t.close()?
     }
 }
+
+test "main: go to line opens, jumps, clamps, scrolls, clears selection" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        let text = ""
+        for i in 0..100 { text.push("line ${i}\n") }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text(move text),
+        })
+        s.visible_lines = 10
+        // Selection up, then jump: selection collapses at target.
+        s.tabs[0].buf.set_caret(0, 0, false)
+        s.tabs[0].buf.set_caret(0, 4, true)
+        assert s.tabs[0].buf.selection().is_some()
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move cmds)
+        assert s.goto_open
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoInput { text: "50:3" }, move cmds2)
+        let cmds3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoEnter, move cmds3)
+        assert !s.goto_open
+        let (line, col) = s.tabs[0].buf.caret()
+        assert line == 49 && col == 2
+        assert s.tabs[0].buf.selection().is_none()
+        assert s.status == "Ln 50, Col 3"
+        // Target scrolled into the visible window.
+        assert s.tabs[0].scroll <= 49 && 49 < s.tabs[0].scroll + 10
+        // Past-the-end clamps to the last line; :N form works.
+        let cmds4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move cmds4)
+        let cmds5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoInput { text: ":9999" }, move cmds5)
+        let cmds6 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoEnter, move cmds6)
+        let (line2, col2) = s.tabs[0].buf.caret()
+        assert line2 == 100 && col2 == 0
+        maintest_render(s)
+    }
+}
+
+test "main: go to line guards, invalid input, esc, and no-tab" {
+    provide { std.sys.Host } {
+        // No file open: status message, bar stays closed.
+        let s = State { root: ".", workspace_input: "." }
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move cmds)
+        assert !s.goto_open
+        assert s.status.contains("no file open")
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree"),
+        })
+        s.tabs[0].buf.set_caret(1, 2, false)
+        // Find/palette/help/search surfaces capture input: the
+        // chord handler refuses behind each of them.
+        for guard in 0..4 {
+            s.find_open = guard == 0
+            s.palette_open = guard == 1
+            s.show_help = guard == 2
+            s.search_open = guard == 3
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .OpenGoto, move c)
+            assert !s.goto_open
+        }
+        s.find_open = false
+        s.palette_open = false
+        s.show_help = false
+        s.search_open = false
+        // Invalid input: bar stays open, caret does not move.
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c1)
+        assert s.goto_open
+        maintest_render(s)
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoInput { text: "0" }, move c2)
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoEnter, move c3)
+        assert s.goto_open
+        let (line, col) = s.tabs[0].buf.caret()
+        assert line == 1 && col == 2
+        assert s.status.contains("not valid")
+        // Re-opening while open preserves the typed input.
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c4)
+        assert s.goto_open && s.goto_input == "0"
+        // Esc cancels without moving the caret.
+        let c5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .GotoCancel, move c5)
+        assert !s.goto_open
+        let (line2, col2) = s.tabs[0].buf.caret()
+        assert line2 == 1 && col2 == 2
+        // EscapeGlobal also closes the bar before clearing selection.
+        let c6 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c6)
+        assert s.goto_open
+        let c7 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EscapeGlobal, move c7)
+        assert !s.goto_open
+        // Opening find closes the goto bar instead of stacking,
+        // and a pending quit confirm blocks opening it.
+        let c8 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c8)
+        assert s.goto_open
+        let c9 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenFind, move c9)
+        assert !s.goto_open && s.find_open
+        s.find_open = false
+        s.quit_confirm = true
+        let c10 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c10)
+        assert !s.goto_open
+        s.quit_confirm = false
+        // Palette, commands and help clear the goto bar instead
+        // of stacking over it.
+        let c11 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c11)
+        assert s.goto_open
+        let c12 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenPalette, move c12)
+        assert !s.goto_open && s.palette_open
+        s.palette_open = false
+        let c13 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c13)
+        assert s.goto_open
+        let c14 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenCommands, move c14)
+        assert !s.goto_open && s.palette_open
+        s.palette_open = false
+        let c15 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenGoto, move c15)
+        assert s.goto_open
+        let c16 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleHelp, move c16)
+        assert !s.goto_open && s.show_help
+    }
+}

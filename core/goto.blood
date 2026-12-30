@@ -1,0 +1,178 @@
+/// Go-to-line target parsing and clamping for the editor shell.
+///
+/// Accepted input (after trimming surrounding whitespace):
+/// `N`, `N:col`, `:N`, and `:N:col`, where `N` and `col` are
+/// 1-based decimal integers and `col` defaults to 1. Whitespace
+/// around the colon is tolerated (`12 : 5`). Everything else is
+/// invalid: empty input, a bare `:`, `0` (line or column — zero
+/// is rejected, not clamped to 1), signs (`-3`, `+3`), decimals,
+/// hex, embedded spaces (`1 2`), a trailing colon (`12:`), and
+/// extra colon parts (`12:5:6`).
+///
+/// Columns are 1-based UTF-8 *byte* columns, consistent with
+/// `Buffer` caret columns (`caret_col` is a byte offset and the
+/// status bar shows `Col caret_col + 1`): column `c` means byte
+/// offset `c - 1` in the line, not the c-th character and not a
+/// visual column (tabs are one byte). A column landing inside a
+/// multi-byte character snaps back to that character's first
+/// byte; a column past the end of the line clamps to the line's
+/// byte length. A line past the end of the buffer clamps to the
+/// last line. Absurdly large numbers saturate during parsing
+/// (see GOTO_SATURATE) instead of overflowing, so they clamp
+/// like any other past-the-end target.
+namespace vein.core
+
+/// Parse saturation cap: far past any real line/column, far
+/// below u64 overflow, so `99999999999999999999999` clamps to
+/// the end of the buffer instead of wrapping to a small line.
+pub const GOTO_SATURATE: u64 = 1000000000000
+
+/// One `N` part: decimal digits only, value >= 1, saturating.
+/// `.None` for empty, non-digit, or zero.
+priv fn goto_parse_part(part: str) -> Option<u64> {
+    let t: str = part.trim()
+    if t.len == 0 { return .None }
+    let value: u64 = 0
+    for i in 0..t.len {
+        let b: u8 = t.byte(i)
+        if b < '0' || b > '9' { return .None }
+        if value < GOTO_SATURATE {
+            value = value * 10 + (b - '0').to_u64()
+            if value > GOTO_SATURATE { value = GOTO_SATURATE }
+        }
+    }
+    if value == 0 { return .None }
+    .Some(value)
+}
+
+/// Parse go-to-line input into a requested 1-based (line, col),
+/// col defaulting to 1. `.None` when the input is not one of
+/// the accepted forms (see module header). The result is the
+/// *requested* position; use `resolve_goto` to clamp it into a
+/// concrete buffer.
+pub fn parse_goto(input: str) -> Option<(u64, u64)> {
+    let t: str = input.trim()
+    if t.starts_with(":") { t = t[1..t.len].trim() }
+    if t.len == 0 { return .None }
+    let colon: u64 = t.find(":") ?? t.len
+    if colon == t.len {
+        let line = goto_parse_part(t)
+        if line is .Some(n) { return .Some((n, 1)) }
+        return .None
+    }
+    let line = goto_parse_part(t[0..colon])
+    let col = goto_parse_part(t[colon + 1..t.len])
+    if line is .Some(n) && col is .Some(c) {
+        return .Some((n, c))
+    }
+    .None
+}
+
+/// Parse `input` and clamp it into `buf`, returning the 0-based
+/// (line, byte-column) caret position to jump to, or `.None`
+/// for invalid input. Line clamps to the last line, column to
+/// the target line's byte length, snapped back to a char
+/// boundary (see module header for the byte-column semantics).
+pub fn resolve_goto(input: str, buf: Buffer) -> Option<(u64, u64)> {
+    let parsed = parse_goto(input)
+    if parsed is .Some((req_line, req_col)) {
+        let count: u64 = buf.line_count()
+        let line: u64 = if req_line > count { count - 1 } else { req_line - 1 }
+        let text: str = buf.line(line)
+        let want: u64 = req_col - 1
+        let col: u64 = if want > text.len { text.len } else { want }
+        return .Some((line, text.floor_char_boundary(col)))
+    }
+    .None
+}
+
+priv fn goto_assert_parse(input: str, line: u64, col: u64) {
+    let r = parse_goto(input)
+    assert r.is_some()
+    let v = r ?? (0u64, 0u64)
+    assert v.0 == line && v.1 == col
+}
+
+priv fn goto_assert_resolve(input: str, buf: Buffer, line: u64, col: u64) {
+    let r = resolve_goto(input, buf)
+    assert r.is_some()
+    let v = r ?? (999999u64, 999999u64)
+    assert v.0 == line && v.1 == col
+}
+
+test "goto: parse accepts N, N:col, :N, :N:col" {
+    goto_assert_parse("1", 1, 1)
+    goto_assert_parse("42", 42, 1)
+    goto_assert_parse("42:7", 42, 7)
+    goto_assert_parse(":42", 42, 1)
+    goto_assert_parse(":42:7", 42, 7)
+    goto_assert_parse("  42 : 7  ", 42, 7)
+    goto_assert_parse("007", 7, 1)
+    goto_assert_parse(": 3", 3, 1)
+}
+
+test "goto: parse rejects empty, zero, signed, non-numeric" {
+    assert parse_goto("").is_none()
+    assert parse_goto("   ").is_none()
+    assert parse_goto(":").is_none()
+    assert parse_goto("0").is_none()
+    assert parse_goto("00").is_none()
+    assert parse_goto("1:0").is_none()
+    assert parse_goto("-3").is_none()
+    assert parse_goto("+3").is_none()
+    assert parse_goto("3:-1").is_none()
+    assert parse_goto("abc").is_none()
+    assert parse_goto("12a").is_none()
+    assert parse_goto("1.5").is_none()
+    assert parse_goto("0x10").is_none()
+    assert parse_goto("1 2").is_none()
+    assert parse_goto("12:").is_none()
+    assert parse_goto(":12:").is_none()
+    assert parse_goto("12:5:6").is_none()
+    assert parse_goto("::12").is_none()
+}
+
+test "goto: huge numbers saturate instead of overflowing" {
+    goto_assert_parse("99999999999999999999999999", GOTO_SATURATE, 1)
+    let buf = Buffer.from_text("one\ntwo\nthree")
+    goto_assert_resolve("99999999999999999999999999", buf, 2, 0)
+    goto_assert_resolve("2:99999999999999999999999999", buf, 1, 3)
+}
+
+test "goto: resolve clamps line and column into the buffer" {
+    let buf = Buffer.from_text("alpha\nbeta\ngamma")
+    goto_assert_resolve("1", buf, 0, 0)
+    goto_assert_resolve("2:3", buf, 1, 2)
+    goto_assert_resolve("3:6", buf, 2, 5)
+    // Column past the line end clamps to the line's byte length.
+    goto_assert_resolve("2:100", buf, 1, 4)
+    // Line past the end clamps to the last line (col still applies).
+    goto_assert_resolve("99", buf, 2, 0)
+    goto_assert_resolve("99:4", buf, 2, 3)
+    // Trailing newline yields a final empty line; it is reachable.
+    let buf2 = Buffer.from_text("alpha\n")
+    goto_assert_resolve("2", buf2, 1, 0)
+    goto_assert_resolve("2:5", buf2, 1, 0)
+    // Empty buffer is one empty line.
+    let buf3 = Buffer.from_text("")
+    goto_assert_resolve("1", buf3, 0, 0)
+    goto_assert_resolve("10:10", buf3, 0, 0)
+    assert resolve_goto("0", buf).is_none()
+    assert resolve_goto("", buf).is_none()
+}
+
+test "goto: column is a 1-based byte column, snapped to a char boundary" {
+    // Line: a(0) e-acute(1-2) check(3-5) b(6), byte length 7.
+    // Col c -> byte offset c-1, exactly like Buffer caret_col.
+    let buf = Buffer.from_text("aé✓b\nsecond")
+    goto_assert_resolve("1:1", buf, 0, 0)
+    goto_assert_resolve("1:2", buf, 0, 1)
+    // Col 3 is byte 2, inside the 2-byte char: snaps to its start.
+    goto_assert_resolve("1:3", buf, 0, 1)
+    goto_assert_resolve("1:4", buf, 0, 3)
+    // Col 6 is byte 5, inside the 3-byte char: snaps to its start.
+    goto_assert_resolve("1:6", buf, 0, 3)
+    goto_assert_resolve("1:7", buf, 0, 6)
+    goto_assert_resolve("1:8", buf, 0, 7)
+    goto_assert_resolve("1:100", buf, 0, 7)
+}
