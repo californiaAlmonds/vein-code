@@ -320,6 +320,95 @@ priv fn seg_is_named_dir_variant(seg: str, base: str, is_last: bool) -> bool {
 /// (ASCII) and separator-agnostic. Warning-only, so it errs toward
 /// flagging (e.g. "secrets.md", "tokenizer.py" via token*).
 pub fn is_sensitive_path(rel: str) -> bool {
+    if is_sensitive_path_inner(rel) { return true }
+    // Vim swap names prepend a dot: the swap for compose.yml is
+    // .compose.yml.swp, but the swap for .env.production is
+    // .env.production.swp — the leading dot is ambiguous. So
+    // also classify the dot-stripped spelling of each swap
+    // segment (one at a time, plus all at once) and flag if
+    // either reading is sensitive. Ordinary swaps stay ordinary
+    // under both readings (.main.blood.swp / main.blood.swp).
+    // Detection runs on the tail-unwrapped segment, so a second
+    // editor tail after the swap suffix (.compose.yml.swp.bak,
+    // #.compose.yml.swp#, .compose.yml.swp~) still counts.
+    let segs: Vec<str> = path_segments(normalize_path(rel))
+    let swap_variant: Vec<str> = []
+    for i in 0..segs.len() {
+        let seg = swap_unwrapped(path_lower(segs[i].clone()))
+        if seg.len() > 6 && seg.starts_with(".")
+            && (seg.ends_with(".swp") || seg.ends_with(".swo") || seg.ends_with(".swn"))
+            && seg[1..seg.len()].contains(".") {
+            // Variant segment: inner name without the swap dot
+            // or suffix (compose.yml, tasks.json).
+            swap_variant.push(seg[1..seg.len() - 4].clone())
+        } else {
+            swap_variant.push("")
+        }
+    }
+    let any_swap = false
+    for v in swap_variant { if !v.is_empty() { any_swap = true } }
+    if !any_swap { return false }
+    // Variants: each swap segment alone, then all together.
+    let swap_ix: Vec<u64> = []
+    for i in 0..segs.len() {
+        if !swap_variant[i].is_empty() { swap_ix.push(i) }
+    }
+    for v in 0..swap_ix.len() + 1 {
+        let out: str = ""
+        for i in 0..segs.len() {
+            if i > 0 { out.push("/") }
+            let strip_dot = v == swap_ix.len()
+                || (v < swap_ix.len() && swap_ix[v] == i)
+            if strip_dot && !swap_variant[i].is_empty() {
+                out.push(swap_variant[i])
+            } else {
+                out.push(segs[i])
+            }
+        }
+        if is_sensitive_path_inner(out) { return true }
+    }
+    false
+}
+
+/// Segment with editor tails after a possible swap suffix removed
+/// (ADS colon, trailing dots/spaces, ~, #...#, .#, backup
+/// suffixes other than the swap suffixes themselves), for swap
+/// detection in is_sensitive_path. Input is already lowercased.
+priv fn swap_unwrapped(seg_in: str) -> str {
+    let seg: str = seg_in.clone()
+    let seg_end = seg.len
+    let colon = seg.find(":") ?? seg.len
+    if colon < seg_end { seg_end = colon }
+    while seg_end > 0 && (seg.byte(seg_end - 1) == '.' || seg.byte(seg_end - 1) == ' ') {
+        seg_end -= 1
+    }
+    if seg_end == 0 { return seg }
+    seg = seg[0..seg_end].clone()
+    let unwrapping = true
+    while unwrapping {
+        unwrapping = false
+        if seg.len() > 1 && seg.ends_with("~") {
+            seg = seg[0..seg.len() - 1].clone()
+            unwrapping = true
+        } else if seg.len() > 2 && seg.starts_with("#") && seg.ends_with("#") {
+            seg = seg[1..seg.len() - 1].clone()
+            unwrapping = true
+        } else if seg.len() > 2 && seg.starts_with(".#") {
+            seg = seg[2..seg.len()].clone()
+            unwrapping = true
+        } else {
+            for suffix in [".bak", ".orig", ".old", ".save", ".tmp", ".json"] {
+                if seg.len() > suffix.len() && seg.ends_with(suffix) {
+                    seg = seg[0..seg.len() - suffix.len()].clone()
+                    unwrapping = true
+                }
+            }
+        }
+    }
+    seg
+}
+
+priv fn is_sensitive_path_inner(rel: str) -> bool {
     let segs: Vec<str> = path_segments(normalize_path(rel))
     let prev: str = ""
     let in_gitlab: bool = false
@@ -339,18 +428,49 @@ pub fn is_sensitive_path(rel: str) -> bool {
             seg_end -= 1
         }
         let seg: str = if seg_end == 0 { seg0 } else { seg0[0..seg_end].clone() }
-        // Suffix-append bypass: prod.env.bak / private.key.orig /
-        // vars.tfvars.json are the same secret with a tail.
-        let stripped = true
-        while stripped {
-            stripped = false
-            for suffix in [".bak", ".orig", ".old", ".save", ".swp", ".tmp", ".json"] {
-                if seg.len() > suffix.len() && seg.ends_with(suffix)
+        // Editor backup/autosave spellings name the same content:
+        // "file~" (Emacs/Vim backup), "#file#" (Emacs autosave),
+        // ".#file" (Emacs lock), plus backup suffixes (.bak/.orig/
+        // .old/.save/.swp/.swo/.swn/.tmp). Unwrap/strip them in
+        // ONE interleaved loop, so combined tails resolve in any
+        // order ("#.env#~", ".env~.bak", "#.env#.swo"), and
+        // classify the inner name; ordinary backups ("notes.txt~",
+        // "#readme.md#", "notes.txt.bak") stay ordinary because
+        // the inner name is. A backup of a public key is NOT
+        // exempt below — the tail means it is not the exact
+        // public-key name. ".json" is not a backup suffix: it
+        // strips only over a secret stem (vars.tfvars.json),
+        // never off auth.json itself.
+        let had_backup_tail: bool = false
+        let unwrapping = true
+        while unwrapping {
+            unwrapping = false
+            if seg.len() > 1 && seg.ends_with("~") {
+                seg = seg[0..seg.len() - 1].clone()
+                had_backup_tail = true
+                unwrapping = true
+            } else if seg.len() > 2 && seg.starts_with("#") && seg.ends_with("#") {
+                seg = seg[1..seg.len() - 1].clone()
+                had_backup_tail = true
+                unwrapping = true
+            } else if seg.len() > 2 && seg.starts_with(".#") {
+                seg = seg[2..seg.len()].clone()
+                had_backup_tail = true
+                unwrapping = true
+            } else {
+                for suffix in [".bak", ".orig", ".old", ".save", ".swp", ".swo", ".swn", ".tmp"] {
+                    if seg.len() > suffix.len() && seg.ends_with(suffix) {
+                        seg = seg[0..seg.len() - suffix.len()].clone()
+                        had_backup_tail = true
+                        unwrapping = true
+                    }
+                }
+                if !unwrapping && seg.len() > 5 && seg.ends_with(".json")
                     && (seg.contains(".env") || seg.contains(".key")
                         || seg.contains(".pem") || seg.contains(".tfvars")
                         || seg.contains(".tfstate")) {
-                    seg = seg[0..seg.len() - suffix.len()].clone()
-                    stripped = true
+                    seg = seg[0..seg.len() - 5].clone()
+                    unwrapping = true
                 }
             }
         }
@@ -358,9 +478,10 @@ pub fn is_sensitive_path(rel: str) -> bool {
         // Public keys are not secrets: exact id_*.pub names are
         // exempt (a containing .ssh* directory still flags above
         // its own segment, and id_rsa.pub.bak stays sensitive).
-        if seg == "id_rsa.pub" || seg == "id_ed25519.pub"
+        if !had_backup_tail
+            && (seg == "id_rsa.pub" || seg == "id_ed25519.pub"
             || seg == "id_ecdsa.pub" || seg == "id_dsa.pub"
-            || (seg.starts_with("id_") && seg.ends_with("_sk.pub")) {
+            || (seg.starts_with("id_") && seg.ends_with("_sk.pub"))) {
             prev = seg
             continue
         }
@@ -536,6 +657,7 @@ pub fn is_sensitive_path(rel: str) -> bool {
             || seg_contains_ext(seg, ".kdbx")
             || seg_contains_ext(seg, ".tfstate") || seg_contains_ext(seg, ".tfvars")
             || seg_contains_ext(seg, ".jks") || seg_contains_ext(seg, ".ppk")
+            || seg_contains_ext(seg, ".keystore")
             || (!image_tail && (seg_contains_ext(seg, ".p8")
                 || seg_contains_ext(seg, ".age") || seg_contains_ext(seg, ".asc")
                 || seg_contains_ext(seg, ".ovpn")))
@@ -1141,4 +1263,80 @@ test "paths: is_sensitive_path buildkite/appveyor neighbours stay ordinary" {
     assert !is_sensitive_path(".buildkite")
     // A ".." that genuinely cancels the .buildkite segment.
     assert !is_sensitive_path(".buildkite/../ci.yml")
+}
+
+test "paths: editor backup spellings classify as the inner name" {
+    // file~ backups, #file# autosaves, .#file locks.
+    assert is_sensitive_path(".env~")
+    assert is_sensitive_path("#.env#")
+    assert is_sensitive_path(".#.env")
+    assert is_sensitive_path("config/#credentials.json#")
+    assert is_sensitive_path("id_rsa~")
+    assert is_sensitive_path("#id_ed25519#")
+    assert is_sensitive_path("private.key~")
+    assert is_sensitive_path("appveyor.yml~")
+    assert is_sensitive_path("#compose.yml#")
+    assert is_sensitive_path(".github~/workflows/ci.yml")
+    assert is_sensitive_path(".github/workflows~/ci.yml")
+    assert is_sensitive_path(".buildkite/hooks~/pre-command")
+    // Repeated/combined tails resolve too.
+    assert is_sensitive_path(".env~~")
+    assert is_sensitive_path("#.env#~")
+    // Vim swap alternates beside .swp.
+    assert is_sensitive_path(".env.swo")
+    assert is_sensitive_path("prod.env.swn")
+    // A backup of a public key is not the exact public-key name.
+    assert is_sensitive_path("id_rsa.pub~")
+    assert is_sensitive_path("#id_rsa.pub#")
+    assert !is_sensitive_path("id_rsa.pub")
+    // Ordinary backups stay ordinary: the inner name decides.
+    assert !is_sensitive_path("notes.txt~")
+    assert !is_sensitive_path("#readme.md#")
+    assert !is_sensitive_path(".#main.blood")
+    assert !is_sensitive_path("src/main.blood~")
+    assert !is_sensitive_path("~")
+    assert !is_sensitive_path("#notes#")
+    assert !is_sensitive_path("docs/buildkite.md~")
+    // Combined tails resolve in either order.
+    assert is_sensitive_path(".env~.bak")
+    assert is_sensitive_path("#.env#.bak")
+    assert is_sensitive_path(".env~.swo")
+    assert is_sensitive_path("private.key~.bak")
+    // Swap/backup suffixes classify as the inner name even when
+    // that name is only ends_with-matched (.keystore).
+    assert is_sensitive_path("release.keystore.swo")
+    assert is_sensitive_path("release.keystore.bak")
+    assert !is_sensitive_path("notes.txt.bak")
+    assert !is_sensitive_path("notes.txt.swo")
+    // Vim swap leading dot over exact-name files.
+    assert is_sensitive_path(".compose.yml.swp")
+    assert is_sensitive_path(".action.yml.swo")
+    assert is_sensitive_path(".vscode/.tasks.json.swp")
+    assert is_sensitive_path("gh/.hosts.yml.swp")
+    assert is_sensitive_path(".env.swp")
+    assert !is_sensitive_path(".main.blood.swp")
+    assert !is_sensitive_path(".notes.txt.swp")
+    // .keystore tails like the other strong extensions.
+    assert is_sensitive_path("release.keystore.txt")
+    assert is_sensitive_path("release.keystore.~1~")
+    assert is_sensitive_path("release.keystore.~")
+    // Swap of a dotfile-with-extension: leading dot is the
+    // file's own, both readings classify.
+    assert is_sensitive_path(".env.production.swp")
+    assert is_sensitive_path(".gitlab-ci.yml.swp")
+    assert is_sensitive_path(".travis.yml.swp")
+    assert is_sensitive_path(".pre-commit-config.yml.swp")
+    assert is_sensitive_path(".envrc.local.swp")
+    assert is_sensitive_path(".woodpecker.yml.swp")
+    assert is_sensitive_path(".drone.yml.swp")
+    assert !is_sensitive_path(".notes.md.swp")
+    // Swap spelling plus a second editor tail.
+    assert is_sensitive_path(".compose.yml.swp.bak")
+    assert is_sensitive_path(".compose.yml.swp~")
+    assert is_sensitive_path("#.compose.yml.swp#")
+    assert is_sensitive_path(".action.yml.swp~")
+    assert is_sensitive_path(".vscode/.tasks.json.swp.bak")
+    assert is_sensitive_path(".compose.yml.swp:stream")
+    assert is_sensitive_path("gh/.hosts.yml.swp:stream")
+    assert !is_sensitive_path(".main.blood.swp.bak")
 }
