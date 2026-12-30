@@ -204,6 +204,8 @@ pub enum Msg {
     OpenReplace
     ToggleRun
     ToggleComment
+    DuplicateLines
+    MoveLines { delta: i64 }
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -442,7 +444,17 @@ priv fn do_close_tab(mut s: State, ix: u64) {
 
 priv fn request_close(mut s: State, ix: u64) {
     if ix >= s.tabs.len() { return }
+    // Never stack a close confirm over the quit confirm.
+    if s.quit_confirm {
+        s.status = "Quit confirm is open — answer it first (Esc cancels)"
+        return
+    }
     if s.tabs[ix].buf.dirty() {
+        // The confirm replaces the bars; never stack both.
+        s.goto_open = false
+        s.goto_input = ""
+        s.find_open = false
+        s.search_open = false
         s.confirm_close = ix.to_i64()
         s.status = "Unsaved changes in ${s.tabs[ix].path}"
     } else {
@@ -617,6 +629,7 @@ priv fn palette_commands_list() -> Vec<str> {
     [
         "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
         "Toggle file tree", "Toggle bottom panel", "Toggle agent panel",
+        "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1075,7 +1088,10 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 if save_tab(mut s, ix) { do_close_tab(mut s, ix) }
             }
         }
-        .CancelClose => s.confirm_close = -1
+        .CancelClose => {
+            s.confirm_close = -1
+            cmds.focus(editor_id())
+        }
         .EditorText { text } => {
             if has_tab(s) && !s.palette_open {
                 disarm_agent_context(mut s)
@@ -1139,14 +1155,21 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             if s.show_agent { cmds.focus(agent_field_id()) }
         }
         .ToggleHelp => {
+            if !s.show_help && (s.quit_confirm || s.confirm_close >= 0) {
+                s.status = "Answer the confirm first (Esc cancels)"
+            } else {
             s.goto_open = false
             s.show_help = !s.show_help
             // Focus the Close button so Esc/Enter work while the
             // overlay holds input; back to the editor on close.
             if s.show_help { cmds.focus(help_close_id()) }
             else { cmds.focus(editor_id()) }
+            }
         }
         .OpenPalette => {
+            if s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Answer the confirm first (Esc cancels)"
+            } else {
             s.goto_open = false
             collect_files(mut s)
             s.palette_open = true
@@ -1154,14 +1177,19 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             s.palette_query = ""
             s.palette_sel = 0
             cmds.focus(palette_field_id())
+            }
         }
         .OpenCommands => {
+            if s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Answer the confirm first (Esc cancels)"
+            } else {
             s.goto_open = false
             s.palette_open = true
             s.palette_commands = true
             s.palette_query = ""
             s.palette_sel = 0
             cmds.focus(palette_field_id())
+            }
         }
         .ClosePalette => {
             s.palette_open = false
@@ -1210,9 +1238,13 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             run_palette_command(mut s, name, mut cmds)
         }
         .OpenFind => {
+            if s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Answer the confirm first (Esc cancels)"
+            } else {
             s.goto_open = false
             s.find_open = true
             cmds.focus(find_field_id())
+            }
         }
         .FindQuery { text } => {
             s.find_query = move text
@@ -1291,12 +1323,16 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .OpenSearch => {
+            if s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Answer the confirm first (Esc cancels)"
+            } else {
             s.goto_open = false
             s.search_open = true
             if s.search_note.is_empty() {
                 s.search_note = "Type a query and press Enter."
             }
             cmds.focus(search_field_id())
+            }
         }
         .CloseSearch => {
             s.search_open = false
@@ -1334,6 +1370,12 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             } else {
                 s.quit_confirm = true
                 s.palette_open = false
+                // Bars close instead of stacking under the confirm.
+                s.goto_open = false
+                s.goto_input = ""
+                s.find_open = false
+                s.search_open = false
+                s.confirm_close = -1
                 s.status = "Unsaved changes in ${dirty_count(s)} tab(s) — quit anyway?"
             }
         }
@@ -1367,6 +1409,11 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             if s.quit_confirm {
                 s.quit_confirm = false
                 s.status = "Quit cancelled"
+                cmds.focus(editor_id())
+            } else if s.confirm_close >= 0 {
+                s.confirm_close = -1
+                s.status = "Close cancelled"
+                cmds.focus(editor_id())
             } else if s.show_help {
                 s.show_help = false
                 cmds.focus(editor_id())
@@ -1405,6 +1452,9 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .OpenReplace => {
+            if s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Answer the confirm first (Esc cancels)"
+            } else {
             s.goto_open = false
             s.find_open = true
             // With no find query yet, focus Find first — typing the
@@ -1413,6 +1463,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 cmds.focus(find_field_id())
             } else {
                 cmds.focus(replace_field_id())
+            }
             }
         }
         .ToggleRun => {
@@ -1433,6 +1484,38 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                     disarm_agent_context(mut s)
                     s.tabs[s.active].buf.toggle_comment(prefix)
                     ensure_visible(mut s)
+                }
+            }
+        }
+        .DuplicateLines => {
+            // Refuse behind an overlay/bar/confirm (the global
+            // chord can fire from a text field; like ToggleComment
+            // it still acts from plain panel fields).
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Duplicate line: close the current panel first (Esc)"
+            } else if has_tab(s) {
+                disarm_agent_context(mut s)
+                s.tabs[s.active].buf.duplicate_lines()
+                ensure_visible(mut s)
+                s.status = "Duplicated line(s)"
+            }
+        }
+        .MoveLines { delta } => {
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Move line: close the current panel first (Esc)"
+            } else if has_tab(s) {
+                disarm_agent_context(mut s)
+                if s.tabs[s.active].buf.move_lines(delta < 0) {
+                    ensure_visible(mut s)
+                    s.status = if delta < 0 { "Moved line(s) up" } else { "Moved line(s) down" }
+                } else {
+                    s.status = if delta < 0 {
+                        "Already at the top — nothing to move"
+                    } else {
+                        "Already at the bottom — nothing to move"
+                    }
                 }
             }
         }
@@ -2183,6 +2266,12 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.ToggleBottom)
     } else if name == "Toggle agent panel" {
         cmds.send(.ToggleAgent)
+    } else if name == "Duplicate line(s)" {
+        cmds.send(.DuplicateLines)
+    } else if name == "Move line(s) up" {
+        cmds.send(.MoveLines { delta: -1 })
+    } else if name == "Move line(s) down" {
+        cmds.send(.MoveLines { delta: 1 })
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
@@ -2225,6 +2314,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 else if ch == 106 { cmds.send(.ToggleBottom) }
                 else if ch == 108 { cmds.send(.ToggleAgent) }
                 else if ch == 47 { cmds.send(.ToggleComment) }
+                else if ch == 100 && shift { cmds.send(.DuplicateLines) }
                 else if ch == 63 { cmds.send(.ToggleHelp) }
                 else if ch == 96 { cmds.send(.ToggleRun) }
                 else if ch == 104 { cmds.send(.OpenReplace) }
@@ -2262,6 +2352,8 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
             }
             .Left => if has_tab(s) { s.tabs[s.active].buf.home(shift) }
             .Right => if has_tab(s) { s.tabs[s.active].buf.end_key(shift) }
+            .Up => if shift { cmds.send(.MoveLines { delta: -1 }) }
+            .Down => if shift { cmds.send(.MoveLines { delta: 1 }) }
             _ => {}
         }
         ensure_visible(mut s)
@@ -2295,6 +2387,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
             // Esc does one thing regardless of which layer (editor
             // focus vs fields/buttons) the engine routes it to.
             if s.quit_confirm { s.quit_confirm = false }
+            else if s.confirm_close >= 0 { s.confirm_close = -1 }
             else if s.show_help { s.show_help = false }
             else if s.palette_open { s.palette_open = false }
             else if s.goto_open { s.goto_open = false }
@@ -2635,6 +2728,9 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
         v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleComment)
+        v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .DuplicateLines)
+        v.key(ui.KeyIn.Up, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: -1 })
+        v.key(ui.KeyIn.Down, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: 1 })
         v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { cmd: true, shift: true }, .ToggleHelp)
         v.key(ui.KeyIn.F { n: 1u8 }, ui.Mods {}, .ToggleHelp)
         v.key(ui.KeyIn.Char { ch: '`' }, ui.Mods { cmd: true }, .ToggleRun)
@@ -3207,6 +3303,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+Q        quit (asks if unsaved; window × does not)",
                 "Cmd/Ctrl+H        find & replace",
                 "Cmd/Ctrl+/        toggle line comment",
+                "Cmd/Ctrl+Shift+D  duplicate line(s)",
+                "Cmd/Ctrl+Shift+Up/Down  move line(s)",
                 "Cmd/Ctrl+B        toggle file tree",
                 "Cmd/Ctrl+J        toggle run/git panel",
                 "Cmd/Ctrl+`        toggle run panel",

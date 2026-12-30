@@ -1618,3 +1618,93 @@ test "main: go to line guards, invalid input, esc, and no-tab" {
         assert !s.goto_open && s.show_help
     }
 }
+
+test "main: duplicate and move lines via handle, guards, no stacking" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree\n"),
+        })
+        s.tabs[0].buf.set_caret(0, 1, false)
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .DuplicateLines, move c1)
+        assert s.tabs[0].buf.text() == "one\none\ntwo\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .MoveLines { delta: 1 }, move c2)
+        assert s.tabs[0].buf.text() == "one\ntwo\none\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 2
+        // Behind the goto bar the chords refuse instead of editing
+        // the buffer under the bar.
+        s.goto_open = true
+        s.goto_input = "2"
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .DuplicateLines, move c3)
+        assert s.tabs[0].buf.text() == "one\ntwo\none\nthree\n"
+        assert s.status.contains("close the current panel")
+        // Quit confirm (dirty tab) closes the goto bar instead of
+        // stacking over it.
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .QuitRequest, move c4)
+        assert s.quit_confirm
+        assert !s.goto_open && s.goto_input == ""
+        let c5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EscapeGlobal, move c5)
+        assert !s.quit_confirm
+        // Close-tab confirm likewise replaces the goto bar.
+        s.goto_open = true
+        s.goto_input = "3"
+        let c6 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseActive, move c6)
+        assert s.confirm_close == 0
+        assert !s.goto_open && s.goto_input == ""
+        let c7 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CancelClose, move c7)
+        assert s.confirm_close == -1
+        // Close confirm also replaces find/search bars, Esc
+        // cancels it, and a quit request supersedes it instead
+        // of stacking both confirms.
+        s.find_open = true
+        s.search_open = true
+        let c8 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseActive, move c8)
+        assert s.confirm_close == 0
+        assert !s.find_open && !s.search_open
+        let c9 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EscapeGlobal, move c9)
+        assert s.confirm_close == -1
+        assert s.status == "Close cancelled"
+        let c10 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseActive, move c10)
+        assert s.confirm_close == 0
+        let c11 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .QuitRequest, move c11)
+        assert s.quit_confirm && s.confirm_close == -1
+        // Reverse stacking: with the quit confirm up, close-tab
+        // and find/search/replace refuse instead of stacking.
+        let c12 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseActive, move c12)
+        assert s.confirm_close == -1 && s.quit_confirm
+        let c13 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenFind, move c13)
+        assert !s.find_open
+        let c14 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenSearch, move c14)
+        assert !s.search_open
+        let c15 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenReplace, move c15)
+        assert !s.find_open
+        // Palette/commands/help also refuse over a confirm.
+        let c16 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenPalette, move c16)
+        assert !s.palette_open
+        let c17 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenCommands, move c17)
+        assert !s.palette_open
+        let c18 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ToggleHelp, move c18)
+        assert !s.show_help
+        maintest_render(s)
+    }
+}
