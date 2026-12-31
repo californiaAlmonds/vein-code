@@ -36,8 +36,9 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 241 tests pass (154 core + 87 app,
-headless), and CI is green on Linux, macOS and Windows — the Windows job
+with the Blood toolchain (below). 244 tests pass (156 core + 88 app,
+headless; insert line below/above is on this branch, not yet
+merged), and CI is green on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
 been rendered and screenshot-verified on Linux (software Vulkan under
@@ -46,7 +47,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion | Done; 154 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below | Done; 156 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -87,7 +88,11 @@ workspace shown is a throwaway test folder.
   delete word (same modifiers +Backspace/Delete, also in the command
   palette; staged whitespace/word/punctuation runs, BOM never
   deleted — word ops are not in the v0.1.0-dev prerelease
-  binary either), syntax
+  binary either), insert line below/above (Ctrl/Cmd+Enter /
+  Ctrl/Cmd+Shift+Enter, also in the command palette; the new
+  line inherits the caret line's indentation, a BOM is never
+  displaced — on this branch, not yet merged, and not in the
+  prerelease binary), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
