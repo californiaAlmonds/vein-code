@@ -213,6 +213,7 @@ pub enum Msg {
     DeleteWordRight
     InsertLineBelow
     InsertLineAbove
+    JoinLines
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -681,6 +682,27 @@ priv fn apply_insert_line(mut s: State, above: bool) {
     s.status = if above { "Inserted line above" } else { "Inserted line below" }
 }
 
+/// Join the selected lines (or the caret line with the next)
+/// in the active tab, with shared status notes. The caller
+/// owns the guard policy: the global-chord/palette messages
+/// refuse behind any overlay/bar/confirm, exactly like
+/// duplicate/delete/indent/insert lines. Disarms an armed
+/// sensitive-context confirm only when the text actually
+/// changes; a last-line no-op keeps it valid.
+priv fn apply_join_lines(mut s: State) {
+    if !has_tab(s) {
+        s.status = "Join lines: no file open"
+        return
+    }
+    if s.tabs[s.active].buf.join_lines() {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = "Joined lines"
+    } else {
+        s.status = "Nothing to join here"
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -696,7 +718,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
         "Delete line(s)", "Indent lines", "Outdent lines",
         "Delete word left", "Delete word right",
-        "Insert line below", "Insert line above",
+        "Insert line below", "Insert line above", "Join lines",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1703,6 +1725,20 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_insert_line(mut s, true)
             }
         }
+        .JoinLines => {
+            // Refuse behind an overlay/bar/confirm, exactly like
+            // duplicate/delete/indent/insert lines (the global
+            // chord can fire from a text field; it still acts
+            // from plain panel fields). The palette path closes
+            // the palette before this message is handled, so it
+            // is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Join lines: close the current panel first (Esc)"
+            } else {
+                apply_join_lines(mut s)
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2472,6 +2508,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.InsertLineBelow)
     } else if name == "Insert line above" {
         cmds.send(.InsertLineAbove)
+    } else if name == "Join lines" {
+        cmds.send(.JoinLines)
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
@@ -2592,7 +2630,17 @@ priv fn handle_editor_key(
                 else if ch == 103 && !shift { cmds.send(.OpenGoto) }
                 else if ch == 113 { cmds.send(.QuitRequest) }
                 else if ch == 98 { s.show_tree = !s.show_tree }
-                else if ch == 106 { cmds.send(.ToggleBottom) }
+                // Ctrl/Cmd+Shift+J joins lines (VS Code); plain
+                // Ctrl/Cmd+J still toggles the run/git panel.
+                // `cmd` is physical Ctrl off macOS and Command
+                // on it; a `ctrl` chord (Super/Win, or macOS
+                // Control) and any Alt/Option combination are
+                // not the join chord and stay no-ops rather
+                // than toggling the panel. The dispatched
+                // message refuses behind overlays/bars/confirms
+                // like the other line ops.
+                else if ch == 106 && shift && cmd && !ctrl && !opt { cmds.send(.JoinLines) }
+                else if ch == 106 && !shift && cmd && !ctrl && !opt { cmds.send(.ToggleBottom) }
                 else if ch == 108 { cmds.send(.ToggleAgent) }
                 else if ch == 47 { cmds.send(.ToggleComment) }
                 else if ch == 100 && shift { cmds.send(.DuplicateLines) }
@@ -3060,6 +3108,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .QuitRequest)
         v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
         v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
+        v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true, shift: true }, .JoinLines)
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
         v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleComment)
         v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .DuplicateLines)
@@ -3669,7 +3718,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Ctrl/Alt+Bksp/Del    delete word left/right",
                 "Tab / Shift+Tab   indent selection / outdent (alone: spaces)",
                 "Cmd/Ctrl+B        toggle file tree",
-                "Cmd/Ctrl+J        toggle run/git panel",
+                "Cmd/Ctrl+J        toggle run/git panel (Shift: join lines)",
                 "Cmd/Ctrl+`        toggle run panel",
                 "Cmd/Ctrl+L        toggle agent panel",
                 "Cmd/Ctrl+A/Z/Y    select all / undo / redo",

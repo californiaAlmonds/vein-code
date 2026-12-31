@@ -1135,6 +1135,92 @@ pub fn Buffer.insert_line(mut b: Buffer, above: bool) -> bool {
     true
 }
 
+/// Join lines into one, VS Code style (Ctrl/Cmd+Shift+J). The
+/// range is the lines touched by the selection (a selection
+/// ending at column 0 excludes that final line, like
+/// delete/indent — buf_line_range); when that range is a single
+/// line, including no selection, it joins with the next line.
+/// Joining the last line is a clean no-op: returns false,
+/// records no undo step, does not dirty, and leaves the
+/// selection intact. The first line keeps its leading
+/// indentation (and a UTF-8 BOM at byte 0, which is never
+/// displaced or deleted) and loses its trailing spaces/tabs;
+/// each subsequent line is trimmed of leading and trailing
+/// spaces/tabs, lines that become empty are dropped, and the
+/// remaining parts join with a single space. A whitespace-only
+/// first line contributes nothing but a BOM if present (its
+/// whitespace is trailing whitespace, so it is trimmed, and no
+/// separator space is emitted before the next part). When every
+/// subsequent part is empty the result is the first line
+/// trimmed of trailing whitespace — and removing the newline(s)
+/// is itself a change, so joining "a" with the empty final line
+/// of "a\n" yields "a" and returns true (the trailing newline
+/// goes), while the caret on that final empty line itself is
+/// the last-line no-op above. Because at least two lines always
+/// collapse into one, the joined text can never equal the
+/// original range text; the identical-text check below is a
+/// defensive guard so a future range change cannot record a
+/// phantom undo step. Only ASCII spaces/tabs are trimmed, so
+/// multi-byte characters are never split; a shebang first line
+/// is a normal line here, like indent/insert-line. The caret
+/// lands at the first join boundary — the end of the first
+/// line's trimmed content, before the inserted space (or at
+/// that end when nothing followed) — and the selection is
+/// cleared. One undo step.
+pub fn Buffer.join_lines(mut b: Buffer) -> bool {
+    let (first, range_last) = buf_line_range(b)
+    let last = range_last
+    if first == last {
+        if last + 1 >= b.lines.len() { return false }
+        last += 1
+    }
+    let first_line = b.lines[first].clone()
+    let end = first_line.len
+    while end > 0 && (first_line.byte(end - 1) == ' '
+        || first_line.byte(end - 1) == '\t') { end -= 1 }
+    let joined: str = first_line[0..end].clone()
+    // Content beyond a lone BOM decides whether a separator
+    // space precedes the next surviving part. Only a BOM at
+    // byte 0 (line 0) is special: a BOM-only line elsewhere
+    // is ordinary content, so it counts as content here and
+    // a separator space follows it when joined.
+    let bom_len: u64 = if first == 0 && first_line.starts_with("\u{feff}") { 3 } else { 0 }
+    let has_content = end > bom_len
+    for i in first + 1..last + 1 {
+        let line = b.lines[i].clone()
+        let start = buf_indent_of(line)
+        let stop = line.len
+        while stop > start && (line.byte(stop - 1) == ' '
+            || line.byte(stop - 1) == '\t') { stop -= 1 }
+        if stop <= start { continue }
+        if has_content { joined.push(" ") }
+        joined.push(line[start..stop])
+        has_content = true
+    }
+    let original: str = ""
+    for i in first..last + 1 {
+        if i > first { original.push("\n") }
+        original.push(b.lines[i])
+    }
+    if joined == original { return false }
+    buf_push_undo(mut b)
+    let out: Vec<str> = []
+    for i in 0..first { out.push(b.lines[i].clone()) }
+    out.push(move joined)
+    let i: u64 = last + 1
+    while i < b.lines.len() {
+        out.push(b.lines[i].clone())
+        i += 1
+    }
+    b.lines = move out
+    let pos = buf_clamp_pos(b.lines, first, end)
+    b.caret_line = pos.0
+    b.caret_col = pos.1
+    b.goal_col = pos.1
+    b.has_anchor = false
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -2492,4 +2578,144 @@ test "buffer: insert_line edges: empty, last line, blank, BOM, shebang" {
     assert redo.insert_line(false)
     assert !redo.redo()
     assert redo.text() == "a\n\nb\n"
+}
+
+test "buffer: join_lines caret line, selection, col-0 end, one undo" {
+    // No selection: join the caret line with the next. The first
+    // line keeps its indent, trailing whitespace is trimmed,
+    // the next line is trimmed both ends, one space separates,
+    // and the caret lands at the join boundary (end of the
+    // first line's trimmed content, before the inserted space).
+    let buf = Buffer.from_text("    foo   \n\t  bar baz \t \nqux\n")
+    buf.set_caret(0, 2, false)
+    assert buf.join_lines()
+    assert buf.text() == "    foo bar baz\nqux\n"
+    assert buf.caret().0 == 0 && buf.caret().1 == 7
+    assert buf.selection().is_none()
+    assert buf.dirty()
+    // One undo step restores text and caret; redo rejoins.
+    assert buf.undo()
+    assert buf.text() == "    foo   \n\t  bar baz \t \nqux\n"
+    assert buf.caret().0 == 0 && buf.caret().1 == 2
+    assert !buf.dirty()
+    assert buf.redo()
+    assert buf.text() == "    foo bar baz\nqux\n"
+    // Multi-line selection joins every touched line, blank
+    // middle lines are dropped, selection is cleared, caret at
+    // the first boundary. Reversed selection joins the same.
+    let sel = Buffer.from_text("a\n\n   \n  b\n\tc  \nd\n")
+    sel.set_caret(0, 1, false)
+    sel.set_caret(4, 2, true)
+    assert sel.join_lines()
+    assert sel.text() == "a b c\nd\n"
+    assert sel.caret().0 == 0 && sel.caret().1 == 1
+    assert sel.selection().is_none()
+    assert sel.undo()
+    assert sel.text() == "a\n\n   \n  b\n\tc  \nd\n"
+    let rev = Buffer.from_text("a\n  b\nc\nd\n")
+    rev.set_caret(2, 1, false)
+    rev.set_caret(0, 0, true)
+    assert rev.join_lines()
+    assert rev.text() == "a b c\nd\n"
+    assert rev.caret().0 == 0 && rev.caret().1 == 1
+    // A selection ending at column 0 excludes that final line:
+    // lines 0-1 join, line 2 is untouched.
+    let col0 = Buffer.from_text("a\nb\nc\n")
+    col0.set_caret(0, 0, false)
+    col0.set_caret(2, 0, true)
+    assert col0.join_lines()
+    assert col0.text() == "a b\nc\n"
+    assert col0.caret().0 == 0 && col0.caret().1 == 1
+    // Exclusion leaving a single line joins that line with the
+    // next, exactly like no selection.
+    let col0one = Buffer.from_text("a\nb\nc\n")
+    col0one.set_caret(0, 1, false)
+    col0one.set_caret(1, 0, true)
+    assert col0one.join_lines()
+    assert col0one.text() == "a b\nc\n"
+    // Joining with a blank next line drops it; the line after
+    // is not pulled up (only the range collapses).
+    let blank = Buffer.from_text("a\n\nb\n")
+    blank.set_caret(0, 1, false)
+    assert blank.join_lines()
+    assert blank.text() == "a\nb\n"
+    assert blank.caret().0 == 0 && blank.caret().1 == 1
+    // Interior whitespace of a subsequent line is preserved;
+    // only its edges are trimmed. Unicode is never split.
+    let uni = Buffer.from_text("café  \n  naïve   x \n")
+    assert uni.join_lines()
+    assert uni.text() == "café naïve   x\n"
+    assert uni.caret().0 == 0 && uni.caret().1 == 5
+}
+
+test "buffer: join_lines edges: last line, trailing newline, BOM, no-change" {
+    // Last line (no trailing newline): clean no-op — no undo
+    // entry, not dirty, selection preserved.
+    let last = Buffer.from_text("a\nb")
+    last.set_caret(1, 0, false)
+    last.set_caret(1, 1, true)
+    assert !last.join_lines()
+    assert last.text() == "a\nb"
+    assert last.selection().is_some()
+    assert !last.dirty() && !last.undo()
+    // Single line and empty buffer are the same no-op; this is
+    // also the identical/no-change case (a successful join
+    // always removes at least one newline, so it always
+    // changes the text).
+    let one = Buffer.from_text("a")
+    assert !one.join_lines()
+    assert one.text() == "a" && !one.dirty() && !one.undo()
+    let empty = Buffer.from_text("")
+    assert !empty.join_lines()
+    assert empty.text() == "" && !empty.dirty() && !empty.undo()
+    // Trailing newline: joining "a" with the empty final line
+    // removes that newline — a real change, one undo step.
+    // The caret on the final empty line itself is a no-op.
+    let tail = Buffer.from_text("a\n")
+    tail.set_caret(0, 0, false)
+    assert tail.join_lines()
+    assert tail.text() == "a"
+    assert tail.caret().0 == 0 && tail.caret().1 == 1
+    assert tail.dirty()
+    assert tail.undo()
+    assert tail.text() == "a\n" && !tail.dirty()
+    let tail2 = Buffer.from_text("a\n")
+    tail2.set_caret(1, 0, false)
+    assert !tail2.join_lines()
+    assert tail2.text() == "a\n" && !tail2.dirty() && !tail2.undo()
+    // Every subsequent part empty: the result is the first line
+    // trimmed of trailing whitespace, newline removed.
+    let ws = Buffer.from_text("a   \n   \n")
+    ws.set_caret(0, 4, false)
+    assert ws.join_lines()
+    assert ws.text() == "a\n"
+    assert ws.caret().0 == 0 && ws.caret().1 == 1
+    // Whitespace-only first line contributes nothing and emits
+    // no leading separator space.
+    let blankfirst = Buffer.from_text("   \n  bar\n")
+    assert blankfirst.join_lines()
+    assert blankfirst.text() == "bar\n"
+    assert blankfirst.caret().0 == 0 && blankfirst.caret().1 == 0
+    // BOM first line: the BOM stays at byte 0, indent after it
+    // is preserved, caret counts its three bytes.
+    let bom = Buffer.from_text("\u{feff}  foo  \n  bar\n")
+    bom.set_caret(0, 5, false)
+    assert bom.join_lines()
+    assert bom.text() == "\u{feff}  foo bar\n"
+    assert bom.caret().0 == 0 && bom.caret().1 == 8
+    assert bom.undo()
+    assert bom.text() == "\u{feff}  foo  \n  bar\n"
+    // BOM plus whitespace only: BOM survives, no separator,
+    // caret right after the BOM.
+    let bom2 = Buffer.from_text("\u{feff}   \n  bar\n")
+    assert bom2.join_lines()
+    assert bom2.text() == "\u{feff}bar\n"
+    assert bom2.caret().0 == 0 && bom2.caret().1 == 3
+    // Joining after an undo invalidates redo.
+    let redo = Buffer.from_text("a\nb\n")
+    redo.insert("x")
+    assert redo.undo()
+    assert redo.join_lines()
+    assert !redo.redo()
+    assert redo.text() == "a b\n"
 }

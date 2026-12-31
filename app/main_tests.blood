@@ -2778,3 +2778,138 @@ test "main: Alt+Up/Down moves lines, Shift+Alt copies, guards, no-ops" {
         maintest_render(s)
     }
 }
+
+test "main: Ctrl/Cmd+Shift+J joins lines, plain J toggles panel, guards" {
+    provide { std.sys.Host } {
+        // Args to maintest_editor_key are (shift, cmd, ctrl,
+        // opt, mac) in delivered form: cmd is physical Ctrl
+        // off macOS and Command on it, ctrl is Super/Win or
+        // macOS Control, opt is Alt/Option.
+        // Palette entry exists by its exact name.
+        let found = false
+        for name in palette_commands_list() {
+            if name == "Join lines" { found = true }
+        }
+        assert found
+        // No file open.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .JoinLines, move c0)
+        assert empty.status == "Join lines: no file open"
+
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\n    two\nthree\nfour\n"),
+        })
+        // Ctrl+Shift+J (cmd off macOS) joins the caret line
+        // with the next, caret at the join boundary, and an
+        // armed sensitive-context confirm is disarmed.
+        s.tabs[0].buf.set_caret(0, 1, false)
+        s.agent_context_armed_path = "a.txt"
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.text() == "one two\nthree\nfour\n"
+        assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 3
+        assert s.status == "Joined lines"
+        assert s.agent_context_armed_path == ""
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "one\n    two\nthree\nfour\n"
+        assert s.tabs[0].buf.redo()
+        // Cmd+Shift+J on macOS (same cmd) joins the next pair.
+        s.tabs[0].buf.set_caret(1, 0, false)
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, true, true, false, false, true) == 1
+        assert s.tabs[0].buf.text() == "one two\nthree four\n"
+        assert s.status == "Joined lines"
+        // Plain Ctrl/Cmd+J still toggles the run/git panel and
+        // never joins, on both platforms.
+        let bottom_before = s.show_bottom
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, false, true, false, false, false) == 1
+        assert s.show_bottom != bottom_before
+        assert s.tabs[0].buf.text() == "one two\nthree four\n"
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, false, true, false, false, true) == 1
+        assert s.show_bottom == bottom_before
+        assert s.tabs[0].buf.text() == "one two\nthree four\n"
+        // Alt/Option combinations, a ctrl-only chord
+        // (Super/Win, or macOS Control), and cmd+ctrl never
+        // join and never toggle the panel instead, with or
+        // without Shift: nothing is dispatched, text and
+        // panel state are intact.
+        for (shift, cmd, ctrl, opt, mac) in [
+            (true, true, false, true, false),
+            (true, true, false, true, true),
+            (true, false, false, true, false),
+            (true, false, true, false, false),
+            (true, false, true, false, true),
+            (true, true, true, false, false),
+            (true, false, true, true, true),
+            (false, true, false, true, false),
+            (false, true, false, true, true),
+            (false, false, false, true, false),
+            (false, false, true, false, false),
+            (false, false, true, false, true),
+            (false, true, true, false, false),
+            (false, true, true, false, true),
+            (false, false, true, true, true),
+        ] {
+            assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, shift, cmd, ctrl, opt, mac) == 0
+            assert s.tabs[0].buf.text() == "one two\nthree four\n"
+            assert s.show_bottom == bottom_before
+        }
+        // Last-line no-op: status note, no undo entry beyond
+        // the joins, and an armed confirm stays armed.
+        s.tabs[0].buf.set_caret(2, 0, false)
+        s.agent_context_armed_path = "a.txt"
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.text() == "one two\nthree four\n"
+        assert s.status == "Nothing to join here"
+        assert s.agent_context_armed_path == "a.txt"
+        // The message refuses behind any overlay/bar/confirm,
+        // exactly like the other line ops, keeping an armed
+        // confirm armed.
+        s.tabs[0].buf.set_caret(0, 0, false)
+        for guard in 0..7 {
+            if guard == 0 { s.palette_open = true }
+            if guard == 1 { s.show_help = true }
+            if guard == 2 { s.goto_open = true }
+            if guard == 3 { s.find_open = true }
+            if guard == 4 { s.search_open = true }
+            if guard == 5 { s.quit_confirm = true }
+            if guard == 6 { s.confirm_close = 0 }
+            assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, true, true, false, false, false) == 1
+            assert s.status == "Join lines: close the current panel first (Esc)"
+            assert s.tabs[0].buf.text() == "one two\nthree four\n"
+            s.palette_open = false
+            s.show_help = false
+            s.goto_open = false
+            s.find_open = false
+            s.search_open = false
+            s.quit_confirm = false
+            s.confirm_close = -1
+        }
+        assert s.agent_context_armed_path == "a.txt"
+        // Palette dispatch by exact name routes to the message
+        // and joins the selected lines.
+        s.tabs[0].buf.set_caret(0, 0, false)
+        s.tabs[0].buf.set_caret(1, 5, true)
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Join lines", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.text() == "one two three four\n"
+        assert s.status == "Joined lines"
+        assert s.agent_context_armed_path == ""
+        // Help overlay (with the join-lines row) renders.
+        s.show_help = true
+        maintest_render(s)
+    }
+}

@@ -121,7 +121,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (`main` is at 245 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (`main` is at 248 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -154,7 +154,17 @@ architecture.md intact.
   Insert line below/above landed: Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter open a new
   line carrying the caret line's indentation with the caret
   at the end of it, selection cleared, one undo step, also
-  in the command palette; a BOM is never displaced. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  in the command palette; a BOM is never displaced. Join lines
+  landed: Ctrl/Cmd+Shift+J collapses the selected lines (a
+  column-0 selection end excluded), or the caret line with the
+  next, into one line — edge whitespace trimmed, blank lines
+  dropped, caret at the first join boundary, selection cleared,
+  one undo step, last line a clean no-op, also in the command
+  palette; plain Ctrl/Cmd+J still toggles the run/git panel and
+  Alt/Option combinations never join. Like the Alt move/copy
+  parity above, join lines is on `main` but unreleased for the
+  next prerelease and is not in the downloadable v0.2.0-dev
+  binaries (the 244-test build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights
