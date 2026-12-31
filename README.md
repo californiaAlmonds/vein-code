@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 252 tests pass on `main`
-(161 core + 91 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 255 tests pass on `main`
+(161 core + 94 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -74,7 +74,8 @@ workspace shown is a throwaway test folder.
 ## What works today (0.2.0-dev)
 
 Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
-lines (Ctrl/Cmd+Shift+J), and sort lines (command palette) below
+lines (Ctrl/Cmd+Shift+J), sort lines (command palette), and the
+scrolling palette/quick-open window below
 are on `main` but unreleased for the next prerelease; they are not in the currently downloadable
 v0.2.0-dev binaries.
 
@@ -113,6 +114,12 @@ v0.2.0-dev binaries.
   editing; the window close button cannot be vetoed yet — no upstream
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
+  Quick-open and the palette show a 14-row window that follows the
+  selection through longer result lists (position shown in the
+  hint line); Up/Down step, PageUp/PageDown jump one window, and
+  Home/End jump to the first/last result (in the palette they
+  navigate the list rather than moving the query caret, as in
+  VS Code).
 - **Agent panel** — bring your own key (any OpenAI-compatible endpoint).
   Chat with the current file/selection as context; proposed edits arrive as a
   diff you apply or reject. Agent-proposed commands are shown verbatim and run

@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#19 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#20 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -23,7 +23,8 @@ comment (PR #11), delete line(s) (PR #12), indent/outdent
 line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
 word motion/deletion (PR #15), insert line below/above
 (PR #16), the v0.2.0-dev release (PR #17), Alt/Option
-move/copy line(s) (PR #18), and join lines (PR #19) are on
+move/copy line(s) (PR #18), join lines (PR #19), and sort
+lines (PR #20) are on
 `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -37,7 +38,8 @@ production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
 line(s), join lines (Ctrl/Cmd+Shift+J), sort lines (command
-palette), and the 252-test count below are on `main` but
+palette), the scrolling palette/quick-open window, and the
+255-test count below are on `main` but
 unreleased for the next prerelease; the downloadable v0.2.0-dev binaries
 predate them and are the earlier 244-test build.
 
@@ -95,6 +97,15 @@ What exists:
   run/git panel) is likewise in the command palette behind the
   same guard; sort lines ascending/descending is palette-only
   (no keyboard chord, like VS Code) behind the same guard;
+  command palette and quick-open render a 14-row window that
+  follows the selection with minimal scrolling (stored window
+  top, reset on open/query change, defensively re-clamped in
+  draw so the selected row is always visible; row clicks carry
+  the real result index), PageUp/PageDown jump one window and
+  Home/End jump to the first/last result — in the palette
+  Home/End navigate the list instead of moving the query
+  field's text caret, as in VS Code — and the hint line shows
+  the 1-based position (naming the page keys on overflow);
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
@@ -113,7 +124,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **252 tests pass on `main`** (161 core + 91 app, headless;
+- **255 tests pass on `main`** (161 core + 94 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

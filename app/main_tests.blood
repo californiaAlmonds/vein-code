@@ -3027,3 +3027,182 @@ test "main: sort lines palette commands, guards, armed context" {
         maintest_render(s)
     }
 }
+
+test "main: palette window top follows selection, minimal scroll, defensive clamp" {
+    // Empty, fewer than a window, and exactly one window: no scroll.
+    assert palette_window_top(0, 0, 0) == 0
+    assert palette_window_top(8, 5, 9) == 0
+    assert palette_window_top(13, 0, 14) == 0
+    assert palette_window_top(3, 9, 14) == 0
+    // Inside the window the top does not move (minimal scroll).
+    assert palette_window_top(13, 0, 27) == 0
+    assert palette_window_top(10, 7, 27) == 7
+    assert palette_window_top(7, 7, 27) == 7
+    // Past the last visible row the window slides just enough:
+    // row 14 (0-based) is the first invisible one from top 0.
+    assert palette_window_top(14, 0, 27) == 1
+    assert palette_window_top(20, 1, 27) == 7
+    assert palette_window_top(26, 7, 27) == 13
+    // Back above the window, the top follows up to the selection.
+    assert palette_window_top(6, 7, 27) == 6
+    assert palette_window_top(0, 13, 27) == 0
+    // Stale state (results shrank, top/sel out of range) still
+    // yields a window containing the clamped selection.
+    assert palette_window_top(99, 99, 27) == 13
+    assert palette_window_top(5, 99, 10) == 0
+    assert palette_window_top(99, 0, 30) == 16
+    // Hint: position whenever a result exists, page keys named
+    // only on overflow, stale selection clamped in the count.
+    assert palette_hint(0, 0) == "Enter open · ↑↓ select · Esc close"
+    assert palette_hint(2, 9) == "3/9 · Enter open · ↑↓ select · Esc close"
+    assert palette_hint(20, 27)
+        == "21/27 · Enter open · ↑↓ select · PgUp/PgDn page · Esc close"
+    assert palette_hint(99, 27)
+        == "27/27 · Enter open · ↑↓ select · PgUp/PgDn page · Esc close"
+}
+
+test "main: palette page/home/end navigation clamps and scrolls" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.palette_open = true
+        s.palette_commands = true
+        s.palette_query = ""
+        let results = palette_results(s)
+        assert results.len() == 27
+        assert results[20] == "Sort lines ascending"
+        // Step down past the first window: top stays 0 until
+        // row 14, then slides one row per step.
+        for i in 0..14 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
+            assert s.palette_sel == i + 1
+            assert s.palette_top == if i < 13 { 0 } else { 1 }
+        }
+        // Sort lines (index 20) is inside the window, not invisible.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteMove { delta: 6 }, move c)
+        assert s.palette_sel == 20 && s.palette_top == 7
+        assert s.palette_top <= s.palette_sel
+            && s.palette_sel < s.palette_top + PALETTE_WINDOW
+        // Down clamps at the last result; the window ends flush.
+        for i in 0..10 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
+        }
+        assert s.palette_sel == 26 && s.palette_top == 13
+        // PageUp jumps one window (14), top follows minimally.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 12 && s.palette_top == 12
+        // PageUp again clamps at the first result.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 0 && s.palette_top == 0
+        // PageDown jumps one window, then clamps at the end.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 14 && s.palette_top == 1
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 26 && s.palette_top == 13
+        // Home/End jump to first/last; repeating them is a no-op.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
+        assert s.palette_sel == 0 && s.palette_top == 0
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
+        assert s.palette_sel == 26 && s.palette_top == 13
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
+        assert s.palette_sel == 26 && s.palette_top == 13
+        // Up from Home clamps at 0.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteMove { delta: -1 }, move c)
+        assert s.palette_sel == 0 && s.palette_top == 0
+        // Quick-open with more files than the window scrolls too.
+        s.palette_commands = false
+        s.palette_files = []
+        for i in 0..20 {
+            s.palette_files.push("file${i}.txt")
+        }
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
+        assert s.palette_sel == 19 && s.palette_top == 6
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 5 && s.palette_top == 5
+        // Exactly one window of files never scrolls.
+        s.palette_files = []
+        for i in 0..14 {
+            s.palette_files.push("file${i}.txt")
+        }
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
+        assert s.palette_sel == 13 && s.palette_top == 0
+        // Empty results: move/page/jump are clean no-ops.
+        s.palette_commands = true
+        s.palette_query = "zzzznope"
+        s.palette_sel = 0
+        s.palette_top = 0
+        assert palette_results(s).len() == 0
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
+        assert s.palette_sel == 0 && s.palette_top == 0
+    }
+}
+
+test "main: palette query/open resets window, scrolled palette renders" {
+    provide { std.sys.Host } {
+        let s = State { root: "/tmp/ws", workspace_input: "/tmp/ws" }
+        s.palette_open = true
+        s.palette_commands = true
+        s.palette_query = ""
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
+        assert s.palette_sel == 26 && s.palette_top == 13
+        // Scrolled to the last command, and with a stale top
+        // above the selection, rendering must not trap and the
+        // defensive clamp keeps the selection visible.
+        maintest_render(s)
+        s.palette_sel = 0
+        maintest_render(s)
+        // Out-of-range selection (results shrank under it)
+        // renders the clamped last row, not a blank window.
+        s.palette_sel = 99
+        maintest_render(s)
+        s.palette_sel = 26
+        // Typing a query resets selection and window together.
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteQuery { text: "sort lines" }, move c)
+        assert s.palette_sel == 0 && s.palette_top == 0
+        assert palette_results(s).len() == 2
+        maintest_render(s)
+        // Reopening either palette resets selection and window.
+        s.palette_sel = 1
+        s.palette_top = 1
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenCommands, move c)
+        assert s.palette_open && s.palette_commands
+        assert s.palette_sel == 0 && s.palette_top == 0
+        assert s.palette_query == ""
+        s.palette_sel = 20
+        s.palette_top = 7
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .OpenPalette, move c)
+        assert s.palette_open && !s.palette_commands
+        assert s.palette_sel == 0 && s.palette_top == 0
+        assert s.palette_query == ""
+        maintest_render(s)
+    }
+}

@@ -77,6 +77,12 @@ pub struct State {
     palette_query: str = ""
     palette_files: Vec<str> = []
     palette_sel: u64 = 0
+    // First visible palette row (window top). Kept in state so
+    // the 14-row window scrolls minimally as the selection
+    // moves; reset on open and on query change. draw_palette
+    // re-clamps it defensively, so a stale value can never
+    // hide the selected row.
+    palette_top: u64 = 0
     find_open: bool = false
     find_query: str = ""
     find_ix: u64 = 0
@@ -170,6 +176,7 @@ pub enum Msg {
     ClosePalette
     PaletteQuery { text: str }
     PaletteMove { delta: i64 }
+    PaletteJump { to_end: bool }
     PaletteEnter
     PalettePickPath { path: str }
     PalettePickCmd { name: str }
@@ -762,6 +769,56 @@ priv fn palette_results(s: State) -> Vec<str> {
     }
 }
 
+/// Rows visible in the palette at once. palette_results can
+/// return up to 30, so the box shows a window over them.
+priv const PALETTE_WINDOW: u64 = 14
+
+/// Window top for `count` results with `sel` selected and
+/// `top` the previous top: scroll as little as possible to
+/// keep the selection visible. Defensive by construction —
+/// a stale `top` or an out-of-range `sel` (results shrank
+/// under it) still yields a window containing the clamped
+/// selection, and an empty list yields 0. Pure; draw_palette
+/// and the move/jump handlers share it so the rendered
+/// window and the stored top can never disagree.
+priv fn palette_window_top(sel: u64, top: u64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let sel = if sel >= count { count - 1 } else { sel }
+    let max_top = if count > PALETTE_WINDOW {
+        count - PALETTE_WINDOW
+    } else {
+        0
+    }
+    let top = if top > max_top { max_top } else { top }
+    if sel < top {
+        sel
+    } else if sel >= top + PALETTE_WINDOW {
+        sel + 1 - PALETTE_WINDOW
+    } else {
+        top
+    }
+}
+
+/// Hint line under the palette rows. Position (1-based) shows
+/// whenever there is a result, so a scrolled window never
+/// reads as the whole list; the page keys are named only
+/// when the results overflow the window. Short enough for
+/// the 580pt box at 11.5pt mono (about 80 chars fit; the
+/// longest form, "30/30 · Enter open · ↑↓ select ·
+/// PgUp/PgDn page · Esc close", is 59).
+priv fn palette_hint(sel: u64, count: u64) -> str {
+    if count == 0 {
+        "Enter open · ↑↓ select · Esc close"
+    } else {
+        let sel = if sel >= count { count - 1 } else { sel }
+        if count > PALETTE_WINDOW {
+            "${sel + 1}/${count} · Enter open · ↑↓ select · PgUp/PgDn page · Esc close"
+        } else {
+            "${sel + 1}/${count} · Enter open · ↑↓ select · Esc close"
+        }
+    }
+}
+
 priv fn jump_to_match(mut s: State, forward: bool) {
     if !has_tab(s) || s.find_query.is_empty() { return }
     let matches = s.tabs[s.active].buf.find_all(s.find_query)
@@ -1295,6 +1352,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             s.palette_commands = false
             s.palette_query = ""
             s.palette_sel = 0
+            s.palette_top = 0
             cmds.focus(palette_field_id())
             }
         }
@@ -1307,6 +1365,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             s.palette_commands = true
             s.palette_query = ""
             s.palette_sel = 0
+            s.palette_top = 0
             cmds.focus(palette_field_id())
             }
         }
@@ -1317,6 +1376,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .PaletteQuery { text } => {
             s.palette_query = move text
             s.palette_sel = 0
+            s.palette_top = 0
         }
         .PaletteMove { delta } => {
             let results = palette_results(s)
@@ -1329,6 +1389,16 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 } else {
                     cur.to_u64()
                 }
+                s.palette_top = palette_window_top(
+                    s.palette_sel, s.palette_top, results.len())
+            }
+        }
+        .PaletteJump { to_end } => {
+            let results = palette_results(s)
+            if results.len() > 0 {
+                s.palette_sel = if to_end { results.len() - 1 } else { 0 }
+                s.palette_top = palette_window_top(
+                    s.palette_sel, s.palette_top, results.len())
             }
         }
         .PaletteEnter => {
@@ -3699,6 +3769,20 @@ priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
             v.on_key(.Escape, ui.Mods {}, .ClosePalette)
             v.on_key(.Down, ui.Mods {}, .PaletteMove { delta: 1 })
             v.on_key(.Up, ui.Mods {}, .PaletteMove { delta: -1 })
+            // Page keys jump one window; Home/End jump to the
+            // first/last result. Home/End therefore do NOT move
+            // the query field's text caret while the palette is
+            // open — list navigation wins, as in VS Code's
+            // palette; the query is short and Left/Right still
+            // edit it. (If the field ever consumed these keys
+            // first, the on_key handlers here would simply not
+            // fire and the caret would move instead.)
+            v.on_key(.PageDown, ui.Mods {},
+                .PaletteMove { delta: PALETTE_WINDOW.to_i64() })
+            v.on_key(.PageUp, ui.Mods {},
+                .PaletteMove { delta: -PALETTE_WINDOW.to_i64() })
+            v.on_key(.Home, ui.Mods {}, .PaletteJump { to_end: false })
+            v.on_key(.End, ui.Mods {}, .PaletteJump { to_end: true })
             let results = palette_results(s)
             if results.len() == 0 {
                 v.text("none", if s.palette_commands {
@@ -3707,18 +3791,37 @@ priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
                     "No matching file. Enter opens the typed path as a workspace."
                 }, th.muted)
             }
-            for i in 0..results.len() {
-                if i >= 14 { break }
+            // 14-row window following the selection. The row
+            // id and the pick message carry the real result
+            // index i (not the window offset), so a click on a
+            // scrolled row still picks that exact result.
+            // Clamp the selection for display too: a stale
+            // out-of-range sel must still highlight the last
+            // row, not leave the window with no selection.
+            let sel = if results.len() == 0 {
+                0
+            } else if s.palette_sel >= results.len() {
+                results.len() - 1
+            } else {
+                s.palette_sel
+            }
+            let top = palette_window_top(sel, s.palette_top, results.len())
+            let end = if top + PALETTE_WINDOW < results.len() {
+                top + PALETTE_WINDOW
+            } else {
+                results.len()
+            }
+            for i in top..end {
                 let label = results[i].clone()
                 v.button_box("r${i}", label, .Fill, .Hug,
-                    if i == s.palette_sel { th.sel_row } else { th.row_btn },
+                    if i == sel { th.sel_row } else { th.row_btn },
                     if s.palette_commands {
                         .PalettePickCmd { name: label.clone() }
                     } else {
                         .PalettePickPath { path: label.clone() }
                     })
             }
-            v.text("hint", "Enter open · ↑↓ select · Esc close", th.mono_small)
+            v.text("hint", palette_hint(sel, results.len()), th.mono_small)
         }
     }
 }
@@ -3741,7 +3844,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 v.text("title", "KEYBOARD SHORTCUTS  (Cmd on macOS, Ctrl on Linux/Windows)", th.label)
             }
             let rows = [
-                "Cmd/Ctrl+P        quick-open file",
+                "Cmd/Ctrl+P        quick-open (palette: PgUp/PgDn/Home/End)",
                 "Cmd/Ctrl+Shift+P  command palette",
                 "Cmd/Ctrl+S        save",
                 "Cmd/Ctrl+W        close tab (asks if unsaved)",
