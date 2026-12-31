@@ -3191,6 +3191,104 @@ test "main: sort lines palette commands, guards, armed context" {
     }
 }
 
+test "main: select line(s) palette command, guards, armed context" {
+    provide { std.sys.Host } {
+        // Palette entry exists by its exact name (there is no
+        // keyboard chord: Ctrl/Cmd+L toggles the agent panel).
+        let found = false
+        for name in palette_commands_list() {
+            if name == "Select line(s)" { found = true }
+        }
+        assert found
+        // No file open.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .SelectLines, move c0)
+        assert empty.status == "Select line(s): no file open"
+
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree"),
+        })
+        // Palette dispatch by exact name routes to the message
+        // and selects the caret line whole. Selecting is not
+        // an edit (buffer stays clean), but the selection is
+        // part of the context an armed sensitive-context
+        // confirm names, so the change disarms it.
+        s.tabs[0].buf.set_caret(0, 2, false)
+        s.agent_context_armed_path = "a.txt"
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Select line(s)", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.selected_text() == "one\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 0
+        assert s.status == "Selected line(s)"
+        assert !s.tabs[0].buf.dirty()
+        assert s.agent_context_armed_path == ""
+        // Repeating through the message expands one line at a
+        // time down to the end of the final line.
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SelectLines, move c1)
+        assert s.tabs[0].buf.selected_text() == "one\ntwo\n"
+        assert s.status == "Selected line(s)"
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SelectLines, move c2)
+        assert s.tabs[0].buf.selected_text() == "one\ntwo\nthree"
+        assert s.tabs[0].buf.caret().0 == 2 && s.tabs[0].buf.caret().1 == 5
+        // Fully selected: clean no-op with a status note, and
+        // an armed confirm stays armed (nothing changed).
+        s.agent_context_armed_path = "a.txt"
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SelectLines, move c3)
+        assert s.tabs[0].buf.selected_text() == "one\ntwo\nthree"
+        assert s.status == "Nothing more to select here"
+        assert !s.tabs[0].buf.dirty()
+        assert s.agent_context_armed_path == "a.txt"
+        // The message refuses behind any overlay/bar/confirm,
+        // exactly like sort lines, keeping an armed confirm
+        // armed and the selection untouched. A fresh caret
+        // line would be selected if it ran.
+        s.tabs[0].buf.set_caret(1, 1, false)
+        for guard in 0..7 {
+            if guard == 0 { s.palette_open = true }
+            if guard == 1 { s.show_help = true }
+            if guard == 2 { s.goto_open = true }
+            if guard == 3 { s.find_open = true }
+            if guard == 4 { s.search_open = true }
+            if guard == 5 { s.quit_confirm = true }
+            if guard == 6 { s.confirm_close = 0 }
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .SelectLines, move c)
+            assert s.status == "Select line(s): close the current panel first (Esc)"
+            assert s.tabs[0].buf.selection().is_none()
+            s.palette_open = false
+            s.show_help = false
+            s.goto_open = false
+            s.find_open = false
+            s.search_open = false
+            s.quit_confirm = false
+            s.confirm_close = -1
+        }
+        assert s.agent_context_armed_path == "a.txt"
+        // Help overlay still renders (select line(s) is
+        // palette-only, so it has no keyboard-shortcut row).
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
 test "main: palette window top follows selection, minimal scroll, defensive clamp" {
     // Empty, fewer than a window, and exactly one window: no scroll.
     assert palette_window_top(0, 0, 0) == 0
@@ -3231,7 +3329,7 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        assert results.len() == 27
+        assert results.len() == 28
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3252,12 +3350,12 @@ test "main: palette page/home/end navigation clamps and scrolls" {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 26 && s.palette_top == 13
+        assert s.palette_sel == 27 && s.palette_top == 14
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 12 && s.palette_top == 12
+        assert s.palette_sel == 13 && s.palette_top == 13
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3271,17 +3369,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 26 && s.palette_top == 13
+        assert s.palette_sel == 27 && s.palette_top == 14
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 26 && s.palette_top == 13
+        assert s.palette_sel == 27 && s.palette_top == 14
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 26 && s.palette_top == 13
+        assert s.palette_sel == 27 && s.palette_top == 14
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3332,7 +3430,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 26 && s.palette_top == 13
+        assert s.palette_sel == 27 && s.palette_top == 14
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
