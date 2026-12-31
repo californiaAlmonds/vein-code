@@ -1070,6 +1070,71 @@ pub fn Buffer.outdent_lines(mut b: Buffer) -> bool {
     true
 }
 
+/// Insert a new line below (`above` false) or above the caret
+/// line, VS Code style (Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter).
+/// The new line carries the caret line's leading indentation
+/// (spaces/tabs as-is, so a whitespace-only line passes its
+/// whole whitespace on) and the caret lands on the new line at
+/// the end of that indentation, whatever column it started in;
+/// the selection is cleared. A selection does not widen the
+/// operation: only the caret line is the reference, in either
+/// selection direction. Works on the last line with or without
+/// a trailing newline and in an empty buffer. A UTF-8 BOM on
+/// line 0 is never displaced or duplicated: the indentation is
+/// read after it, inserting below leaves it on line 0, and
+/// inserting above keeps it at byte 0 of the new first line
+/// (BOM + inherited indent, caret after both) while the
+/// original line keeps its own indentation without the BOM.
+/// A shebang first line is a normal line here — inserting above
+/// it is the user's explicit edit, like indenting it. CRLF was
+/// normalized to LF at load, so the new line never introduces
+/// a carriage return. One undo step; always changes the text,
+/// so it always returns true.
+pub fn Buffer.insert_line(mut b: Buffer, above: bool) -> bool {
+    let at: u64 = b.caret_line
+    let line: str = b.lines[at].clone()
+    let bom: bool = at == 0 && line.starts_with("\u{feff}")
+    // The BOM is three UTF-8 bytes; indentation starts after it.
+    let body: u64 = if bom { 3 } else { 0 }
+    let indent_len: u64 = buf_indent_of(line[body..line.len].clone())
+    let indent: str = line[body..body + indent_len].clone()
+    buf_push_undo(mut b)
+    let out: Vec<str> = []
+    if above {
+        for i in 0..at { out.push(b.lines[i].clone()) }
+        if bom {
+            let first: str = "\u{feff}"
+            first.push(indent)
+            out.push(move first)
+            out.push(line[body..line.len].clone())
+        } else {
+            out.push(move indent)
+            out.push(move line)
+        }
+        let i: u64 = at + 1
+        while i < b.lines.len() {
+            out.push(b.lines[i].clone())
+            i += 1
+        }
+        b.caret_line = at
+        b.caret_col = body + indent_len
+    } else {
+        for i in 0..at + 1 { out.push(b.lines[i].clone()) }
+        out.push(move indent)
+        let i: u64 = at + 1
+        while i < b.lines.len() {
+            out.push(b.lines[i].clone())
+            i += 1
+        }
+        b.caret_line = at + 1
+        b.caret_col = indent_len
+    }
+    b.lines = move out
+    b.goal_col = b.caret_col
+    b.has_anchor = false
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -2292,4 +2357,139 @@ test "buffer: dirty revision semantics (undo clean, retype stays dirty)" {
     assert !c.dirty()
     c.insert("")
     assert !c.dirty()
+}
+
+test "buffer: insert_line below/above inherits indent, one undo" {
+    // Below: new line under the caret line carrying its indent,
+    // caret at the end of that indent whatever the start column.
+    let buf = Buffer.from_text("one\n    two\nthree\n")
+    buf.set_caret(1, 6, false)
+    assert buf.insert_line(false)
+    assert buf.text() == "one\n    two\n    \nthree\n"
+    assert buf.caret().0 == 2 && buf.caret().1 == 4
+    assert buf.selection().is_none()
+    assert buf.dirty()
+    assert buf.undo()
+    assert buf.text() == "one\n    two\nthree\n"
+    assert buf.caret().0 == 1 && buf.caret().1 == 6
+    assert !buf.dirty()
+    assert buf.redo()
+    assert buf.text() == "one\n    two\n    \nthree\n"
+    // Above: caret stays on the inserted line's index, original
+    // line shifts down untouched. Tab indent is carried as-is.
+    let buf2 = Buffer.from_text("one\n\ttwo\nthree\n")
+    buf2.set_caret(1, 0, false)
+    assert buf2.insert_line(true)
+    assert buf2.text() == "one\n\t\n\ttwo\nthree\n"
+    assert buf2.caret().0 == 1 && buf2.caret().1 == 1
+    // Mixed indent, caret inside the indent: same result.
+    let buf3 = Buffer.from_text("  \t code\nnext\n")
+    buf3.set_caret(0, 2, false)
+    assert buf3.insert_line(false)
+    assert buf3.text() == "  \t code\n  \t \nnext\n"
+    assert buf3.caret().0 == 1 && buf3.caret().1 == 4
+    // A selection does not widen the operation: only the caret
+    // line is the reference (here the reversed caret end), and
+    // the selection is cleared. Both directions.
+    let buf4 = Buffer.from_text("  a\n    b\nc\n")
+    buf4.set_caret(2, 1, false)
+    buf4.set_caret(0, 3, true)
+    assert buf4.insert_line(false)
+    assert buf4.text() == "  a\n  \n    b\nc\n"
+    assert buf4.caret().0 == 1 && buf4.caret().1 == 2
+    assert buf4.selection().is_none()
+    let buf5 = Buffer.from_text("  a\n    b\nc\n")
+    buf5.set_caret(0, 1, false)
+    buf5.set_caret(1, 5, true)
+    assert buf5.insert_line(true)
+    assert buf5.text() == "  a\n    \n    b\nc\n"
+    assert buf5.caret().0 == 1 && buf5.caret().1 == 4
+    assert buf5.selection().is_none()
+}
+
+test "buffer: insert_line edges: empty, last line, blank, BOM, shebang" {
+    // Empty buffer, both directions.
+    let empty = Buffer.from_text("")
+    assert empty.insert_line(false)
+    assert empty.text() == "\n"
+    assert empty.caret().0 == 1 && empty.caret().1 == 0
+    let empty2 = Buffer.from_text("")
+    assert empty2.insert_line(true)
+    assert empty2.text() == "\n"
+    assert empty2.caret().0 == 0 && empty2.caret().1 == 0
+    // Last line without a trailing newline; and the empty final
+    // line of a trailing-newline file.
+    let last = Buffer.from_text("one\n  two")
+    last.set_caret(1, 5, false)
+    assert last.insert_line(false)
+    assert last.text() == "one\n  two\n  "
+    assert last.caret().0 == 2 && last.caret().1 == 2
+    let tail = Buffer.from_text("one\n")
+    tail.set_caret(1, 0, false)
+    assert tail.insert_line(true)
+    assert tail.text() == "one\n\n"
+    assert tail.caret().0 == 1 && tail.caret().1 == 0
+    // Whitespace-only caret line passes its whole whitespace on.
+    let blank = Buffer.from_text("a\n   \nb\n")
+    blank.set_caret(1, 1, false)
+    assert blank.insert_line(false)
+    assert blank.text() == "a\n   \n   \nb\n"
+    assert blank.caret().0 == 2 && blank.caret().1 == 3
+    // BOM first line: indent is read after the BOM; below leaves
+    // the BOM on line 0, above keeps it at byte 0 of the new
+    // first line and the original line keeps its indent.
+    let bom = Buffer.from_text("\u{feff}  code\nnext\n")
+    bom.set_caret(0, 7, false)
+    assert bom.insert_line(false)
+    assert bom.text() == "\u{feff}  code\n  \nnext\n"
+    assert bom.caret().0 == 1 && bom.caret().1 == 2
+    let bom2 = Buffer.from_text("\u{feff}  code\nnext\n")
+    bom2.set_caret(0, 3, false)
+    assert bom2.insert_line(true)
+    assert bom2.text() == "\u{feff}  \n  code\nnext\n"
+    assert bom2.caret().0 == 0 && bom2.caret().1 == 5
+    assert bom2.undo()
+    assert bom2.text() == "\u{feff}  code\nnext\n"
+    // BOM alone / BOM + blank: no indent to inherit.
+    let bom3 = Buffer.from_text("\u{feff}")
+    assert bom3.insert_line(true)
+    assert bom3.text() == "\u{feff}\n"
+    assert bom3.caret().0 == 0 && bom3.caret().1 == 3
+    // Shebang is a normal line: inserting above it is explicit.
+    let sh = Buffer.from_text("#!/bin/sh\necho hi\n")
+    assert sh.insert_line(true)
+    assert sh.text() == "\n#!/bin/sh\necho hi\n"
+    assert sh.caret().0 == 0 && sh.caret().1 == 0
+    // CRLF normalized at load: no carriage return appears.
+    let crlf = Buffer.from_text("  a\r\nb\r\n")
+    assert crlf.insert_line(false)
+    assert crlf.text() == "  a\n  \nb\n"
+    // BOM + tab indent, both directions; caret before the BOM
+    // (column 0) inserts the same as after it.
+    let bomt = Buffer.from_text("\u{feff}\t\tcode\nnext\n")
+    bomt.set_caret(0, 0, false)
+    assert bomt.insert_line(true)
+    assert bomt.text() == "\u{feff}\t\t\n\t\tcode\nnext\n"
+    assert bomt.caret().0 == 0 && bomt.caret().1 == 5
+    let bomt2 = Buffer.from_text("\u{feff}\tcode\n")
+    assert bomt2.insert_line(false)
+    assert bomt2.text() == "\u{feff}\tcode\n\t\n"
+    assert bomt2.caret().0 == 1 && bomt2.caret().1 == 1
+    // goal_col resets to the indent end: moving down and back
+    // up stays at the indent column, not the pre-insert column.
+    let goal = Buffer.from_text("                  long\n                  x\n")
+    goal.set_caret(0, 20, false)
+    assert goal.insert_line(false)
+    assert goal.caret().0 == 1 && goal.caret().1 == 18
+    goal.move_down(false)
+    assert goal.caret().0 == 2 && goal.caret().1 == 18
+    goal.move_up(false)
+    assert goal.caret().0 == 1 && goal.caret().1 == 18
+    // Inserting after an undo invalidates redo.
+    let redo = Buffer.from_text("a\nb\n")
+    redo.insert("x")
+    assert redo.undo()
+    assert redo.insert_line(false)
+    assert !redo.redo()
+    assert redo.text() == "a\n\nb\n"
 }
