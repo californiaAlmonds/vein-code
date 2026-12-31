@@ -1,6 +1,6 @@
 # Vein — project status
 
-Updated: 2026-12-31. Version: **0.1.0-dev** (development prerelease).
+Updated: 2026-12-31. Version: **0.2.0-dev** (development prerelease).
 
 Vein (brand **vein.code**) is a lightweight agentic IDE being built in
 [Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
@@ -14,23 +14,18 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#15 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#16 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
 backup-tail sensitive-path classifier (PR #10), toggle line
 comment (PR #11), delete line(s) (PR #12), indent/outdent
 line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
-word motion/deletion (PR #15) are on `main`, CI is green on Linux, macOS (Apple Silicon), and
+word motion/deletion (PR #15), and insert line below/above (PR #16) are on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots live in `assets/`.
-Insert line below/above (Ctrl/Cmd+Enter /
-Ctrl/Cmd+Shift+Enter, also in the command palette; the new
-line inherits the caret line's indentation and the caret
-lands at the end of it, selection cleared, a BOM is never
-displaced) is added on this branch and not yet merged.
-A **v0.1.0-dev development prerelease is live** at
-https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
-with **unsigned** Linux/macOS/Windows binary zips attached
+A **v0.2.0-dev development prerelease is live** at
+https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev
+with **unsigned** Linux/macOS/Windows executables attached individually (no zip archives)
 (macOS also unnotarized). It is a development prerelease for
 trying the editor, **not a production or 1.0 release**, and the
 documented security residuals below remain blocking for any
@@ -72,8 +67,7 @@ What exists:
   typing; word motion/deletion keys
   use the same editor guard, and delete-word is also in the
   command palette behind the stricter bar guard; insert line
-  below/above (Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter, added
-  on this branch) is in the command palette and refuses
+  below/above (Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter) is in the command palette and refuses
   behind an overlay/bar/confirm like the other line ops;
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
@@ -94,8 +88,8 @@ What exists:
 
 - `blood check` passes.
 - **244 tests pass** (156 core + 88 app, headless).
-- Linux release build produced locally: **2.2 MB** binary,
-  `--version` reports `0.1.0-dev`.
+- Linux release build produced locally: **2.5 MB** binary,
+  `--version` reports `0.2.0-dev`.
 - v0.1 polish pass: editor
   caret/selection/find backgrounds actually render (highlight
   segments are wrapped in surface rows — `v.text` paints no
@@ -215,7 +209,7 @@ guards, and re-review fixes until they pass.
   re-QA round's findings are fixed in the tree and re-reviewed,
   with merge gated on a passing round.
 
-## Known limits (v0.1)
+## Known limits (0.2.0-dev)
 
 - Find-in-files UI is wired (Ctrl/Cmd+Shift+F; bounded walk, dirty
   buffers searched, case/whole-word toggles, click a hit to jump).
@@ -232,8 +226,8 @@ guards, and re-review fixes until they pass.
   killed at a 60s deadline, git at 30s). No streaming, no mid-run
   cancel button yet.
 - Windows support is experimental upstream in Blood; builds are
-  unsigned (macOS also unnotarized), including the v0.1.0-dev
-  prerelease zips.
+  unsigned (macOS also unnotarized), including the v0.2.0-dev
+  prerelease executables.
 - **Sensitive-path classification is best-effort by name.**
   `is_sensitive_path` flags known credential/CI/automation names
   (`.env*`, `.envrc` and its boundary variants (`.envrc.local`,
@@ -281,7 +275,7 @@ guards, and re-review fixes until they pass.
 
 Real gaps, stated plainly (full detail in
 [docs/architecture.md](docs/architecture.md)). Acceptable for the
-current 0.1.0-dev development prerelease; **blocking for any
+current 0.2.0-dev development prerelease; **blocking for any
 production release or security-hardened claim**:
 
 - **Temp-file key window.** The API key briefly sits in an OS temp

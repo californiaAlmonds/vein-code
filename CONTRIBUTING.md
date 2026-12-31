@@ -4,9 +4,10 @@
 An independent project, not affiliated with Anomaly (Blood's authors) or
 with other projects named "Vein" in the Blood ecosystem.
 
-> **Honest pre-alpha note:** Blood is at **0.0.23 (pre-alpha)** and Vein
-> v0.1 is **in development, not released**. APIs will break, the Windows
-> `ui` backend is experimental upstream, and v0.1 binaries will be unsigned /
+> **Honest pre-alpha note:** Blood is at **0.0.23 (pre-alpha)** and
+> Vein is at **0.2.0-dev, a development prerelease** (no production
+> release yet). APIs will break, the Windows `ui` backend is experimental
+> upstream, and binaries are unsigned /
 > unnotarized. Expect to read compiler errors creatively. Issues and PRs
 > that pin down a Blood limitation with a minimal repro are gold.
 
@@ -185,7 +186,7 @@ These are the product, not bureaucracy:
 5. **Run panel honesty.** It executes exactly what the user typed (or
    explicitly approved), starting in the workspace directory (cwd
    only — not confined, rule 2), showing stdout/stderr/exit code. No
-   hidden shell wrapping that changes what runs. Known v0.1 limits to
+   hidden shell wrapping that changes what runs. Known current limits to
    keep honest in copy: synchronous execution (UI freezes; agent
    calls up to the 120s curl timeout, run commands killed at 60s,
    no mid-run cancel), no editor clipboard, dirty-quit guard for
@@ -202,8 +203,9 @@ These are the product, not bureaucracy:
   continue-on-error (experimental upstream `ui`). Don't make Windows
   greener by deleting the job; make it pass or document why it can't.
 - No invented claims in docs/site copy: no benchmarks, user counts,
-  testimonials or download numbers we can't source. Vein v0.1 is in
-  development, not released — copy must keep saying so until it isn't.
+  testimonials or download numbers we can't source. Vein is a
+  0.2.0-dev development prerelease — copy must keep saying so until a
+  production release exists.
 - Match the branding line exactly where a tagline is needed:
   *Vein — the lightweight agentic IDE written in Blood*, with the
   independent-project disclaimer (not affiliated with Anomaly or other

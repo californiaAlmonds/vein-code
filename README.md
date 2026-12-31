@@ -3,10 +3,10 @@
 <img src="assets/banner.svg" alt="vein.code — the lightweight agentic IDE being built in Blood. Code flows, agents assist, you approve." width="880">
 
 [![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-8b0000?style=flat-square&labelColor=1a0505)](https://github.com/anomalyco/blood)
-[![Status: 0.1.0-dev prerelease](https://img.shields.io/badge/status-0.1.0--dev%20prerelease-b91c1c?style=flat-square&labelColor=1a0505)](#status)
+[![Status: 0.2.0-dev prerelease](https://img.shields.io/badge/status-0.2.0--dev%20prerelease-b91c1c?style=flat-square&labelColor=1a0505)](#status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8b0000?style=flat-square&labelColor=1a0505)](LICENSE)
 
-[Prerelease builds](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev) ·
+[Prerelease builds](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev) ·
 [Website](https://californiaalmonds.github.io/vein-code/) ·
 [Architecture](docs/architecture.md) ·
 [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI)
@@ -25,20 +25,19 @@ editing, proposes changes as a diff, and **nothing is written or run until
 you approve it**. Your code, your keys, your call.
 
 > [!WARNING]
-> **Vein is early.** The current build reports `0.1.0-dev` — a development
+> **Vein is early.** The current build reports `0.2.0-dev` — a development
 > prerelease with unsigned binaries on GitHub — and Blood itself is pre-alpha (0.0.23, no backward
 > compatibility promised before 1.0). Expect sharp edges. Do not use Vein —
 > or Blood's unaudited crypto/TLS — in production yet.
 
 ## Status
 
-**`0.1.0-dev` — development prerelease, building in public. Unsigned
-builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev);
+**`0.2.0-dev` — development prerelease, building in public. Unsigned
+builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
 with the Blood toolchain (below). 244 tests pass (156 core + 88 app,
-headless; insert line below/above is on this branch, not yet
-merged), and CI is green on Linux, macOS and Windows — the Windows job
+headless), and CI is green on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
 been rendered and screenshot-verified on Linux (software Vulkan under
@@ -54,13 +53,13 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 | Find in files (Ctrl/Cmd+Shift+F), dirty-quit guard | Done in dev build |
 | CI: Linux / macOS / Windows | Green on all three (Windows experimental upstream, continue-on-error) |
 | Editor clipboard, async agent/run | Blocked on upstream Blood `ui` surface |
-| First prerelease | 0.1.0-dev on GitHub (unsigned); production release after security residuals close or are re-scoped |
+| Latest prerelease | 0.2.0-dev on GitHub (unsigned); production release after security residuals close or are re-scoped |
 
 Built in public on [Ship or Slop](https://www.youtube.com/@ShipOrSlopAI).
 
 ## Screenshots
 
-Real captures of the `0.1.0-dev` window on Linux, rendered with software
+Real captures of the earlier `0.1.0-dev` window on Linux, rendered with software
 Vulkan (lavapipe) under Xvfb — not a mockup, and not a GPU desktop. The
 workspace shown is a throwaway test folder.
 
@@ -70,7 +69,7 @@ workspace shown is a throwaway test folder.
 
 ![Vein editor with the agent panel open: "proposes, you approve"](assets/screenshot-agent.png)
 
-## What works today (0.1.0-dev)
+## What works today (0.2.0-dev)
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
@@ -81,18 +80,15 @@ workspace shown is a throwaway test folder.
   (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down), delete
   line(s) (Ctrl/Cmd+Shift+K), indent/outdent line(s)
   (Ctrl/Cmd+] / Ctrl/Cmd+[, Tab with a selection indents and
-  Shift+Tab outdents, Tab alone inserts spaces — Tab parity is
-  not in the v0.1.0-dev prerelease binary; four-space unit,
+  Shift+Tab outdents, Tab alone inserts spaces; four-space unit,
   blank lines skipped), word motion (Ctrl on Linux/Windows or Alt/Option anywhere
   +Left/Right, Shift selects; Cmd+Left/Right keep line start/end) and
   delete word (same modifiers +Backspace/Delete, also in the command
   palette; staged whitespace/word/punctuation runs, BOM never
-  deleted — word ops are not in the v0.1.0-dev prerelease
-  binary either), insert line below/above (Ctrl/Cmd+Enter /
+  deleted), insert line below/above (Ctrl/Cmd+Enter /
   Ctrl/Cmd+Shift+Enter, also in the command palette; the new
   line inherits the caret line's indentation, a BOM is never
-  displaced — on this branch, not yet merged, and not in the
-  prerelease binary), syntax
+  displaced), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
@@ -214,7 +210,7 @@ in the repo or the site.
 
 ## Roadmap
 
-- **Now (`0.1.0-dev`)** — editor, palette, agent diffs, run + git panels,
+- **Now (`0.2.0-dev`)** — editor, palette, agent diffs, run + git panels,
   find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);
