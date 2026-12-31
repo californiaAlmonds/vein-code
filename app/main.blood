@@ -211,6 +211,8 @@ pub enum Msg {
     OutdentLines
     DeleteWordLeft
     DeleteWordRight
+    InsertLineBelow
+    InsertLineAbove
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -661,6 +663,24 @@ priv fn apply_delete_word(mut s: State, right: bool) {
     }
 }
 
+/// Insert a new line below (above = false) or above the caret
+/// line in the active tab, with shared status notes. The
+/// caller owns the guard policy: the global-chord/palette
+/// messages refuse behind any overlay/bar/confirm, exactly
+/// like duplicate/delete/indent lines. Inserting always
+/// changes the text, so an armed sensitive-context confirm
+/// (which named the pre-edit text) is always disarmed.
+priv fn apply_insert_line(mut s: State, above: bool) {
+    if !has_tab(s) {
+        s.status = "Insert line: no file open"
+        return
+    }
+    let _ = s.tabs[s.active].buf.insert_line(above)
+    disarm_agent_context(mut s)
+    ensure_visible(mut s)
+    s.status = if above { "Inserted line above" } else { "Inserted line below" }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -676,6 +696,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
         "Delete line(s)", "Indent lines", "Outdent lines",
         "Delete word left", "Delete word right",
+        "Insert line below", "Insert line above",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1648,6 +1669,28 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_delete_word(mut s, true)
             }
         }
+        .InsertLineBelow => {
+            // Refuse behind an overlay/bar/confirm, exactly like
+            // duplicate/delete/indent lines (the global chord
+            // can fire from a text field; it still acts from
+            // plain panel fields). The palette path closes the
+            // palette before this message is handled, so it is
+            // not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Insert line: close the current panel first (Esc)"
+            } else {
+                apply_insert_line(mut s, false)
+            }
+        }
+        .InsertLineAbove => {
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Insert line: close the current panel first (Esc)"
+            } else {
+                apply_insert_line(mut s, true)
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2413,6 +2456,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.DeleteWordLeft)
     } else if name == "Delete word right" {
         cmds.send(.DeleteWordRight)
+    } else if name == "Insert line below" {
+        cmds.send(.InsertLineBelow)
+    } else if name == "Insert line above" {
+        cmds.send(.InsertLineAbove)
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
@@ -2539,6 +2586,21 @@ priv fn handle_editor_key(
                 else if has_tab(s) && ch == 122 && shift { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.redo() }
                 else if has_tab(s) && ch == 122 { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.undo() }
                 else if has_tab(s) && ch == 121 { disarm_agent_context(mut s); let _ = s.tabs[s.active].buf.redo() }
+            }
+            // Ctrl/Cmd+Enter inserts a line below, with Shift
+            // above (VS Code). `cmd` is physical Ctrl off macOS
+            // and Command on it (see the word-chord decoding
+            // above); a `ctrl` chord (Super/Win, or macOS
+            // Control) and Alt/Option+Enter are not this chord
+            // and stay no-ops, as does plain Enter's newline
+            // path below. The dispatched message refuses behind
+            // overlays/bars/confirms like the other line ops.
+            .Enter => if cmd && !ctrl && !opt {
+                if shift {
+                    cmds.send(.InsertLineAbove)
+                } else {
+                    cmds.send(.InsertLineBelow)
+                }
             }
             .Tab => cmds.send(.CycleTab { delta: if shift { -1 } else { 1 } })
             .F { n } => if n == 1u8 { cmds.send(.ToggleHelp) }
@@ -2956,6 +3018,8 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true }, .DeleteLines)
         v.key(ui.KeyIn.Char { ch: ']' }, ui.Mods { cmd: true }, .IndentLines)
         v.key(ui.KeyIn.Char { ch: '[' }, ui.Mods { cmd: true }, .OutdentLines)
+        v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .InsertLineBelow)
+        v.key(ui.KeyIn.Enter, ui.Mods { cmd: true, shift: true }, .InsertLineAbove)
         v.key(ui.KeyIn.Up, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: -1 })
         v.key(ui.KeyIn.Down, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: 1 })
         v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { cmd: true, shift: true }, .ToggleHelp)
@@ -3536,6 +3600,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+Shift+K  delete line(s)",
                 "Cmd/Ctrl+]        indent line(s)",
                 "Cmd/Ctrl+[        outdent line(s)",
+                "Cmd/Ctrl+Enter    insert line below (Shift: above)",
                 "Ctrl/Alt+Left/Right  move by word (Shift selects)",
                 "Cmd+Left/Right       line start/end (macOS)",
                 "Ctrl/Alt+Bksp/Del    delete word left/right",
