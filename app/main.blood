@@ -214,6 +214,7 @@ pub enum Msg {
     InsertLineBelow
     InsertLineAbove
     JoinLines
+    SortLines { descending: bool }
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -703,6 +704,34 @@ priv fn apply_join_lines(mut s: State) {
     }
 }
 
+/// Sort the selected lines (or the whole buffer when nothing
+/// or a single line is selected) in the active tab, with
+/// shared status notes. The caller owns the guard policy: the
+/// palette message refuses behind any overlay/bar/confirm,
+/// exactly like join lines. There is no keyboard chord (VS
+/// Code has none by default); this is palette-only, so the
+/// help overlay (keyboard shortcuts only) has no row for it.
+/// Disarms an armed sensitive-context confirm only when the
+/// text actually changes; an already-sorted no-op keeps it
+/// valid.
+priv fn apply_sort_lines(mut s: State, descending: bool) {
+    if !has_tab(s) {
+        s.status = "Sort lines: no file open"
+        return
+    }
+    if s.tabs[s.active].buf.sort_lines(descending) {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = if descending {
+            "Sorted lines descending"
+        } else {
+            "Sorted lines ascending"
+        }
+    } else {
+        s.status = "Lines already sorted"
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -719,6 +748,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Delete line(s)", "Indent lines", "Outdent lines",
         "Delete word left", "Delete word right",
         "Insert line below", "Insert line above", "Join lines",
+        "Sort lines ascending", "Sort lines descending",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1739,6 +1769,18 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_join_lines(mut s)
             }
         }
+        .SortLines { descending } => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like join lines. The palette path closes the
+            // palette before this message is handled, so it is
+            // not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Sort lines: close the current panel first (Esc)"
+            } else {
+                apply_sort_lines(mut s, descending)
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2510,6 +2552,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.InsertLineAbove)
     } else if name == "Join lines" {
         cmds.send(.JoinLines)
+    } else if name == "Sort lines ascending" {
+        cmds.send(.SortLines { descending: false })
+    } else if name == "Sort lines descending" {
+        cmds.send(.SortLines { descending: true })
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
