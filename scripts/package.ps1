@@ -1,8 +1,9 @@
-# Package a built Vein binary into a release-shaped archive (Windows,
+# Package a built Vein binary into a local archive (Windows; prep only,
+# GitHub prerelease assets are individual executables, not archives,
 # PowerShell 5.1 or 7). Mirror of scripts/package.sh.
 # Vein - the lightweight agentic IDE written in Blood. Builds are
 # UNSIGNED and Windows ui is experimental upstream; the version stays
-# *-dev until a real release is cut. This script only packages; it
+# *-dev until a production release is cut. This script only packages; it
 # does not build, sign, upload, or publish anything.
 #
 # Usage:

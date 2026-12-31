@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Package a built Vein binary into a release-shaped archive (Linux/macOS).
+# Package a built Vein binary into a local archive (Linux/macOS; prep only,
+# GitHub prerelease assets are individual executables, not archives).
 # Vein — the lightweight agentic IDE written in Blood. Builds are
 # UNSIGNED and (macOS) UNNOTARIZED until signing exists; the version
-# stays *-dev until a real release is cut. This script only packages;
+# stays *-dev until a production release is cut. This script only packages;
 # it does not build, sign, upload, or publish anything.
 #
 # Usage:
