@@ -121,7 +121,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (`main` is at 248 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (`main` is at 252 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -161,9 +161,20 @@ architecture.md intact.
   dropped, caret at the first join boundary, selection cleared,
   one undo step, last line a clean no-op, also in the command
   palette; plain Ctrl/Cmd+J still toggles the run/git panel and
-  Alt/Option combinations never join. Like the Alt move/copy
-  parity above, join lines is on `main` but unreleased for the
-  next prerelease and is not in the downloadable v0.2.0-dev
+  Alt/Option combinations never join. Sort lines landed:
+  command-palette-only ascending/descending (no keyboard chord,
+  like VS Code) over the selected lines (a column-0 selection
+  end excluded), or the whole buffer when nothing or a single
+  line is selected — plain case-sensitive lexicographic order
+  with indentation in the key, no locale or natural-number
+  ordering, blank lines first ascending, stable in both
+  directions, the trailing-newline final empty line never
+  moved, a BOM pinned at byte 0, already-sorted a clean no-op,
+  caret/selection keeping their rows with columns clamped, one
+  undo step, refusing behind an overlay/bar/confirm like the
+  other line ops. Like the Alt move/copy parity above, join
+  lines and sort lines are on `main` but unreleased for the
+  next prerelease and are not in the downloadable v0.2.0-dev
   binaries (the 244-test build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
