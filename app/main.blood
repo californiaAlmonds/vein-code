@@ -61,6 +61,19 @@ pub struct State {
     workspace_input: str = "."
     run_input: str = ""
     run_output: str = ""
+    // Run-panel command-history recall (plain Up/Down in the run
+    // field): commands typed in the run panel only — agent-approved
+    // commands are NOT recorded. In-memory only, never persisted;
+    // cleared by Clear and on workspace switch (the commands were
+    // for the old workspace). run_history_ix is the browsing index
+    // into run_history (-1 = not browsing); run_history_draft is
+    // the in-progress input saved when browsing starts, restored
+    // when Down moves past the newest entry. See the
+    // record_run_history / run_history_prev / run_history_next
+    // helpers for the exact semantics.
+    run_history: Vec<str> = []
+    run_history_ix: i64 = -1
+    run_history_draft: str = ""
     git_output: str = ""
     git_is_diff: bool = false
     // Git trust gate: git is NEVER run on workspace open/startup.
@@ -206,6 +219,8 @@ pub enum Msg {
     BottomTab { ix: u64 }
     RunInput { text: str }
     RunCmd
+    RunHistoryPrev
+    RunHistoryNext
     ClearRun
     CycleTab { delta: i64 }
     OpenReplace
@@ -1013,6 +1028,82 @@ pub fn cap_run_output(text: str) -> str {
     out
 }
 
+/// Most run-panel commands kept for Up/Down recall. Oldest entries
+/// drop first once the cap is exceeded.
+pub const RUN_HISTORY_CAP: u64 = 100
+
+/// Drop all recall state: history, browsing index, saved draft.
+/// Used by Clear and on workspace switch.
+priv fn clear_run_history(mut s: State) {
+    s.run_history = []
+    s.run_history_ix = -1
+    s.run_history_draft = ""
+}
+
+/// Record one run-panel command for Up/Down recall. Scope: only
+/// commands typed in the run panel reach here (the .RunCmd
+/// handler); agent-approved commands run through run_into_panel
+/// directly and are deliberately not recorded. The trimmed command
+/// is stored, a repeat of the most recent entry is suppressed
+/// (non-consecutive repeats are kept, shell-style), the list is
+/// capped at RUN_HISTORY_CAP with the oldest dropped, and any
+/// browsing in progress ends (index/draft reset). Empty/whitespace
+/// input records nothing and leaves browsing untouched, matching
+/// .RunCmd's existing no-op for an empty field.
+priv fn record_run_history(mut s: State, cmdline: str) {
+    let trimmed = cmdline.trim()
+    if trimmed.is_empty() { return }
+    let n = s.run_history.len()
+    if n == 0 || s.run_history[n - 1] != trimmed {
+        s.run_history.push(trimmed.clone())
+        while s.run_history.len() > RUN_HISTORY_CAP {
+            s.run_history.drop_front(1)
+        }
+    }
+    s.run_history_ix = -1
+    s.run_history_draft = ""
+}
+
+/// Up in the run field: recall an older command. Empty history is
+/// a no-op. The first Prev saves the current input as the draft
+/// and shows the newest entry; further Prevs walk older and stop
+/// at the oldest (extra Prevs keep showing it). Editing a recalled
+/// entry does not move the browsing index (see .RunInput), so the
+/// next Prev/Next steps from this entry and discards the edit —
+/// stored history is never mutated by browsing or editing.
+priv fn run_history_prev(mut s: State) {
+    if s.run_history.is_empty() { return }
+    if s.run_history_ix < 0 {
+        s.run_history_draft = s.run_input.clone()
+        s.run_history_ix = s.run_history.len().to_i64() - 1
+    } else if s.run_history_ix > 0 {
+        s.run_history_ix -= 1
+    }
+    // Defensive clamp: the index is only ever set from the list
+    // length or stepped within it, but a stale index must show the
+    // newest entry rather than trap.
+    if s.run_history_ix.to_u64() >= s.run_history.len() {
+        s.run_history_ix = s.run_history.len().to_i64() - 1
+    }
+    s.run_input = s.run_history[s.run_history_ix.to_u64()].clone()
+}
+
+/// Down in the run field: recall a newer command. Not browsing is
+/// a no-op. Stepping past the newest entry restores the draft
+/// saved when browsing started (the pre-browse input, not any edit
+/// made to a recalled entry) and exits browsing.
+priv fn run_history_next(mut s: State) {
+    if s.run_history_ix < 0 { return }
+    if s.run_history_ix + 1 < s.run_history.len().to_i64() {
+        s.run_history_ix += 1
+        s.run_input = s.run_history[s.run_history_ix.to_u64()].clone()
+    } else {
+        s.run_history_ix = -1
+        s.run_input = s.run_history_draft.clone()
+        s.run_history_draft = ""
+    }
+}
+
 priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process, std.sys.Env } {
     let (code, out) = run_command(s.root, cmdline)
     // History: append, never replace — earlier runs stay scrollable
@@ -1238,6 +1329,8 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                     s.git_is_diff = false
                     s.branch = ""
                     s.run_output = ""
+                    // Recall history was for the old workspace.
+                    clear_run_history(mut s)
                     s.find_open = false
                     s.find_query = ""
                     s.goto_open = false
@@ -1628,7 +1721,8 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         }
         .ClearRun => {
             s.run_output = ""
-            s.status = "Run output cleared"
+            clear_run_history(mut s)
+            s.status = "Run output and command history cleared"
         }
         .CycleTab { delta } => {
             if s.tabs.len() > 1 {
@@ -1860,11 +1954,26 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             // Opening the GIT tab is the explicit trust opt-in.
             if ix == 1 { trust_git_and_refresh(mut s) }
         }
+        // Editing the run field must NOT reset the browsing index:
+        // the field echoes programmatic recalls back through here,
+        // and resetting would break Up/Down navigation. An edit to
+        // a recalled entry is also never written back into stored
+        // history — navigating away discards it (see
+        // run_history_prev).
         .RunInput { text } => s.run_input = move text
         .RunCmd => {
             let cmdline = s.run_input.trim()
-            if !cmdline.is_empty() { run_into_panel(mut s, cmdline) }
+            if !cmdline.is_empty() {
+                // Record before running, shell-style: a command
+                // that hangs and is killed at the deadline is
+                // still recallable. Only run-panel commands are
+                // recorded, not agent-approved ones.
+                record_run_history(mut s, cmdline.clone())
+                run_into_panel(mut s, cmdline)
+            }
         }
+        .RunHistoryPrev => run_history_prev(mut s)
+        .RunHistoryNext => run_history_next(mut s)
         .GitRefresh => trust_git_and_refresh(mut s)
         .GitDiffPath { path } => {
             s.git_trusted = true
@@ -3671,12 +3780,17 @@ priv fn draw_bottom(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
                     .RunInput { text: move t }
                 }
                 v.on_key(.Enter, ui.Mods {}, .RunCmd)
+                // Plain Up/Down only recall command history (same
+                // on_key pattern as the palette's Up/Down); modified
+                // arrows keep their field/editor meanings.
+                v.on_key(.Up, ui.Mods {}, .RunHistoryPrev)
+                v.on_key(.Down, ui.Mods {}, .RunHistoryNext)
                 v.button_styled("run", "▶ Run", th.secondary_btn, .RunCmd)
                 v.button_styled("clearrun", "Clear", th.ghost_btn, .ClearRun)
             }
             v.scroll("runscroll", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 if s.run_output.is_empty() {
-                    v.text("hint", "Runs exactly what you type, in the workspace. Killed after ${RUN_TIMEOUT_SECS}s. Not a PTY.", th.mono_muted)
+                    v.text("hint", "Runs exactly what you type in the workspace; Up/Down recalls history. Killed after ${RUN_TIMEOUT_SECS}s. Not a PTY.", th.mono_muted)
                 }
                 // Render the tail: newest output in view, history
                 // above it (scroll up). Cap keeps layout cheap.
@@ -3877,7 +3991,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Caret on/after a bracket highlights its pair",
                 "Esc closes overlay / find / go-to-line / clears selection",
                 "Copy/paste in fields; editor clipboard waits on upstream ui",
-                "Run commands are killed after 60s (no mid-run cancel yet)",
+                "Run: killed after 60s, Up/Down recalls command history",
             ]
             for i in 0..rows.len() {
                 v.text("h${i}", rows[i], th.mono)
