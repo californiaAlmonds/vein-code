@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#18 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#19 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -22,9 +22,10 @@ backup-tail sensitive-path classifier (PR #10), toggle line
 comment (PR #11), delete line(s) (PR #12), indent/outdent
 line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
 word motion/deletion (PR #15), insert line below/above
-(PR #16), the v0.2.0-dev release (PR #17), and Alt/Option
-move/copy line(s) (PR #18) are on `main`, CI is green on
-Linux, macOS (Apple Silicon), and Windows, and screenshots
+(PR #16), the v0.2.0-dev release (PR #17), Alt/Option
+move/copy line(s) (PR #18), and join lines (PR #19) are on
+`main`, CI is green on Linux, macOS (Apple Silicon), and
+Windows, and screenshots
 live in `assets/`.
 A **v0.2.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev
@@ -35,9 +36,9 @@ documented security residuals below remain blocking for any
 production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
-line(s), join lines (Ctrl/Cmd+Shift+J), and the 248-test count
-below are on `main` but unreleased
-for the next prerelease; the downloadable v0.2.0-dev binaries
+line(s), join lines (Ctrl/Cmd+Shift+J), sort lines (command
+palette), and the 252-test count below are on `main` but
+unreleased for the next prerelease; the downloadable v0.2.0-dev binaries
 predate them and are the earlier 244-test build.
 
 What exists:
@@ -61,6 +62,12 @@ What exists:
   collapse into one; edge whitespace trimmed, blank lines
   dropped, caret at the first join boundary, selection cleared,
   BOM stays at byte 0, last line is a clean no-op),
+  sort lines ascending/descending (selected lines, or the whole
+  buffer when nothing or a single line is selected; plain
+  case-sensitive lexicographic order, indentation in the key,
+  blank lines first ascending, stable, trailing newline never
+  moved, BOM pinned at byte 0, already-sorted is a clean
+  no-op, caret/selection keep their rows with columns clamped),
   toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
@@ -86,7 +93,8 @@ What exists:
   behind an overlay/bar/confirm like the other line ops; join
   lines (Ctrl/Cmd+Shift+J, plain Ctrl/Cmd+J still toggles the
   run/git panel) is likewise in the command palette behind the
-  same guard;
+  same guard; sort lines ascending/descending is palette-only
+  (no keyboard chord, like VS Code) behind the same guard;
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
@@ -105,7 +113,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **248 tests pass on `main`** (158 core + 90 app, headless;
+- **252 tests pass on `main`** (161 core + 91 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
