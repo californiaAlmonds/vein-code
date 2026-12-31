@@ -1,6 +1,6 @@
 # Vein — project status
 
-Updated: 2026-12-30. Version: **0.1.0-dev** (development prerelease).
+Updated: 2026-12-31. Version: **0.1.0-dev** (development prerelease).
 
 Vein (brand **vein.code**) is a lightweight agentic IDE being built in
 [Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
@@ -14,15 +14,17 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#10 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#13 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
 backup-tail sensitive-path classifier (PR #10), toggle line
-comment (PR #11), and delete line(s) (PR #12) are on `main`,
+comment (PR #11), delete line(s) (PR #12), and indent/outdent
+line(s) (PR #13) are on `main`,
 CI is green on Linux, macOS (Apple Silicon), and Windows, and screenshots live in `assets/`.
-Indent/outdent line(s) (Ctrl/Cmd+] / Ctrl/Cmd+[, also in the
-command palette) is added on this branch and not yet merged.
+Tab/Shift+Tab indent parity (Tab with a selection indents,
+Shift+Tab outdents, Tab alone inserts spaces) is added on this
+branch and not yet merged.
 A **v0.1.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
 with **unsigned** Linux/macOS/Windows binary zips attached
@@ -52,11 +54,13 @@ What exists:
   go-to-line (Ctrl/Cmd+G, `N` or `N:col`, 1-based byte columns),
   toggle line comment (Ctrl/Cmd+/), duplicate line(s)
   (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down) and
-  delete line(s) (Ctrl/Cmd+Shift+K, added on this branch) and
-  indent/outdent line(s) (Ctrl/Cmd+] / Ctrl/Cmd+[, added on
-  this branch),
+  delete line(s) (Ctrl/Cmd+Shift+K),
+  indent/outdent line(s) (Ctrl/Cmd+] / Ctrl/Cmd+[),
   all also in the command palette and refusing behind an
-  overlay/bar/confirm;
+  overlay/bar/confirm; editor Tab with a selection indents
+  and Shift+Tab outdents (added on this branch), refusing
+  behind palette/help/confirm but working beside the
+  find/go-to-line/search bars, like typing;
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
@@ -75,7 +79,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **236 tests pass** (151 core + 85 app, headless).
+- **237 tests pass** (151 core + 86 app, headless).
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - v0.1 polish pass: editor

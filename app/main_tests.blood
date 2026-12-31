@@ -60,6 +60,28 @@ priv fn maintest_render(s: State) {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
 
+/// Press Tab (shift = Shift+Tab) in the editor and feed any
+/// dispatched message back through handle, like the runner
+/// does. Returns how many messages were dispatched.
+priv fn maintest_editor_tab(mut s: State, shift: bool) -> u64
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
+    let cmds = ui.Cmds.new<Msg>()
+    handle_editor_key(mut s, ui.KeyIn.Tab, shift, false, mut cmds)
+    let sent: u64 = 0
+    cmds.drain(|move e| {
+        match move e {
+            .Send { msg } => {
+                sent += 1
+                let c = ui.Cmds.new<Msg>()
+                let _ = handle(mut s, move msg, move c)
+            }
+            _ => {}
+        }
+    })
+    sent
+}
+
 test "main: render with caret around multi-byte chars does not trap" {
     let s = State { root: ".", workspace_input: "." }
     // é = 2 bytes, ✓ = 3, emoji = 4. Caret byte cols: 0,1(before é),
@@ -2086,5 +2108,160 @@ test "main: indent/outdent via palette Enter dispatch and editor chords" {
         })
         assert sent == 0
         assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+    }
+}
+
+test "main: Tab indents selection, Shift+Tab outdents, Tab alone inserts" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("one\ntwo\nthree\n"),
+        })
+        // Tab with no selection inserts the four-space unit at
+        // the caret directly (no dispatched message) and
+        // disarms an armed sensitive-context confirm.
+        s.tabs[0].buf.set_caret(1, 1, false)
+        s.agent_context_armed_path = "a.txt"
+        assert maintest_editor_tab(mut s, false) == 0
+        assert s.tabs[0].buf.text() == "one\nt    wo\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 5
+        assert s.agent_context_armed_path == ""
+        // Undo restores the pre-Tab text in one step.
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+        // Tab with a single-line selection indents that line
+        // instead of replacing the selection with spaces; the
+        // selection is preserved, shifted with the edit.
+        s.tabs[0].buf.set_caret(1, 0, false)
+        s.tabs[0].buf.set_caret(1, 3, true)
+        s.agent_context_armed_path = "a.txt"
+        assert maintest_editor_tab(mut s, false) == 0
+        assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+        assert s.status == "Indented line(s)"
+        assert s.agent_context_armed_path == ""
+        let sel = s.tabs[0].buf.selection()
+            ?? ((0u64, 0u64), (0u64, 0u64))
+        assert sel.0.0 == 1 && sel.0.1 == 4 && sel.1.0 == 1 && sel.1.1 == 7
+        // Tab with a multi-line selection indents every touched
+        // line; a selection ending at column 0 excludes that
+        // final line (core rule, exercised through the key).
+        s.tabs[0].buf.set_caret(0, 1, false)
+        s.tabs[0].buf.set_caret(2, 0, true)
+        assert maintest_editor_tab(mut s, false) == 0
+        assert s.tabs[0].buf.text() == "    one\n        two\nthree\n"
+        // Shift+Tab outdents the selected lines, then the
+        // caret line alone once the selection collapses.
+        s.agent_context_armed_path = "a.txt"
+        assert maintest_editor_tab(mut s, true) == 0
+        assert s.tabs[0].buf.text() == "one\n    two\nthree\n"
+        assert s.status == "Outdented line(s)"
+        assert s.agent_context_armed_path == ""
+        s.tabs[0].buf.set_caret(1, 6, false)
+        assert maintest_editor_tab(mut s, true) == 0
+        assert s.tabs[0].buf.text() == "one\ntwo\nthree\n"
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 2
+        // Flush-left Shift+Tab is a clean no-op: status note,
+        // no dirtying of a fresh buffer, and an armed confirm
+        // stays valid because the text did not change.
+        s.tabs.push(Tab {
+            path: "b.txt",
+            buf: vein.core.Buffer.from_text("flush\n\n"),
+        })
+        s.active = 1
+        s.tabs[1].buf.set_caret(0, 2, false)
+        s.agent_context_armed_path = "b.txt"
+        assert maintest_editor_tab(mut s, true) == 0
+        assert s.status == "Nothing to outdent here"
+        assert s.tabs[1].buf.text() == "flush\n\n"
+        assert !s.tabs[1].buf.dirty()
+        assert s.agent_context_armed_path == "b.txt"
+        // Tab with a selection covering only a blank line is
+        // likewise a no-op — no spaces replace the selection.
+        s.tabs[1].buf.set_caret(1, 0, false)
+        s.tabs[1].buf.set_caret(2, 0, true)
+        assert maintest_editor_tab(mut s, false) == 0
+        assert s.status == "Nothing to indent here"
+        assert s.tabs[1].buf.text() == "flush\n\n"
+        assert s.agent_context_armed_path == "b.txt"
+        // Beside the find bar, editor Tab/Shift+Tab work like
+        // typing (the Ctrl/Cmd+] / [ messages refuse there
+        // because the global chord can fire from a text field;
+        // this key cannot).
+        s.tabs[1].buf.set_caret(0, 0, false)
+        s.tabs[1].buf.insert("    ")
+        s.find_open = true
+        assert maintest_editor_tab(mut s, true) == 0
+        assert s.status == "Outdented line(s)"
+        assert s.tabs[1].buf.text() == "flush\n\n"
+        s.tabs[1].buf.set_caret(0, 0, false)
+        s.tabs[1].buf.set_caret(0, 5, true)
+        assert maintest_editor_tab(mut s, false) == 0
+        assert s.tabs[1].buf.text() == "    flush\n\n"
+        s.find_open = false
+        // Behind palette/help/confirm all three Tab paths
+        // refuse identically — behaviour never depends on
+        // whether text happens to be selected — and an armed
+        // confirm survives the refusal.
+        s.agent_context_armed_path = "b.txt"
+        for guard in 0..4 {
+            s.palette_open = guard == 0
+            s.show_help = guard == 1
+            s.quit_confirm = guard == 2
+            s.confirm_close = if guard == 3 { 0 } else { -1 }
+            s.tabs[1].buf.set_caret(0, 4, false)
+            assert maintest_editor_tab(mut s, false) == 0
+            assert s.status == "Tab: close the current panel first (Esc)"
+            s.tabs[1].buf.set_caret(0, 0, false)
+            s.tabs[1].buf.set_caret(0, 5, true)
+            assert maintest_editor_tab(mut s, false) == 0
+            assert s.status == "Tab: close the current panel first (Esc)"
+            assert maintest_editor_tab(mut s, true) == 0
+            assert s.status == "Tab: close the current panel first (Esc)"
+            assert s.tabs[1].buf.text() == "    flush\n\n"
+            assert s.agent_context_armed_path == "b.txt"
+        }
+        s.palette_open = false
+        s.show_help = false
+        s.quit_confirm = false
+        s.confirm_close = -1
+        // Reversed selection (anchor after caret) indents the
+        // same lines through Tab.
+        s.tabs[1].buf.set_caret(0, 9, false)
+        s.tabs[1].buf.set_caret(0, 4, true)
+        assert maintest_editor_tab(mut s, false) == 0
+        assert s.tabs[1].buf.text() == "        flush\n\n"
+        // Cmd/Ctrl+Tab still cycles tabs (fed through handle,
+        // active tab actually moves both ways); it never
+        // indents.
+        assert s.active == 1
+        for shift in [false, true] {
+            let cmds = ui.Cmds.new<Msg>()
+            handle_editor_key(mut s, ui.KeyIn.Tab, shift, true, mut cmds)
+            let sent: u64 = 0
+            cmds.drain(|move e| {
+                match move e {
+                    .Send { msg } => {
+                        sent += 1
+                        let c = ui.Cmds.new<Msg>()
+                        let _ = handle(mut s, move msg, move c)
+                    }
+                    _ => {}
+                }
+            })
+            assert sent == 1
+            assert s.active == if shift { 1 } else { 0 }
+        }
+        assert s.tabs[1].buf.text() == "        flush\n\n"
+        // No file open: Tab and Shift+Tab do nothing and do
+        // not disarm an armed confirm.
+        let empty = State { root: ".", workspace_input: "." }
+        empty.agent_context_armed_path = "a.txt"
+        assert maintest_editor_tab(mut empty, false) == 0
+        assert maintest_editor_tab(mut empty, true) == 0
+        assert empty.agent_context_armed_path == "a.txt"
+        // Help overlay (with the Tab/Shift+Tab row) renders.
+        s.show_help = true
+        maintest_render(s)
     }
 }

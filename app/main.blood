@@ -596,6 +596,41 @@ pub fn disarm_agent_context(mut s: State) {
     s.agent_context_armed_selection = ""
 }
 
+/// Indent (outdent = false) or outdent the active tab's caret
+/// line / selection, with the shared status notes. The caller
+/// owns the guard policy: the global-chord/palette messages
+/// refuse behind any overlay/bar/confirm, while editor
+/// Tab/Shift+Tab refuse only behind palette/help/confirm and
+/// work beside the find/go-to-line/search bars, like typing.
+/// Disarms an armed sensitive-context confirm only when the
+/// text actually changes; a no-op keeps it valid.
+priv fn apply_indent_lines(mut s: State, outdent: bool) {
+    if !has_tab(s) {
+        s.status = if outdent {
+            "Outdent line: no file open"
+        } else {
+            "Indent line: no file open"
+        }
+        return
+    }
+    let changed = if outdent {
+        s.tabs[s.active].buf.outdent_lines()
+    } else {
+        s.tabs[s.active].buf.indent_lines()
+    }
+    if changed {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = if outdent { "Outdented line(s)" } else { "Indented line(s)" }
+    } else {
+        s.status = if outdent {
+            "Nothing to outdent here"
+        } else {
+            "Nothing to indent here"
+        }
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -1549,37 +1584,16 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             if s.palette_open || s.show_help || s.goto_open || s.find_open
                 || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
                 s.status = "Indent line: close the current panel first (Esc)"
-            } else if has_tab(s) {
-                if s.tabs[s.active].buf.indent_lines() {
-                    disarm_agent_context(mut s)
-                    ensure_visible(mut s)
-                    s.status = "Indented line(s)"
-                } else {
-                    // Blank lines only: nothing changed, so an
-                    // armed agent-context confirm (which names
-                    // the unchanged text) stays valid.
-                    s.status = "Nothing to indent here"
-                }
             } else {
-                s.status = "Indent line: no file open"
+                apply_indent_lines(mut s, false)
             }
         }
         .OutdentLines => {
             if s.palette_open || s.show_help || s.goto_open || s.find_open
                 || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
                 s.status = "Outdent line: close the current panel first (Esc)"
-            } else if has_tab(s) {
-                if s.tabs[s.active].buf.outdent_lines() {
-                    disarm_agent_context(mut s)
-                    ensure_visible(mut s)
-                    s.status = "Outdented line(s)"
-                } else {
-                    // Nothing to remove: unchanged text, armed
-                    // agent-context confirm stays valid.
-                    s.status = "Nothing to outdent here"
-                }
             } else {
-                s.status = "Outdent line: no file open"
+                apply_indent_lines(mut s, true)
             }
         }
         .GitOpenPath { path } => {
@@ -2366,8 +2380,17 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
     // sensitive-context confirm — it named the pre-edit text. The
     // armed-text snapshot in the Send gate is the backstop for
     // every other mutation path (apply, replace-all, ...).
+    // Tab only edits directly when it inserts spaces (no Shift,
+    // no selection, no palette/help/confirm guard);
+    // Tab-with-selection and Shift+Tab go through
+    // apply_indent_lines, which disarms only when the text
+    // actually changes (a no-op keeps the armed confirm).
+    let tab_inserts = key is .Tab && !cmd && !shift && has_tab(s)
+        && !s.tabs[s.active].buf.selection().is_some()
+        && !s.palette_open && !s.show_help && !s.quit_confirm
+        && s.confirm_close < 0
     if key is .Enter || key is .Backspace || key is .Delete
-        || key is .Space || (key is .Tab && !cmd) {
+        || key is .Space || tab_inserts {
         disarm_agent_context(mut s)
     }
     if cmd {
@@ -2438,7 +2461,30 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
         .Enter => if has_tab(s) { s.tabs[s.active].buf.newline() }
         .Backspace => if has_tab(s) { s.tabs[s.active].buf.backspace() }
         .Delete => if has_tab(s) { s.tabs[s.active].buf.delete_forward() }
-        .Tab => if has_tab(s) && !shift { s.tabs[s.active].buf.insert("    ") }
+        // VS Code Tab semantics: Shift+Tab outdents the caret
+        // line or selection; Tab with a selection indents those
+        // lines (never replaces the selection with spaces); Tab
+        // alone inserts the four-space unit at the caret. All
+        // three share one guard, so behaviour never depends on
+        // whether text happens to be selected: refuse behind
+        // palette/help/confirm, but work beside the
+        // find/go-to-line/search bars like typing does (this
+        // key is editor-originated; the Ctrl/Cmd+] / [
+        // messages refuse behind bars too because the global
+        // chord can fire from a text field). Cmd/Ctrl+Tab
+        // still cycles tabs (cmd branch above).
+        .Tab => if has_tab(s) {
+            if s.palette_open || s.show_help || s.quit_confirm
+                || s.confirm_close >= 0 {
+                s.status = "Tab: close the current panel first (Esc)"
+            } else if shift {
+                apply_indent_lines(mut s, true)
+            } else if s.tabs[s.active].buf.selection().is_some() {
+                apply_indent_lines(mut s, false)
+            } else {
+                s.tabs[s.active].buf.insert("    ")
+            }
+        }
         .Space => if has_tab(s) { s.tabs[s.active].buf.insert(" ") }
         .Left => if has_tab(s) { s.tabs[s.active].buf.move_left(shift) }
         .Right => if has_tab(s) { s.tabs[s.active].buf.move_right(shift) }
@@ -3385,6 +3431,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+Shift+K  delete line(s)",
                 "Cmd/Ctrl+]        indent line(s)",
                 "Cmd/Ctrl+[        outdent line(s)",
+                "Tab / Shift+Tab   indent selection / outdent (alone: spaces)",
                 "Cmd/Ctrl+B        toggle file tree",
                 "Cmd/Ctrl+J        toggle run/git panel",
                 "Cmd/Ctrl+`        toggle run panel",
