@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#21 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#22 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -24,8 +24,8 @@ line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
 word motion/deletion (PR #15), insert line below/above
 (PR #16), the v0.2.0-dev release (PR #17), Alt/Option
 move/copy line(s) (PR #18), join lines (PR #19), sort
-lines (PR #20), and the scrolling palette/quick-open window
-(PR #21) are on
+lines (PR #20), the scrolling palette/quick-open window
+(PR #21), and run-panel command-history recall (PR #22) are on
 `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -39,9 +39,10 @@ production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
 line(s), join lines (Ctrl/Cmd+Shift+J), sort lines (command
-palette), the scrolling palette/quick-open window, run-panel
+palette), select line(s) (command palette), the scrolling
+palette/quick-open window, run-panel
 command-history recall (plain Up/Down), and the
-259-test count below are on `main` but
+263-test count below are on `main` but
 unreleased for the next prerelease; the downloadable v0.2.0-dev binaries
 predate them and are the earlier 244-test build.
 
@@ -72,6 +73,14 @@ What exists:
   blank lines first ascending, stable, trailing newline never
   moved, BOM pinned at byte 0, already-sorted is a clean
   no-op, caret/selection keep their rows with columns clamped),
+  select line(s) (caret line, or the lines a selection
+  touches, selected whole with the newline included;
+  repeating expands one line downward to the end of the
+  final line, a column-0 selection end excludes that line
+  until the selection is in whole-line form, reversed
+  selections normalize anchor-first, a BOM at byte 0 is
+  never included, and selecting records no undo step and
+  does not dirty the buffer),
   toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
@@ -99,6 +108,10 @@ What exists:
   run/git panel) is likewise in the command palette behind the
   same guard; sort lines ascending/descending is palette-only
   (no keyboard chord, like VS Code) behind the same guard;
+  select line(s) is likewise palette-only behind the same
+  guard (Ctrl/Cmd+L toggles the agent panel, so there is
+  no chord for it) and expands the whole-line selection
+  one line downward per repeat;
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
@@ -130,7 +143,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **259 tests pass on `main`** (161 core + 98 app, headless;
+- **263 tests pass on `main`** (164 core + 99 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

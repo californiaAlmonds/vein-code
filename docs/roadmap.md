@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  `main` is at 259 tests.)
+  `main` is at 263 tests.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -128,7 +128,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (`main` is at 259 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (`main` is at 263 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -179,10 +179,20 @@ architecture.md intact.
   moved, a BOM pinned at byte 0, already-sorted a clean no-op,
   caret/selection keeping their rows with columns clamped, one
   undo step, refusing behind an overlay/bar/confirm like the
-  other line ops. Like the Alt move/copy parity above, join
-  lines and sort lines are on `main` but unreleased for the
-  next prerelease and are not in the downloadable v0.2.0-dev
-  binaries (the 244-test build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  other line ops. Select line(s) landed: command-palette-only
+  (Ctrl/Cmd+L toggles the agent panel, so there is no chord
+  for it) whole-line selection — the caret line, or every
+  line the selection touches (a column-0 selection end
+  excluded until the selection is in whole-line form) —
+  with each repeat expanding one line downward to the end
+  of the final line, reversed selections normalizing
+  anchor-first, a BOM at byte 0 never included, and no undo
+  step or dirtying, refusing behind an overlay/bar/confirm
+  like the other line ops. Like the Alt move/copy parity
+  above, join lines, sort lines and select line(s) are on
+  `main` but unreleased for the next prerelease and are not
+  in the downloadable v0.2.0-dev binaries (the 244-test
+  build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights

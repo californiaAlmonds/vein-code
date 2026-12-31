@@ -237,6 +237,7 @@ pub enum Msg {
     InsertLineAbove
     JoinLines
     SortLines { descending: bool }
+    SelectLines
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -754,6 +755,33 @@ priv fn apply_sort_lines(mut s: State, descending: bool) {
     }
 }
 
+/// Select the caret line (or widen/expand the selection to
+/// whole lines) in the active tab, with shared status notes.
+/// The caller owns the guard policy: the palette message
+/// refuses behind any overlay/bar/confirm, exactly like sort
+/// lines. There is no keyboard chord: VS Code's Ctrl/Cmd+L
+/// already toggles the agent panel here, so this is
+/// palette-only and the help overlay (keyboard shortcuts
+/// only) has no row for it. Selecting is not an edit — the
+/// buffer is not dirtied and no undo step is recorded — but
+/// the selection is part of the context an armed
+/// sensitive-context confirm names, so an actual selection
+/// change disarms it; a no-op (already whole-line to the
+/// buffer end) keeps it valid.
+priv fn apply_select_lines(mut s: State) {
+    if !has_tab(s) {
+        s.status = "Select line(s): no file open"
+        return
+    }
+    if s.tabs[s.active].buf.select_lines() {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = "Selected line(s)"
+    } else {
+        s.status = "Nothing more to select here"
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -771,6 +799,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Delete word left", "Delete word right",
         "Insert line below", "Insert line above", "Join lines",
         "Sort lines ascending", "Sort lines descending",
+        "Select line(s)",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1945,6 +1974,18 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_sort_lines(mut s, descending)
             }
         }
+        .SelectLines => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like sort lines. The palette path closes the
+            // palette before this message is handled, so it is
+            // not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Select line(s): close the current panel first (Esc)"
+            } else {
+                apply_select_lines(mut s)
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2735,6 +2776,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.SortLines { descending: false })
     } else if name == "Sort lines descending" {
         cmds.send(.SortLines { descending: true })
+    } else if name == "Select line(s)" {
+        cmds.send(.SelectLines)
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0

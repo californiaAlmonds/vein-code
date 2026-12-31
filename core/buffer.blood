@@ -1336,6 +1336,101 @@ pub fn Buffer.sort_lines(mut b: Buffer, descending: bool) -> bool {
     true
 }
 
+/// Byte column where selectable content starts on `line`: 0,
+/// except line 0 with a UTF-8 BOM, where it is 3 (the BOM is
+/// three UTF-8 bytes stored at the start of the line string,
+/// so column 0 sits before it and column 3 right after it).
+priv fn buf_line_start_col(b: Buffer, line: u64) -> u64 {
+    if line == 0 && b.lines[0].starts_with("\u{feff}") { 3 } else { 0 }
+}
+
+/// Select whole line(s), expanding VS Code style. With no
+/// selection, the caret line is selected; with a selection
+/// that is not already whole lines, every line it touches is
+/// selected (a selection ending at column 0 excludes that
+/// final line, like the other line ops — buf_line_range).
+/// The anchor lands at the start of the first touched line
+/// and the caret at the start of the line after the last
+/// touched line, or at the end of the last line when it is
+/// the final line (there is no next line to anchor the
+/// trailing newline to). Invoking it again on an already
+/// whole-line selection — anchor at a line start and caret
+/// either at column 0 of a later line (the normal form,
+/// which includes the last selected line's newline) or at
+/// the end of the final line — expands by one more line
+/// downward: the caret moves one line further, becoming the
+/// end of the final line when the expansion reaches it. At
+/// the buffer end there is nothing more to add, so a
+/// whole-line selection already running to the end of the
+/// final line (a fully selected buffer included) is a clean
+/// no-op. A reversed selection normalizes to anchor-first.
+/// A UTF-8 BOM at byte 0 is never included: on line 0 the
+/// anchor sits after it (column 3, see buf_line_start_col),
+/// so a selection that included the BOM (select_all, say)
+/// is not yet in whole-line form and the first invocation
+/// strips it rather than expanding; a BOM anywhere else is
+/// ordinary content. This is not an edit: it records no undo
+/// step, does not dirty the buffer, and leaves the redo
+/// stack alone. Returns false — leaving caret and selection
+/// untouched — when nothing changes: the selection already
+/// runs whole-line to the buffer end, or the only line in
+/// scope is an empty (or BOM-only) final line, which has no
+/// selectable content to represent (anchor would equal
+/// caret, which this buffer reads as no selection).
+pub fn Buffer.select_lines(mut b: Buffer) -> bool {
+    let last_line: u64 = b.lines.len() - 1
+    let first: u64 = b.caret_line
+    let end_line: u64 = b.caret_line
+    let end_col: u64 = 0
+    let range = buf_range(b)
+    if range is .Some(r) {
+        first = r.0.0
+        let whole: bool = r.0.1 == buf_line_start_col(b, r.0.0)
+            && ((r.1.1 == 0 && r.1.0 > r.0.0)
+                || (r.1.0 == last_line && r.1.1 == b.lines[last_line].len))
+        if whole {
+            // Expand one line past the current end. An end at
+            // column 0 of the final line becomes that line's
+            // end; an end already there stays (no-op below).
+            if r.1.0 < last_line {
+                end_line = r.1.0 + 1
+                end_col = 0
+            } else {
+                end_line = last_line
+                end_col = b.lines[last_line].len
+            }
+        } else {
+            let (_range_first, range_last) = buf_line_range(b)
+            if range_last < last_line {
+                end_line = range_last + 1
+                end_col = 0
+            } else {
+                end_line = last_line
+                end_col = b.lines[last_line].len
+            }
+        }
+    } else if first < last_line {
+        end_line = first + 1
+        end_col = 0
+    } else {
+        end_line = last_line
+        end_col = b.lines[last_line].len
+    }
+    let anchor_col: u64 = buf_line_start_col(b, first)
+    if first == end_line && anchor_col == end_col { return false }
+    if b.has_anchor && b.anchor_line == first && b.anchor_col == anchor_col
+        && b.caret_line == end_line && b.caret_col == end_col {
+        return false
+    }
+    b.anchor_line = first
+    b.anchor_col = anchor_col
+    b.has_anchor = true
+    b.caret_line = end_line
+    b.caret_col = end_col
+    b.goal_col = end_col
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -3018,4 +3113,225 @@ test "buffer: sort_lines BOM pinned at byte 0" {
     sel.set_caret(3, 1, true)
     assert sel.sort_lines(false)
     assert sel.text() == "\u{feff}zebra\na\nb\nc\n"
+}
+
+test "buffer: select_lines caret line, expand downward, buffer end" {
+    // No selection: the caret line is selected whole, anchor
+    // at its start, caret at the start of the next line (the
+    // newline is included). Each repeat expands one more line
+    // downward; reaching the final line puts the caret at its
+    // end, and one more invoke is a clean no-op.
+    let buf = Buffer.from_text("one\ntwo\nthree")
+    let rev = buf.revision()
+    buf.set_caret(0, 2, false)
+    assert buf.select_lines()
+    assert buf.selected_text() == "one\n"
+    assert buf.caret().0 == 1 && buf.caret().1 == 0
+    assert buf.select_lines()
+    assert buf.selected_text() == "one\ntwo\n"
+    assert buf.caret().0 == 2 && buf.caret().1 == 0
+    assert buf.select_lines()
+    assert buf.selected_text() == "one\ntwo\nthree"
+    assert buf.caret().0 == 2 && buf.caret().1 == 5
+    assert !buf.select_lines()
+    assert buf.selected_text() == "one\ntwo\nthree"
+    assert buf.caret().0 == 2 && buf.caret().1 == 5
+    // Not an edit: text, dirty state, revision and undo stack
+    // are all untouched.
+    assert buf.text() == "one\ntwo\nthree"
+    assert !buf.dirty() && buf.revision() == rev && !buf.undo()
+    // Expansion is downward only: the anchor stays on the
+    // line where selection started.
+    let mid = Buffer.from_text("one\ntwo\nthree\nfour\n")
+    mid.set_caret(1, 1, false)
+    assert mid.select_lines()
+    assert mid.selected_text() == "two\n"
+    assert mid.select_lines()
+    assert mid.selected_text() == "two\nthree\n"
+    assert mid.caret().0 == 3 && mid.caret().1 == 0
+    // An empty non-final line selects as just its newline and
+    // still expands; the empty final line of a trailing
+    // newline is already the buffer end, so no further
+    // expansion is possible from there.
+    let blank = Buffer.from_text("a\n\nc\n")
+    blank.set_caret(1, 0, false)
+    assert blank.select_lines()
+    assert blank.selected_text() == "\n"
+    assert blank.caret().0 == 2 && blank.caret().1 == 0
+    assert blank.select_lines()
+    assert blank.selected_text() == "\nc\n"
+    assert blank.caret().0 == 3 && blank.caret().1 == 0
+    assert !blank.select_lines()
+    assert blank.selected_text() == "\nc\n"
+    // Selecting lines records no undo step of its own: undo
+    // after selecting still undoes the last edit, and
+    // selecting after an undo does not invalidate redo.
+    let edited = Buffer.from_text("one\ntwo\n")
+    edited.insert("x")
+    assert edited.select_lines()
+    assert edited.dirty()
+    assert edited.undo()
+    assert edited.text() == "one\ntwo\n" && !edited.dirty()
+    assert edited.select_lines()
+    assert edited.redo()
+    assert edited.text() == "xone\ntwo\n"
+}
+
+test "buffer: select_lines partial, reversed and column-0 selections" {
+    // A partial single-line selection widens to the whole
+    // line, newline included.
+    let partial = Buffer.from_text("one\ntwo\nthree\n")
+    partial.set_caret(1, 1, false)
+    partial.set_caret(1, 3, true)
+    assert partial.select_lines()
+    assert partial.selected_text() == "two\n"
+    assert partial.caret().0 == 2 && partial.caret().1 == 0
+    // A selection covering a line's content but not its
+    // newline is not yet whole-line: the first invoke adds
+    // the newline, it does not skip to the next line.
+    let content = Buffer.from_text("one\ntwo\nthree\n")
+    content.set_caret(1, 0, false)
+    content.set_caret(1, 3, true)
+    assert content.select_lines()
+    assert content.selected_text() == "two\n"
+    assert content.caret().0 == 2 && content.caret().1 == 0
+    // A partial multi-line selection widens to every line it
+    // touches, then expands from there.
+    let multi = Buffer.from_text("one\ntwo\nthree\nfour\n")
+    multi.set_caret(0, 2, false)
+    multi.set_caret(1, 1, true)
+    assert multi.select_lines()
+    assert multi.selected_text() == "one\ntwo\n"
+    assert multi.caret().0 == 2 && multi.caret().1 == 0
+    assert multi.select_lines()
+    assert multi.selected_text() == "one\ntwo\nthree\n"
+    // A selection ending at column 0 excludes that final
+    // line when deciding touched lines (like the other line
+    // ops): the caret stays at column 0 and only the anchor
+    // widens to the line start. The result is the normal
+    // whole-line form, so the next invoke expands from there.
+    let col0 = Buffer.from_text("one\ntwo\nthree\nfour\n")
+    col0.set_caret(0, 1, false)
+    col0.set_caret(2, 0, true)
+    assert col0.select_lines()
+    assert col0.selected_text() == "one\ntwo\n"
+    assert col0.caret().0 == 2 && col0.caret().1 == 0
+    assert col0.select_lines()
+    assert col0.selected_text() == "one\ntwo\nthree\n"
+    assert col0.caret().0 == 3 && col0.caret().1 == 0
+    // A reversed partial selection normalizes to anchor-first
+    // (caret ends up at the selection end).
+    let rev = Buffer.from_text("one\ntwo\nthree\nfour\n")
+    rev.set_caret(2, 2, false)
+    rev.set_caret(1, 1, true)
+    assert rev.select_lines()
+    assert rev.selected_text() == "two\nthree\n"
+    assert rev.caret().0 == 3 && rev.caret().1 == 0
+    // A reversed whole-line selection expands downward and
+    // normalizes direction the same way.
+    let revwhole = Buffer.from_text("one\ntwo\nthree\nfour\n")
+    revwhole.set_caret(2, 0, false)
+    revwhole.set_caret(1, 0, true)
+    assert revwhole.select_lines()
+    assert revwhole.selected_text() == "two\nthree\n"
+    assert revwhole.caret().0 == 3 && revwhole.caret().1 == 0
+    // A partial selection on the final line widens to its
+    // end; already at the buffer end, it cannot expand.
+    let fin = Buffer.from_text("one\ntwo")
+    fin.set_caret(1, 1, false)
+    fin.set_caret(1, 2, true)
+    assert fin.select_lines()
+    assert fin.selected_text() == "two"
+    assert fin.caret().0 == 1 && fin.caret().1 == 3
+    assert !fin.select_lines()
+    assert fin.selected_text() == "two"
+    // Anchor equal to caret is no selection: the caret line
+    // is selected, as with a bare caret.
+    let collapsed = Buffer.from_text("one\ntwo\nthree\n")
+    collapsed.set_caret(1, 2, false)
+    collapsed.set_caret(1, 2, true)
+    assert collapsed.selection().is_none()
+    assert collapsed.select_lines()
+    assert collapsed.selected_text() == "two\n"
+}
+
+test "buffer: select_lines BOM, final line and empty buffers" {
+    // A BOM at byte 0 is never included: the anchor sits
+    // after it (byte column 3), so the selected text starts
+    // at the line's content.
+    let bom = Buffer.from_text("\u{feff}one\ntwo\n")
+    bom.set_caret(0, 4, false)
+    assert bom.select_lines()
+    assert bom.selected_text() == "one\n"
+    assert bom.caret().0 == 1 && bom.caret().1 == 0
+    assert bom.select_lines()
+    assert bom.selected_text() == "one\ntwo\n"
+    assert !bom.select_lines()
+    assert bom.text() == "\u{feff}one\ntwo\n" && !bom.dirty()
+    // select_all includes the BOM, so it is not yet in
+    // whole-line form: the first invoke strips the BOM from
+    // the selection instead of expanding, and the next is
+    // the fully-selected no-op.
+    let all = Buffer.from_text("\u{feff}one\ntwo")
+    all.select_all()
+    assert all.selected_text() == "\u{feff}one\ntwo"
+    assert all.select_lines()
+    assert all.selected_text() == "one\ntwo"
+    assert all.caret().0 == 1 && all.caret().1 == 3
+    assert !all.select_lines()
+    // Single BOM line: content selects up to the line end,
+    // BOM excluded.
+    let single = Buffer.from_text("\u{feff}one")
+    single.set_caret(0, 0, false)
+    assert single.select_lines()
+    assert single.selected_text() == "one"
+    assert single.caret().0 == 0 && single.caret().1 == 6
+    assert !single.select_lines()
+    // A BOM-only first line selects as just its newline.
+    let bomonly = Buffer.from_text("\u{feff}\ntwo\n")
+    assert bomonly.select_lines()
+    assert bomonly.selected_text() == "\n"
+    assert bomonly.caret().0 == 1 && bomonly.caret().1 == 0
+    // A BOM anywhere but byte 0 is ordinary content.
+    let later = Buffer.from_text("one\n\u{feff}two\n")
+    later.set_caret(1, 1, false)
+    assert later.select_lines()
+    assert later.selected_text() == "\u{feff}two\n"
+    // Nothing selectable: the empty buffer, a BOM-only
+    // buffer, and the empty final line of a trailing-newline
+    // file are clean no-ops leaving the caret untouched.
+    let empty = Buffer.from_text("")
+    assert !empty.select_lines()
+    assert empty.selection().is_none() && !empty.dirty() && !empty.undo()
+    let bomempty = Buffer.from_text("\u{feff}")
+    bomempty.set_caret(0, 3, false)
+    assert !bomempty.select_lines()
+    assert bomempty.selection().is_none()
+    assert bomempty.caret().0 == 0 && bomempty.caret().1 == 3
+    let tail = Buffer.from_text("one\n")
+    tail.set_caret(1, 0, false)
+    assert !tail.select_lines()
+    assert tail.selection().is_none()
+    assert tail.caret().0 == 1 && tail.caret().1 == 0
+    // But the content line above that empty final line
+    // selects whole including its newline, which is the
+    // fully selected buffer: no further expansion.
+    tail.set_caret(0, 1, false)
+    assert tail.select_lines()
+    assert tail.selected_text() == "one\n"
+    assert tail.caret().0 == 1 && tail.caret().1 == 0
+    assert !tail.select_lines()
+    // A single line without a trailing newline selects to
+    // its end; multi-byte content uses byte columns.
+    let one = Buffer.from_text("only")
+    one.set_caret(0, 2, false)
+    assert one.select_lines()
+    assert one.selected_text() == "only"
+    assert one.caret().0 == 0 && one.caret().1 == 4
+    assert !one.select_lines()
+    let uni = Buffer.from_text("éé\nx\n")
+    uni.set_caret(0, 2, false)
+    assert uni.select_lines()
+    assert uni.selected_text() == "éé\n"
+    assert uni.caret().0 == 1 && uni.caret().1 == 0
 }
