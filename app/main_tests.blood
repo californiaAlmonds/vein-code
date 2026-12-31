@@ -2913,3 +2913,117 @@ test "main: Ctrl/Cmd+Shift+J joins lines, plain J toggles panel, guards" {
         maintest_render(s)
     }
 }
+
+test "main: sort lines palette commands, guards, armed context" {
+    provide { std.sys.Host } {
+        // Palette entries exist by their exact names (there is
+        // no keyboard chord, like VS Code).
+        let found_asc = false
+        let found_desc = false
+        for name in palette_commands_list() {
+            if name == "Sort lines ascending" { found_asc = true }
+            if name == "Sort lines descending" { found_desc = true }
+        }
+        assert found_asc && found_desc
+        // No file open, either direction.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .SortLines { descending: false }, move c0)
+        assert empty.status == "Sort lines: no file open"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .SortLines { descending: true }, move c1)
+        assert empty.status == "Sort lines: no file open"
+
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("banana\napple\ncherry\n"),
+        })
+        // Palette dispatch by exact name routes to the message
+        // and sorts the whole buffer (no selection); an armed
+        // sensitive-context confirm is disarmed on the change.
+        s.agent_context_armed_path = "a.txt"
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Sort lines ascending", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.text() == "apple\nbanana\ncherry\n"
+        assert s.status == "Sorted lines ascending"
+        assert s.agent_context_armed_path == ""
+        // Already sorted: status note, text untouched, and an
+        // armed confirm stays armed (nothing changed).
+        s.agent_context_armed_path = "a.txt"
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SortLines { descending: false }, move c2)
+        assert s.tabs[0].buf.text() == "apple\nbanana\ncherry\n"
+        assert s.status == "Lines already sorted"
+        assert s.agent_context_armed_path == "a.txt"
+        // Descending via the palette reverses the order and
+        // disarms the armed confirm.
+        let cmds2 = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Sort lines descending", mut cmds2)
+        let sent2: u64 = 0
+        cmds2.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent2 += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent2 == 1
+        assert s.tabs[0].buf.text() == "cherry\nbanana\napple\n"
+        assert s.status == "Sorted lines descending"
+        assert s.agent_context_armed_path == ""
+        // The message refuses behind any overlay/bar/confirm,
+        // exactly like join lines, keeping an armed confirm
+        // armed. Ascending would change the text if it ran.
+        s.agent_context_armed_path = "a.txt"
+        for guard in 0..7 {
+            if guard == 0 { s.palette_open = true }
+            if guard == 1 { s.show_help = true }
+            if guard == 2 { s.goto_open = true }
+            if guard == 3 { s.find_open = true }
+            if guard == 4 { s.search_open = true }
+            if guard == 5 { s.quit_confirm = true }
+            if guard == 6 { s.confirm_close = 0 }
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .SortLines { descending: false }, move c)
+            assert s.status == "Sort lines: close the current panel first (Esc)"
+            assert s.tabs[0].buf.text() == "cherry\nbanana\napple\n"
+            s.palette_open = false
+            s.show_help = false
+            s.goto_open = false
+            s.find_open = false
+            s.search_open = false
+            s.quit_confirm = false
+            s.confirm_close = -1
+        }
+        assert s.agent_context_armed_path == "a.txt"
+        // A multi-line selection sorts only the touched lines
+        // through the same message.
+        s.tabs[0].buf.set_caret(1, 0, false)
+        s.tabs[0].buf.set_caret(2, 5, true)
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .SortLines { descending: false }, move c3)
+        assert s.tabs[0].buf.text() == "cherry\napple\nbanana\n"
+        assert s.status == "Sorted lines ascending"
+        assert s.agent_context_armed_path == ""
+        // Help overlay still renders (sort is palette-only, so
+        // it has no keyboard-shortcut row).
+        s.show_help = true
+        maintest_render(s)
+    }
+}
