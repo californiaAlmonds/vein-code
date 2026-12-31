@@ -36,10 +36,10 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 263 tests pass on `main`
-(164 core + 99 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 267 tests pass in this tree
+(166 core + 101 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
-on Linux, macOS and Windows — the Windows job
+on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
 been rendered and screenshot-verified on Linux (software Vulkan under
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s) | Done; 164 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket | Done; 166 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -75,16 +75,23 @@ workspace shown is a throwaway test folder.
 
 Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
 lines (Ctrl/Cmd+Shift+J), sort lines (command palette),
-select line(s) (command palette), the
+select line(s) (command palette), jump to matching bracket
+(`Ctrl/Cmd+Shift+\`, also in the command palette), the
 scrolling palette/quick-open window, and run-panel
 command-history recall below
-are on `main` but unreleased for the next prerelease; they are not in the currently downloadable
+are unreleased for the next prerelease; they are not in the currently downloadable
 v0.2.0-dev binaries.
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
   (Ctrl/Cmd+Shift+F), go to line (Ctrl/Cmd+G, `N` or `N:col`), bracket-pair
-  highlighting, toggle line comment (Ctrl/Cmd+/, also in the command
+  highlighting, jump to matching bracket (`Ctrl/Cmd+Shift+\`,
+  also in the command palette; with the caret on or immediately
+  after a bracket it lands on the matching bracket character —
+  the same pair highlighting shows, string/comment brackets
+  inert — repeating toggles between the ends, the selection
+  collapses to the target, and no matching bracket is a clean
+  no-op; navigation only, never an edit), toggle line comment (Ctrl/Cmd+/, also in the command
   palette; token by file type, shebang line never touched, clean no-op
   where a file type has no line comment), duplicate line(s)
   (Ctrl/Cmd+Shift+D, or Shift+Alt/Option+Up/Down to copy

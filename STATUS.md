@@ -40,17 +40,23 @@ production or security-hardened claim.
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
 line(s), join lines (Ctrl/Cmd+Shift+J), sort lines (command
 palette), select line(s) (command palette), the scrolling
-palette/quick-open window, run-panel
-command-history recall (plain Up/Down), and the
-263-test count below are on `main` but
-unreleased for the next prerelease; the downloadable v0.2.0-dev binaries
-predate them and are the earlier 244-test build.
+palette/quick-open window, and run-panel
+command-history recall (plain Up/Down) are on `main` but
+unreleased for the next prerelease; jump to matching bracket
+(`Ctrl/Cmd+Shift+\`, also in the command palette) and the
+267-test count below are likewise unreleased, and the
+downloadable v0.2.0-dev binaries
+predate all of them and are the earlier 244-test build.
 
 What exists:
 
 - **Core logic** (`core/`, pure, no host capabilities): buffer with
   undo, file-tree model, syntax lexer, diff/patch, path-traversal
-  guard, fuzzy match, workspace search core, bracket matching,
+  guard, fuzzy match, workspace search core, bracket matching
+  and jump-to-matching-bracket target (one shared scan: the
+  caret on/after a bracket names the highlighted pair, and
+  the jump lands on the mate's byte column, so repeating it
+  toggles; string/comment brackets stay inert),
   agent proposal parsing, go-to-line parsing/clamping,
   duplicate/move/delete lines, indent/outdent lines
   (four-space unit matching the Tab key; outdent removes a
@@ -111,7 +117,12 @@ What exists:
   select line(s) is likewise palette-only behind the same
   guard (Ctrl/Cmd+L toggles the agent panel, so there is
   no chord for it) and expands the whole-line selection
-  one line downward per repeat;
+  one line downward per repeat; jump to matching bracket
+  (`Ctrl/Cmd+Shift+\`, also in the command palette) is
+  behind the same guard, collapses the selection onto the
+  matching bracket, and is navigation only — no dirtying,
+  no undo step, and a clean status-note no-op when there
+  is no matching bracket here;
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
@@ -143,7 +154,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **263 tests pass on `main`** (164 core + 99 app, headless;
+- **267 tests pass in this tree** (166 core + 101 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
