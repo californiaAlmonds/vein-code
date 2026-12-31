@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  `main` is at 263 tests.)
+  the test count is now 267.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -128,7 +128,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (`main` is at 263 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (the test count is now 267). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -188,15 +188,29 @@ architecture.md intact.
   of the final line, reversed selections normalizing
   anchor-first, a BOM at byte 0 never included, and no undo
   step or dirtying, refusing behind an overlay/bar/confirm
-  like the other line ops. Like the Alt move/copy parity
-  above, join lines, sort lines and select line(s) are on
-  `main` but unreleased for the next prerelease and are not
+  like the other line ops. Jump to matching bracket landed:
+  `Ctrl/Cmd+Shift+\` (also in the command palette) moves the
+  caret from on/after a bracket onto its matching bracket
+  character, reusing the exact scan bracket highlighting
+  uses — same candidate priority (under the caret first),
+  same string/comment inertness, same scan cap — so the
+  jump always lands on the highlighted pair's mate and
+  repeating it toggles between the ends; the selection
+  collapses to the target (the caret end names the
+  bracket), no matching bracket is a clean status-note
+  no-op, and jumping never dirties the buffer or records
+  an undo step, refusing behind an overlay/bar/confirm
+  like the other ops. Like the Alt move/copy parity
+  above, join lines, sort lines, select line(s) and jump
+  to matching bracket are unreleased for the next
+  prerelease and are not
   in the downloadable v0.2.0-dev binaries (the 244-test
   build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights
-  the pair, stack-based nesting, 100k-byte scan cap per recompute,
+  the pair (and `Ctrl/Cmd+Shift+\` jumps to its mate, above),
+  stack-based nesting, 100k-byte scan cap per recompute,
   result cached per tab by buffer revision/caret/extension so
   frames never rescan. Same-line string/comment brackets are
   inert, including Rust raw strings (raw C-strings included),
