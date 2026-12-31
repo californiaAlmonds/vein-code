@@ -1,5 +1,11 @@
 # Ship or Slop — Vein build-in-public arc (3 episodes)
 
+> Superseded premise (2026-12-31): Vein is at 0.2.0-dev development
+> prerelease with unsigned executables on GitHub. References below to
+> "v0.1 in development, not released" are the original plan's wording;
+> verify current state in STATUS.md before scripting any episode.
+
+
 Channel: **Ship or Slop** (@ShipOrSlopAI, "Signal over hype").
 Subject: **Vein — the lightweight agentic IDE written in Blood**
 (brand vein.code), an independent project, not affiliated with Anomaly

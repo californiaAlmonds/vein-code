@@ -27,7 +27,7 @@ all copy: *Vein — the lightweight agentic IDE written in Blood*.
   the renderer, `ui.run` returns `2`. Headless tests do not need it.
 - macOS needs Xcode CLT ≥16.3 (Apple Silicon). Windows is **experimental**
   upstream (Win32/D3D12/DirectWrite). Binaries are unsigned/unnotarized,
-  including the v0.1.0-dev development prerelease zips.
+  including the v0.2.0-dev development prerelease executables.
 
 ## The editor decision (important)
 
@@ -46,7 +46,7 @@ syntax highlighting, caret/selection as styled segments. Input arrives via
 named keys and shortcut chords, `Down` for click-to-place-caret). This gives
 full control of save/dirty/find/agent-context and real syntax highlighting,
 at the cost of reimplementing caret/selection/scroll basics (bounded for
-v0.1: line-based rendering, no soft wrap, no IME composition display).
+current: line-based rendering, no soft wrap, no IME composition display).
 
 Revisit if upstream adds a `SharedDocument` text accessor — the core buffer
 API is shaped so the shell could swap renderers.
@@ -77,7 +77,7 @@ API is shaped so the shell could swap renderers.
 - Config: base URL + model + API key from env (`VEIN_AGENT_BASE_URL`,
   `VEIN_AGENT_MODEL`, `VEIN_AGENT_API_KEY`) or a local config file outside
   the repo (`~/.config/vein/config.toml`-style key=value; never committed).
-- Transport v0.1: via the system `curl` (ships with Windows 10+, macOS,
+- Transport (current): via the system `curl` (ships with Windows 10+, macOS,
   and most Linux), hardened in `app/host.blood` (`agent_ask`):
   **HTTPS is enforced** — plain HTTP is accepted only for loopback
   endpoints (`http://127.0.0.1` / `http://localhost`, for local model
@@ -106,7 +106,7 @@ API is shaped so the shell could swap renderers.
   could still read it in that window.
   Rationale for curl: Blood's `http`/`tls` packages are
   pre-alpha/unaudited upstream; curl is the honest, auditable transport
-  for v0.1. Streaming is therefore **not** in v0.1: the agent call is
+  for now. Streaming is therefore **not** available yet: the agent call is
   synchronous request/response (busy indicator; UI frozen for the
   duration, up to the 120s curl timeout); revisit with `http` SSE later.
 - The agent receives the current file (and selection if any) as context and
@@ -222,7 +222,7 @@ API is shaped so the shell could swap renderers.
 - Run panel executes exactly what the user typed, starting in the
   workspace directory (cwd only — see above), showing
   stdout/stderr/exit code. It is a command runner, not a full PTY
-  terminal in v0.1 (`ui.terminal` exists upstream; evaluate for v0.2).
+  terminal yet (`ui.terminal` exists upstream; evaluate next).
 - **Child processes get an allowlisted environment, never Vein's.**
   Every child Vein spawns — run-panel and approved agent commands,
   git, and the agent curl — receives an exact replacement
@@ -265,7 +265,7 @@ API is shaped so the shell could swap renderers.
   the user confirmed for that one ask). Panel Clear and
   workspace switch drop history with the transcript.
 
-## Known v0.1 limits (honest list)
+## Known limits (honest list)
 
 - **Find-in-files UI wired**: Ctrl/Cmd+Shift+F panel over
   `core/search.blood`; bounded walk (2000 files / 32 MiB read budget,
@@ -298,10 +298,10 @@ API is shaped so the shell could swap renderers.
   `ui.run` does not provide (no inbox; linear thread/child handles
   do not fit the by-value `State` draw/update shape).
 
-### Security residuals (known, accepted for 0.1.0-dev only)
+### Security residuals (known, accepted for 0.2.0-dev only)
 
 The following are real gaps found in QA, stated plainly rather than
-papered over. They are acceptable for the current **0.1.0-dev**
+papered over. They are acceptable for the current **0.2.0-dev**
 development prerelease, and **blocking for any production
 release or security claim**: Vein must not be presented as
 production-ready or security-hardened until each is fixed or explicitly re-scoped with
@@ -364,12 +364,11 @@ the claim narrowed to match.
 Single source: `core/branding.blood` (`name()`, `brand()`, `tagline()`,
 `version()`). Rename = edit that file + package names. Directory:
 `~/workspace/vein-code`.
-Version: `version()` reports **`0.1.0-dev`** for the development
+Version: `version()` reports **`0.2.0-dev`** for the development
 prerelease (no production release yet)
-(so `--version` prints `vein.code 0.1.0-dev — …`); the package
-manifests (`core/package.blood`, `app/package.blood`) still carry
-`0.1.0` as the target release version. Align them at release time —
+(so `--version` prints `vein.code 0.2.0-dev — …`); the package
+manifests (`core/package.blood`, `app/package.blood`) carry `0.2.0`;
 whether Blood's manifest version parser accepts a `-dev` prerelease
-suffix is unverified, so the manifests were not changed on a guess.
+suffix is unverified, so the `-dev` suffix lives only in `version()`.
 Repo: https://github.com/californiaAlmonds/vein-code (public, MIT;
 branch protection on `main` — code lands via feature branch + PR).
