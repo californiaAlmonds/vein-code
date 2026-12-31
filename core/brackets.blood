@@ -2336,10 +2336,17 @@ priv fn br_scan_backward(
     .None
 }
 
-/// Bracket pair for the caret in `buf`, or `.None` when the caret is
-/// not on/after a bracket, the bracket is unmatched or mismatched,
-/// it sits in a string/comment, or its mate lies beyond `cap`.
-priv fn br_match_capped(buf: Buffer, ext: str, cap: u64) -> Option<BracketPair> {
+/// Bracket pair for the caret in `buf` plus the candidate column
+/// on the caret line that produced it (the bracket under the
+/// caret, or immediately before it — see the priority order
+/// below), or `.None` when the caret is not on/after a bracket,
+/// the bracket is unmatched or mismatched, it sits in a
+/// string/comment, or its mate lies beyond `cap`. The candidate
+/// column is what jump-to-bracket needs to tell which end of the
+/// pair the caret is attached to; highlighting ignores it.
+priv fn br_match_capped_candidate(
+    buf: Buffer, ext: str, cap: u64,
+) -> Option<(BracketPair, u64)> {
     let (caret_line, caret_col) = buf.caret()
     let text: str = buf.line(caret_line)
     // Candidate columns in priority order: under the caret, then
@@ -2363,22 +2370,28 @@ priv fn br_match_capped(buf: Buffer, ext: str, cap: u64) -> Option<BracketPair> 
         if br_is_open(b) {
             let mate = br_scan_forward(buf, ext, caret_line, cand_col, cap, ranges)
             if mate is .Some((ml, mc)) {
-                return .Some(BracketPair {
+                return .Some((BracketPair {
                     open_line: caret_line, open_col: cand_col,
                     close_line: ml, close_col: mc,
-                })
+                }, cand_col))
             }
             return .None
         }
         let mate = br_scan_backward(buf, ext, caret_line, cand_col, cap, ranges)
         if mate is .Some((ml, mc)) {
-            return .Some(BracketPair {
+            return .Some((BracketPair {
                 open_line: ml, open_col: mc,
                 close_line: caret_line, close_col: cand_col,
-            })
+            }, cand_col))
         }
         return .None
     }
+    .None
+}
+
+priv fn br_match_capped(buf: Buffer, ext: str, cap: u64) -> Option<BracketPair> {
+    let found = br_match_capped_candidate(buf, ext, cap)
+    if found is .Some((pair, _cand_col)) { return .Some(pair) }
     .None
 }
 
@@ -2388,6 +2401,40 @@ priv fn br_match_capped(buf: Buffer, ext: str, cap: u64) -> Option<BracketPair> 
 /// the uncached scan; the editor goes through `BracketCache`.
 pub fn bracket_match(buf: Buffer, ext: str) -> Option<BracketPair> {
     br_match_capped(buf, ext, BRACKET_SCAN_CAP)
+}
+
+/// Jump target for the caret in `buf`: the (line, byte-column)
+/// of the bracket matching the one the caret is on or
+/// immediately after, or `.None` exactly when `bracket_match`
+/// finds no pair (no bracket near the caret, unmatched or
+/// mismatched, inside a string/comment, or mate beyond the
+/// scan cap). This is the same scan highlighting uses — the
+/// candidate priority (under the caret first, then immediately
+/// before it) and every string/comment inertness rule are
+/// inherited, never re-scanned differently — so the jump
+/// always lands on the mate of the highlighted pair.
+///
+/// Landing position: ON the matching bracket character (its
+/// byte column), whichever end the caret started from. That
+/// makes the jump its own inverse: pressing it again with the
+/// caret on the mate returns to the first bracket, including
+/// for an empty pair — caret between `()` is on the closer, so
+/// it jumps to the opener, and from there back to the closer.
+/// A caret immediately after a bracket (the after-typing
+/// position) jumps to the mate's column, not past it. The
+/// target is always a bracket byte, so it can never be inside
+/// a multi-byte character or on a BOM at byte 0 (a BOM is not
+/// a bracket; a pair after one keeps its byte columns).
+pub fn bracket_jump_target(buf: Buffer, ext: str) -> Option<(u64, u64)> {
+    let found = br_match_capped_candidate(buf, ext, BRACKET_SCAN_CAP)
+    if found is .Some((pair, cand_col)) {
+        let (caret_line, _caret_col) = buf.caret()
+        if caret_line == pair.open_line && cand_col == pair.open_col {
+            return .Some((pair.close_line, pair.close_col))
+        }
+        return .Some((pair.open_line, pair.open_col))
+    }
+    .None
 }
 
 // ---------------------------------------------------------------- cache
@@ -3197,4 +3244,140 @@ test "brackets: cache key and invalidation" {
     if cache_b.pair_for(tab_b, "blood") is .Some(p) {
         assert p.close_col == 5
     }
+}
+
+priv fn br_assert_jump(
+    text: str, ext: str, caret_line: u64, caret_col: u64,
+    target_line: u64, target_col: u64,
+) {
+    let buf: Buffer = Buffer.from_text(text.clone())
+    buf.set_caret(caret_line, caret_col, false)
+    let target = bracket_jump_target(buf, ext)
+    assert target.is_some()
+    assert (target ?? (999u64, 999u64)).0 == target_line
+    assert (target ?? (999u64, 999u64)).1 == target_col
+    // The jump is its own inverse from the landing position:
+    // caret ON the mate jumps back to a bracket of the same
+    // pair (the candidate bracket's own column, which for a
+    // caret-after start is one left of the original caret).
+    let pair = bracket_match(buf, ext)
+    assert pair.is_some()
+    buf.set_caret(target_line, target_col, false)
+    let back = bracket_jump_target(buf, ext)
+    assert back.is_some()
+    if pair is .Some(p) {
+        // Exact return landing: the other end of the pair,
+        // never the same end again.
+        let expect_line = if target_line == p.open_line
+            && target_col == p.open_col { p.close_line } else { p.open_line }
+        let expect_col = if target_line == p.open_line
+            && target_col == p.open_col { p.close_col } else { p.open_col }
+        assert (back ?? (999u64, 999u64)).0 == expect_line
+        assert (back ?? (999u64, 999u64)).1 == expect_col
+    }
+}
+
+priv fn br_assert_no_jump(text: str, ext: str, caret_line: u64, caret_col: u64) {
+    let buf: Buffer = Buffer.from_text(text.clone())
+    buf.set_caret(caret_line, caret_col, false)
+    assert bracket_jump_target(buf, ext).is_none()
+    // No jump exactly when highlighting finds no pair.
+    assert bracket_match(buf, ext).is_none()
+}
+
+test "brackets: jump target lands on the matching bracket" {
+    // Caret on opener, after opener, on closer, after closer:
+    // every start lands ON the mate's byte column.
+    br_assert_jump("f(x)", "blood", 0, 1, 0, 3)
+    br_assert_jump("f(x)", "blood", 0, 2, 0, 3)
+    br_assert_jump("f(x)", "blood", 0, 3, 0, 1)
+    br_assert_jump("f(x)", "blood", 0, 4, 0, 1)
+    br_assert_jump("a[1]", "rs", 0, 1, 0, 3)
+    br_assert_jump("a[1]", "rs", 0, 4, 0, 1)
+    br_assert_jump("if x { y }", "go", 0, 5, 0, 9)
+    br_assert_jump("if x { y }", "go", 0, 10, 0, 5)
+    // Empty pair: caret between the brackets is ON the closer
+    // (candidate priority), so it jumps to the opener; from
+    // the opener it jumps back onto the closer.
+    br_assert_jump("()", "blood", 0, 1, 0, 0)
+    br_assert_jump("()", "blood", 0, 0, 0, 1)
+    br_assert_jump("()", "blood", 0, 2, 0, 0)
+    // Adjacent pairs: caret between them is ON the second
+    // opener, which wins over the closer before it.
+    br_assert_jump("()()", "blood", 0, 2, 0, 3)
+    br_assert_jump("()()", "blood", 0, 3, 0, 2)
+    // Nesting, same type and mixed: the innermost pair wins
+    // from its own brackets, the outer pair from its brackets.
+    br_assert_jump("((a))", "blood", 0, 0, 0, 4)
+    br_assert_jump("((a))", "blood", 0, 1, 0, 3)
+    br_assert_jump("((a))", "blood", 0, 2, 0, 3)
+    br_assert_jump("((a))", "blood", 0, 4, 0, 0)
+    br_assert_jump("((a))", "blood", 0, 3, 0, 1)
+    br_assert_jump("((a))", "blood", 0, 5, 0, 0)
+    br_assert_jump("f({a: [1, 2]})", "ts", 0, 1, 0, 13)
+    br_assert_jump("f({a: [1, 2]})", "ts", 0, 6, 0, 11)
+    br_assert_jump("f({a: [1, 2]})", "ts", 0, 14, 0, 1)
+    // Multi-line pairs, both directions, and a caret after an
+    // opener at end of line.
+    let text: str = "fn f() {\n    if x {\n        g()\n    }\n}\n"
+    br_assert_jump(text, "blood", 0, 7, 4, 0)
+    br_assert_jump(text, "blood", 4, 1, 0, 7)
+    br_assert_jump(text, "blood", 1, 9, 3, 4)
+    br_assert_jump(text, "blood", 3, 5, 1, 9)
+    br_assert_jump("f(\n    x\n)", "blood", 0, 2, 2, 0)
+    br_assert_jump("f(\n    x\n)", "blood", 2, 1, 0, 1)
+}
+
+test "brackets: jump target no-match, inert, BOM and Unicode" {
+    // Unmatched, mismatched, and no bracket near the caret.
+    br_assert_no_jump("f(x", "blood", 0, 1)
+    br_assert_no_jump("f(x", "blood", 0, 2)
+    br_assert_no_jump("x)", "blood", 0, 2)
+    br_assert_no_jump("([)]", "blood", 0, 0)
+    br_assert_no_jump("([)]", "blood", 0, 4)
+    br_assert_no_jump("{ ( }", "blood", 0, 0)
+    br_assert_no_jump("hello", "blood", 0, 2)
+    br_assert_no_jump("", "blood", 0, 0)
+    br_assert_no_jump("f(x)", "blood", 0, 0)
+    // Between `)(` the opener under the caret is the candidate
+    // and is unmatched: no fallback to the closer behind it.
+    br_assert_no_jump(")(", "blood", 0, 1)
+    // Strings and comments are inert, inherited from the
+    // matcher: a bracket inside one never starts a jump, and
+    // one inside a string/comment between the pair is skipped.
+    br_assert_no_jump("let s = \"(x)\"", "blood", 0, 9)
+    br_assert_no_jump("let s = \"(x)\"", "blood", 0, 12)
+    br_assert_no_jump("// (x)", "blood", 0, 3)
+    br_assert_jump("f(\")\", x)", "blood", 0, 1, 0, 8)
+    br_assert_jump("f(\")\", x)", "blood", 0, 9, 0, 1)
+    br_assert_jump("f(\n    // )\n    x)", "blood", 0, 1, 2, 5)
+    br_assert_jump("f(  # )\n    x)", "py", 0, 1, 1, 5)
+    // A BOM at byte 0 is never a candidate or a landing spot:
+    // the pair after it keeps its byte columns (BOM = 3 bytes,
+    // opener at 3, closer at 5), from either end.
+    br_assert_jump("\u{feff}(x)", "blood", 0, 3, 0, 5)
+    br_assert_jump("\u{feff}(x)", "blood", 0, 4, 0, 5)
+    br_assert_jump("\u{feff}(x)", "blood", 0, 6, 0, 3)
+    br_assert_no_jump("\u{feff}(x)", "blood", 0, 0)
+    br_assert_no_jump("\u{feff}", "blood", 0, 3)
+    // Multi-byte characters before and inside the pair shift
+    // byte columns; targets stay on bracket bytes.
+    br_assert_jump("(é(ü))", "blood", 0, 3, 0, 6)
+    br_assert_jump("(é(ü))", "blood", 0, 0, 0, 7)
+    br_assert_jump("(é(ü))", "blood", 0, 8, 0, 0)
+    br_assert_jump("😀[x]", "blood", 0, 4, 0, 6)
+    br_assert_jump("😀[x]", "blood", 0, 7, 0, 4)
+    // Querying the target is pure navigation data: text,
+    // revision (dirty state) and caret are untouched, and a
+    // selection does not change which pair the caret names.
+    let buf: Buffer = Buffer.from_text("f(x)")
+    buf.set_caret(0, 1, false)
+    buf.set_caret(0, 4, true)
+    let revision = buf.revision()
+    let target = bracket_jump_target(buf, "blood")
+    assert (target ?? (999u64, 999u64)).1 == 1
+    assert buf.text() == "f(x)"
+    assert buf.revision() == revision && !buf.dirty()
+    assert buf.caret().0 == 0 && buf.caret().1 == 4
+    assert buf.selection().is_some()
 }
