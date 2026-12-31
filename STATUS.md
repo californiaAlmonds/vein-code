@@ -31,6 +31,11 @@ trying the editor, **not a production or 1.0 release**, and the
 documented security residuals below remain blocking for any
 production or security-hardened claim.
 
+Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
+line(s), and the 245-test count below are on `main` but unreleased
+for the next prerelease; the downloadable v0.2.0-dev binaries
+predate them and are the earlier 244-test build.
+
 What exists:
 
 - **Core logic** (`core/`, pure, no host capabilities): buffer with
@@ -57,7 +62,9 @@ What exists:
   edited text to the app), command palette, find-in-file,
   go-to-line (Ctrl/Cmd+G, `N` or `N:col`, 1-based byte columns),
   toggle line comment (Ctrl/Cmd+/), duplicate line(s)
-  (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down) and
+  (Ctrl/Cmd+Shift+D, or Shift+Alt/Option+Up/Down copying
+  line(s) up/down), move line(s) (Alt/Option+Up/Down, or
+  Ctrl/Cmd+Shift+Up/Down) and
   delete line(s) (Ctrl/Cmd+Shift+K),
   indent/outdent line(s) (Ctrl/Cmd+] / Ctrl/Cmd+[),
   all also in the command palette and refusing behind an
@@ -87,7 +94,9 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **244 tests pass** (156 core + 88 app, headless).
+- **245 tests pass on `main`** (156 core + 89 app, headless;
+  unreleased — downloadable v0.2.0-dev binaries are the 244-test
+  build).
 - Linux release build produced locally: **2.5 MB** binary,
   `--version` reports `0.2.0-dev`.
 - v0.1 polish pass: editor

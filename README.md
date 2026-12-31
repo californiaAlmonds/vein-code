@@ -36,8 +36,10 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 244 tests pass (156 core + 88 app,
-headless), and CI is green on Linux, macOS and Windows — the Windows job
+with the Blood toolchain (below). 245 tests pass on `main`
+(156 core + 89 app, headless; unreleased — the downloadable
+v0.2.0-dev binaries are the earlier 244-test build), and CI is green
+on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
 been rendered and screenshot-verified on Linux (software Vulkan under
@@ -71,13 +73,19 @@ workspace shown is a throwaway test folder.
 
 ## What works today (0.2.0-dev)
 
+Alt/Option+Up/Down move and Shift+Alt/Option+Up/Down copy below are
+on `main` but unreleased for the next prerelease; they are not in the
+currently downloadable v0.2.0-dev binaries.
+
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
   (Ctrl/Cmd+Shift+F), go to line (Ctrl/Cmd+G, `N` or `N:col`), bracket-pair
   highlighting, toggle line comment (Ctrl/Cmd+/, also in the command
   palette; token by file type, shebang line never touched, clean no-op
   where a file type has no line comment), duplicate line(s)
-  (Ctrl/Cmd+Shift+D), move line(s) (Ctrl/Cmd+Shift+Up/Down), delete
+  (Ctrl/Cmd+Shift+D, or Shift+Alt/Option+Up/Down to copy
+  line(s) up/down), move line(s) (Alt/Option+Up/Down, or
+  Ctrl/Cmd+Shift+Up/Down), delete
   line(s) (Ctrl/Cmd+Shift+K), indent/outdent line(s)
   (Ctrl/Cmd+] / Ctrl/Cmd+[, Tab with a selection indents and
   Shift+Tab outdents, Tab alone inserts spaces; four-space unit,

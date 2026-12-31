@@ -1584,12 +1584,24 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .MoveLines { delta } => {
+            // Alt/Option+Up/Down and Ctrl/Cmd+Shift+Up/Down both
+            // land here, so both chords share this guard: refuse
+            // behind an overlay/bar/confirm, exactly like
+            // duplicate/delete/indent/insert lines (the global
+            // chord can fire from a text field; it still acts
+            // from plain panel fields). The palette path closes
+            // the palette before this message is handled, so it
+            // is not blocked.
             if s.palette_open || s.show_help || s.goto_open || s.find_open
                 || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
                 s.status = "Move line: close the current panel first (Esc)"
             } else if has_tab(s) {
-                disarm_agent_context(mut s)
                 if s.tabs[s.active].buf.move_lines(delta < 0) {
+                    // Disarm only on an actual move: an edge
+                    // no-op leaves the text and selection an
+                    // armed confirm names unchanged, so it
+                    // stays valid (like delete-word/indent).
+                    disarm_agent_context(mut s)
                     ensure_visible(mut s)
                     s.status = if delta < 0 { "Moved line(s) up" } else { "Moved line(s) down" }
                 } else {
@@ -2540,6 +2552,34 @@ priv fn handle_editor_key(
         ensure_visible(mut s)
         return
     }
+    // Alt/Option+Up/Down moves the caret line / selected lines
+    // (VS Code), Shift+Alt/Option+Up/Down copies them up/down.
+    // `opt` is Alt on Linux/Windows and Option on macOS on every
+    // platform (the same decoding the word chords above rely
+    // on), so this needs no `mac` split. Copy up and copy down
+    // are the same final state VS Code produces — the block
+    // duplicated beside itself with caret/selection shifted
+    // onto the lower block (down: the new copy; up: the
+    // original, with the copy above it) — which is exactly
+    // duplicate_lines, so both directions dispatch
+    // .DuplicateLines. Both messages refuse behind any
+    // overlay/bar/confirm, like insert-line and the existing
+    // Ctrl/Cmd+Shift+Up/Down move chord. Adding cmd or ctrl
+    // (Ctrl/Cmd+Alt+Up/Down is VS Code's add-cursor chord,
+    // Super/Win and macOS Control never line-edit) is an
+    // explicit no-op: it must not move, copy, or fall through
+    // to plain caret motion / selection extension below.
+    if opt && (key is .Up || key is .Down) {
+        if !cmd && !ctrl {
+            if shift {
+                cmds.send(.DuplicateLines)
+            } else {
+                cmds.send(.MoveLines { delta: if key is .Up { -1 } else { 1 } })
+            }
+        }
+        ensure_visible(mut s)
+        return
+    }
     if cmd || ctrl {
         match key {
             .Char { ch } => {
@@ -2611,8 +2651,14 @@ priv fn handle_editor_key(
             }
             .Left => if has_tab(s) { s.tabs[s.active].buf.home(shift) }
             .Right => if has_tab(s) { s.tabs[s.active].buf.end_key(shift) }
-            .Up => if shift { cmds.send(.MoveLines { delta: -1 }) }
-            .Down => if shift { cmds.send(.MoveLines { delta: 1 }) }
+            // Ctrl/Cmd+Shift+Up/Down also moves line(s) (the
+            // Alt/Option chord above is the VS Code primary).
+            // `cmd` only: a `ctrl` chord (Super/Win, or macOS
+            // Control) never line-edits, and Alt was handled
+            // above, so Ctrl/Cmd+Alt+Shift+Up/Down cannot reach
+            // this either. Plain Ctrl/Cmd+Up/Down stays a no-op.
+            .Up => if cmd && !ctrl && shift { cmds.send(.MoveLines { delta: -1 }) }
+            .Down => if cmd && !ctrl && shift { cmds.send(.MoveLines { delta: 1 }) }
             _ => {}
         }
         ensure_visible(mut s)
@@ -2623,7 +2669,9 @@ priv fn handle_editor_key(
         // Alt/Option+Enter/Tab/Space are chords, not typing:
         // they must not fall through to the plain editing
         // action (Alt+Left/Right/Backspace/Delete are word
-        // ops, handled above).
+        // ops and Alt+Up/Down move/copy lines, handled above,
+        // so the plain Up/Down caret motion below never sees
+        // an Alt chord).
         .Enter => if has_tab(s) && !opt { s.tabs[s.active].buf.newline() }
         .Backspace => if has_tab(s) { s.tabs[s.active].buf.backspace() }
         .Delete => if has_tab(s) { s.tabs[s.active].buf.delete_forward() }
@@ -3022,6 +3070,14 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Enter, ui.Mods { cmd: true, shift: true }, .InsertLineAbove)
         v.key(ui.KeyIn.Up, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: -1 })
         v.key(ui.KeyIn.Down, ui.Mods { cmd: true, shift: true }, .MoveLines { delta: 1 })
+        // Alt/Option+Up/Down moves, Shift+Alt/Option+Up/Down
+        // copies (VS Code). Mods matching is exact, so the
+        // shift variant never also fires the plain Alt chord,
+        // and Ctrl/Cmd+Alt+Up/Down matches neither.
+        v.key(ui.KeyIn.Up, ui.Mods { opt: true }, .MoveLines { delta: -1 })
+        v.key(ui.KeyIn.Down, ui.Mods { opt: true }, .MoveLines { delta: 1 })
+        v.key(ui.KeyIn.Up, ui.Mods { opt: true, shift: true }, .DuplicateLines)
+        v.key(ui.KeyIn.Down, ui.Mods { opt: true, shift: true }, .DuplicateLines)
         v.key(ui.KeyIn.Char { ch: '?' }, ui.Mods { cmd: true, shift: true }, .ToggleHelp)
         v.key(ui.KeyIn.F { n: 1u8 }, ui.Mods {}, .ToggleHelp)
         v.key(ui.KeyIn.Char { ch: '`' }, ui.Mods { cmd: true }, .ToggleRun)
@@ -3576,8 +3632,14 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
     v.col("help", ui.Box {
         w: .Fill, h: .Fill, align: .Center, style: th.overlay,
     }) { mut v =>
+        // Gap 2, not 4: 34 mono rows (16pt natural line height
+        // at 13pt) + 35 gaps + header/button/box padding must fit
+        // the 800pt default window under the overlay's 64pt top
+        // pad (736pt available); gap 4 overflowed it, and the two
+        // longest rows below are kept short enough not to wrap
+        // at the 520pt box width (a wrap adds an 18pt line).
         v.col("helpbox", ui.Box {
-            w: .Fixed { pt: 520.0 }, gap: 4.0, style: th.palette_box,
+            w: .Fixed { pt: 520.0 }, gap: 2.0, style: th.palette_box,
         }) { mut v =>
             v.row("helphead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 vein_branch_mark(mut v, "helpmark", 14.0, 14.0)
@@ -3596,7 +3658,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+H        find & replace",
                 "Cmd/Ctrl+/        toggle line comment",
                 "Cmd/Ctrl+Shift+D  duplicate line(s)",
-                "Cmd/Ctrl+Shift+Up/Down  move line(s)",
+                "Alt+Up/Down / Cmd/Ctrl+Shift+Up/Down  move line(s)",
+                "Shift+Alt+Up/Down    copy line(s) up/down",
                 "Cmd/Ctrl+Shift+K  delete line(s)",
                 "Cmd/Ctrl+]        indent line(s)",
                 "Cmd/Ctrl+[        outdent line(s)",
@@ -3614,8 +3677,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
                 "Caret on/after a bracket highlights its pair",
-                "Esc               close overlay / find / go-to-line / clear selection",
-                "Copy/paste works in text fields; editor clipboard waits on upstream ui",
+                "Esc closes overlay / find / go-to-line / clears selection",
+                "Copy/paste in fields; editor clipboard waits on upstream ui",
                 "Run commands are killed after 60s (no mid-run cancel yet)",
             ]
             for i in 0..rows.len() {

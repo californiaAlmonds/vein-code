@@ -181,7 +181,7 @@
       </div>
       <ul class="pills" aria-label="Project facts">
         <li><b>Development prerelease</b> — 0.2.0-dev, unsigned builds on GitHub</li>
-        <li>244 tests · CI green on Linux, macOS, Windows*</li>
+        <li>245 tests on main, unreleased · CI green on Linux, macOS, Windows*</li>
         <li>Blood 0.0.23 · pre-alpha</li>
         <li>MIT licensed</li>
       </ul>
@@ -190,7 +190,11 @@
       screenshot-verified on Linux; unsigned prerelease builds are on GitHub,
       documented security residuals block a production claim, and the builds
       are not signed or notarized. *Windows CI is continue-on-error while upstream Blood
-      <code>ui</code> is experimental there.</p>
+      <code>ui</code> is experimental there. The 245-test count is on
+      <code>main</code> but unreleased for the next prerelease, together
+      with Alt/Option+Up/Down move and Shift+Alt/Option+Up/Down copy
+      line(s); the downloadable v0.2.0-dev binaries predate them
+      (244-test build).</p>
     </div>
     <div class="hero-visual">
       <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="#3d3d3d" stroke-width="2"><path d="M32 54V14M32 32c0-10 8-14 16-20M32 40c0-9-7-12-14-17"/></g><circle cx="32" cy="54" r="3.5" fill="#e5484d"/><circle cx="48" cy="12" r="3" fill="#3d3d3d"/><circle cx="18" cy="23" r="3" fill="#3d3d3d"/><circle cx="32" cy="14" r="3" fill="#3d3d3d"/></svg>
@@ -268,7 +272,7 @@
           <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state done">✓ working; synchronous, no streaming yet</td></tr>
           <tr><td>Run panel + git panel</td><td class="state done">✓ working; 60s run deadline</td></tr>
           <tr><td>Find in files, dirty-quit guard</td><td class="state done">✓ working</td></tr>
-          <tr><td>Tests</td><td class="state done">✓ 244 passing (156 core + 88 app)</td></tr>
+          <tr><td>Tests</td><td class="state done">✓ 245 passing (156 core + 89 app) on main, unreleased — downloadable binaries are the 244-test build</td></tr>
           <tr><td>CI: Linux / macOS / Windows</td><td class="state done">✓ green on all three (Windows experimental upstream, continue-on-error)</td></tr>
           <tr><td>Editor clipboard, async agent/run</td><td class="state building">blocked on upstream Blood <code>ui</code></td></tr>
           <tr><td>Latest prerelease</td><td class="state done">0.2.0-dev on GitHub (unsigned) — security residuals block a production claim</td></tr>
@@ -431,7 +435,7 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
         <ul>
           <li>Editor, command palette, agent diffs</li>
           <li>Run + git panels, find in files, dirty-quit guard</li>
-          <li>244 tests, 3-OS CI (unsigned prerelease builds)</li>
+          <li>245 tests on main, unreleased (binaries: 244-test build), 3-OS CI</li>
         </ul>
       </article>
       <article class="card">
