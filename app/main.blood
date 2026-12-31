@@ -2203,7 +2203,7 @@ priv fn agent_send_flow_with_config(
         s.agent_history = []
         s.agent_history_endpoint = vein.core.agent_endpoint_key(cfg)
     }
-    // v0.1 is synchronous: the UI freezes during the request (the panel's
+    // Agent calls are synchronous: the UI freezes during the request (the panel's
     // busy flag is set, but no frame renders until the reply lands).
     // ui.inbox / a worker thread is the planned fix.
     if !s.agent_tool_result.is_empty()

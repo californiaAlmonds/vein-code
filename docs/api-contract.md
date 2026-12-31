@@ -9,7 +9,7 @@ possible and flag the deviation in your report.
 - `pub fn name() -> str` → "Vein"
 - `pub fn brand() -> str` → "vein.code"
 - `pub fn tagline() -> str` → "The lightweight agentic IDE written in Blood"
-- `pub fn version() -> str` → "0.1.0-dev" (development prerelease; align at production release)
+- `pub fn version() -> str` → "0.2.0-dev" (development prerelease; align at production release)
 
 ## buffer.blood (core owner)
 Line-based text buffer with caret/selection in (line, col) byte columns.

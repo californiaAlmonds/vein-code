@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>vein.code — Vein, the lightweight agentic IDE being built in Blood</title>
-<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood: native GPU window, no Electron, agent proposes diffs you approve. 0.1.0-dev development prerelease — unsigned builds on GitHub, or build from source.">
+<meta name="description" content="Vein is a lightweight code + agentic-AI IDE written in Blood: native GPU window, no Electron, agent proposes diffs you approve. 0.2.0-dev development prerelease — unsigned builds on GitHub, or build from source.">
 <meta name="theme-color" content="#0a0a0a">
 <!-- Canonical/OG base URL — update both together if a custom domain is added. -->
 <link rel="canonical" href="https://californiaalmonds.github.io/vein-code/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="vein.code">
 <meta property="og:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
-<meta property="og:description" content="Native GPU window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev development prerelease, building in public — unsigned builds on GitHub.">
+<meta property="og:description" content="Native GPU window, no Electron. The agent proposes diffs; you approve them. 0.2.0-dev development prerelease, building in public — unsigned builds on GitHub.">
 <meta property="og:url" content="https://californiaalmonds.github.io/vein-code/">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="vein.code — Vein, the lightweight agentic IDE being built in Blood">
-<meta name="twitter:description" content="Native window, no Electron. The agent proposes diffs; you approve them. 0.1.0-dev development prerelease — unsigned builds on GitHub.">
+<meta name="twitter:description" content="Native window, no Electron. The agent proposes diffs; you approve them. 0.2.0-dev development prerelease — unsigned builds on GitHub.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230a0a0a'/%3E%3Cg fill='none' stroke='%238a8a8a' stroke-width='3'%3E%3Cpath d='M32 54V18M32 34c0-9 7-13 14-19M32 40c0-8-6-11-12-16'/%3E%3C/g%3E%3Ccircle cx='32' cy='54' r='4' fill='%23e5484d'/%3E%3C/svg%3E" type="image/svg+xml">
 <style>
   /* Banner A palette: flat near-black, hairlines, one red accent */
@@ -162,7 +162,7 @@
 
   <section class="hero" aria-labelledby="hero-title">
     <div>
-      <p class="eyebrow">0.1.0-dev · development prerelease</p>
+      <p class="eyebrow">0.2.0-dev · development prerelease</p>
       <h1 id="hero-title">vein<span>.code</span></h1>
       <p class="subtitle">Vein — the lightweight agentic IDE being built in Blood.</p>
       <p class="tagline">Code flows. Agents assist. Nothing ships without your say-so.</p>
@@ -174,14 +174,14 @@
         <strong>nothing is written or run until you approve it.</strong>
       </p>
       <div class="cta">
-        <a class="btn" href="https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev">Prerelease builds</a>
+        <a class="btn" href="https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev">Prerelease builds</a>
         <a class="btn ghost" href="https://github.com/californiaAlmonds/vein-code">GitHub repo</a>
         <a class="btn ghost" href="#build">Build from source</a>
         <a class="btn ghost" href="https://www.youtube.com/@ShipOrSlopAI">Building in public</a>
       </div>
       <ul class="pills" aria-label="Project facts">
-        <li><b>Development prerelease</b> — 0.1.0-dev, unsigned builds on GitHub</li>
-        <li>153 tests · CI green on Linux, macOS, Windows*</li>
+        <li><b>Development prerelease</b> — 0.2.0-dev, unsigned builds on GitHub</li>
+        <li>244 tests · CI green on Linux, macOS, Windows*</li>
         <li>Blood 0.0.23 · pre-alpha</li>
         <li>MIT licensed</li>
       </ul>
@@ -232,7 +232,7 @@
       </article>
     </div>
     <p class="scope">
-      <b>Working in 0.1.0-dev:</b> open a workspace folder, file tree, tabs,
+      <b>Working in 0.2.0-dev:</b> open a workspace folder, file tree, tabs,
       multiline editing with dirty indicators and save, find/replace in file,
       find in files (Ctrl/Cmd+Shift+F), syntax highlighting, quick file switch,
       a keyboard-first command palette, the agent panel, a run panel
@@ -246,32 +246,32 @@
   <section id="status" aria-labelledby="status-title">
     <h2 id="status-title"><span class="tick" aria-hidden="true">02 ·</span> Status — honestly</h2>
     <p class="lede">
-      Vein is at <code>0.1.0-dev</code> and Blood itself is pre-alpha
+      Vein is at <code>0.2.0-dev</code> and Blood itself is pre-alpha
       (0.0.23, no backward compatibility promised before 1.0). Expect sharp
       edges, and do not use Vein in production yet.
-      <strong>The 0.1.0-dev
-      <a href="https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev">prerelease</a>
+      <strong>The 0.2.0-dev
+      <a href="https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev">prerelease</a>
       has unsigned builds for Linux, macOS, and Windows on GitHub</strong>,
       or build from source (below).
     </p>
     <div class="table-scroll">
       <table>
-        <caption>0.1.0-dev state, as tracked in the repo</caption>
+        <caption>0.2.0-dev state, as tracked in the repo</caption>
         <thead>
           <tr><th scope="col">Piece</th><th scope="col">State</th></tr>
         </thead>
         <tbody>
           <tr><td>Workspace scaffold, architecture, API contract</td><td class="state done">✓ done</td></tr>
           <tr><td>Blood <code>ui</code> spike (typecheck + headless test)</td><td class="state done">✓ verified</td></tr>
-          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state done">✓ done — 91 core tests</td></tr>
+          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state done">✓ done — 156 core tests</td></tr>
           <tr><td>Native shell: tabs, editor surface, command palette, find</td><td class="state done">✓ working; GUI screenshot-verified on Linux</td></tr>
           <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state done">✓ working; synchronous, no streaming yet</td></tr>
           <tr><td>Run panel + git panel</td><td class="state done">✓ working; 60s run deadline</td></tr>
           <tr><td>Find in files, dirty-quit guard</td><td class="state done">✓ working</td></tr>
-          <tr><td>Tests</td><td class="state done">✓ 153 passing (91 core + 62 app)</td></tr>
+          <tr><td>Tests</td><td class="state done">✓ 244 passing (156 core + 88 app)</td></tr>
           <tr><td>CI: Linux / macOS / Windows</td><td class="state done">✓ green on all three (Windows experimental upstream, continue-on-error)</td></tr>
           <tr><td>Editor clipboard, async agent/run</td><td class="state building">blocked on upstream Blood <code>ui</code></td></tr>
-          <tr><td>First prerelease</td><td class="state done">0.1.0-dev on GitHub (unsigned) — security residuals block a production claim</td></tr>
+          <tr><td>Latest prerelease</td><td class="state done">0.2.0-dev on GitHub (unsigned) — security residuals block a production claim</td></tr>
         </tbody>
       </table>
     </div>
@@ -288,7 +288,7 @@
   <section id="screenshots" aria-labelledby="screenshots-title">
     <h2 id="screenshots-title"><span class="tick" aria-hidden="true">03 ·</span> Screenshots</h2>
     <p class="lede">
-      Real captures of the <code>0.1.0-dev</code> window on Linux, rendered
+      Real captures of the earlier <code>0.1.0-dev</code> window on Linux, rendered
       with software Vulkan (lavapipe) under Xvfb — not a mockup, and not a
       GPU desktop. The workspace shown is a throwaway test folder.
     </p>
@@ -427,11 +427,11 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
     <p class="lede">Intent, not a promise — upstream Blood capabilities decide several of these.</p>
     <div class="roadmap">
       <article class="card">
-        <h3>Now — 0.1.0-dev</h3>
+        <h3>Now — 0.2.0-dev</h3>
         <ul>
           <li>Editor, command palette, agent diffs</li>
           <li>Run + git panels, find in files, dirty-quit guard</li>
-          <li>153 tests, 3-OS CI (unsigned prerelease builds)</li>
+          <li>244 tests, 3-OS CI (unsigned prerelease builds)</li>
         </ul>
       </article>
       <article class="card">
@@ -479,7 +479,7 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
     <p>
       Vein (vein.code) is an <strong>independent project</strong>. It is not affiliated
       with Anomaly (Blood's authors) or with other projects named “Vein” in the
-      Blood ecosystem. Vein is at 0.1.0-dev, a development prerelease with
+      Blood ecosystem. Vein is at 0.2.0-dev, a development prerelease with
       unsigned builds on GitHub; nothing on this page is a benchmark or a promise.
     </p>
     <p>Licensed under the <a href="https://github.com/californiaAlmonds/vein-code/blob/main/LICENSE">MIT License</a> © Deepak Kumar.</p>

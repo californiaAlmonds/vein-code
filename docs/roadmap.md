@@ -3,9 +3,9 @@
 **Vein — the lightweight agentic IDE written in Blood** (brand: vein.code).
 Independent project, not affiliated with Anomaly or other projects named
 "Vein". Blood is pre-alpha (0.0.23); Vein is **in development** —
-a v0.1.0-dev development prerelease with unsigned binaries is
+a v0.2.0-dev development prerelease with unsigned binaries is
 published, but there is no production release yet (builds report
-version `0.1.0-dev`). This roadmap is intent, not a promise — upstream Blood
+version `0.2.0-dev`). This roadmap is intent, not a promise — upstream Blood
 capabilities decide several items below. Architecture facts:
 [architecture.md](architecture.md).
 
@@ -141,8 +141,7 @@ architecture.md intact.
   Delete remove one staged whitespace/word/punctuation run
   (whitespace stops after one newline, a BOM is never
   deleted, one undo step, also in the command palette).
-  Insert line below/above added on this branch (not yet
-  merged): Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter open a new
+  Insert line below/above landed: Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter open a new
   line carrying the caret line's indentation with the caret
   at the end of it, selection cleared, one undo step, also
   in the command palette; a BOM is never displaced. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,

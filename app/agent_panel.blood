@@ -16,7 +16,7 @@
 ///        .Send { ask }   -> build prompts via vein.core.system_prompt /
 ///                           user_prompt(open path, buffer text, selection,
 ///                           ask), call agent_ask(load_agent_config(), ..)
-///                           (synchronous in v0.1 — busy flag is already
+///                           (synchronous currently — busy flag is already
 ///                           set; expect the UI to block for the call),
 ///                           then agent_panel_on_reply(mut s.agent, reply)
 ///                           and, if a proposal arrived, set
@@ -534,7 +534,7 @@ priv fn agent_role_style(th: VeinStyles, role: str) -> ui.StyleId {
 }
 
 /// Render multi-line text as one styled label per line (labels are
-/// single-line in the v0.1 shell; empty lines keep height via a space).
+/// single-line in the current shell; empty lines keep height via a space).
 priv fn agent_panel_text_lines(mut v: ui.View<AgentMsg>, th: VeinStyles, text: str) {
     let n: u64 = 0
     for line in text.lines() {

@@ -1,5 +1,5 @@
 /// Unified-diff generation (LCS-based, 3 lines of context), diff stats, and
-/// the v0.1 agent-proposal apply guard (full-file replacement). Pure logic.
+/// the agent-proposal apply guard (full-file replacement). Pure logic.
 namespace vein.core
 
 /// Result of applying a proposed edit: `text` is the new file content when
@@ -241,7 +241,7 @@ pub fn diff_stats(old: str, new: str) -> (u64, u64) {
     (added, removed)
 }
 
-/// Apply a v0.1 agent proposal: full-file replacement of `current` by
+/// Apply an agent proposal: full-file replacement of `current` by
 /// `proposed` (newline-normalized). Refuses an empty proposal for a
 /// non-empty file — that is almost always a truncated model reply, and
 /// wiping the file must never happen by accident.

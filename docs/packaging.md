@@ -2,15 +2,35 @@
 
 Vein (brand **vein.code**) is a lightweight agentic IDE written in
 Blood. This document is the packaging contract: artifact naming,
-checksums, and per-OS install. A **v0.1.0-dev development
-prerelease exists** (https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev)
-with unsigned Linux/macOS/Windows zips attached; builds report
-`0.1.0-dev`, and every artifact is **unsigned** (and on macOS
+checksums, and per-OS install. A **v0.2.0-dev development
+prerelease exists** (https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev)
+with unsigned Linux/macOS/Windows executables attached individually (no zip archives); builds report
+`0.2.0-dev`, and every artifact is **unsigned** (and on macOS
 **unnotarized**). The scripts here sign, upload, and publish
 nothing; cutting any release is a separate, explicit maintainer
 action.
 
-## Artifact naming
+## Release assets (GitHub prerelease)
+
+Release builds are attached to the GitHub prerelease as individual
+executables, not archives:
+
+```
+vein-linux-x86_64          Linux x86_64
+vein-macos-arm64           macOS Apple Silicon
+vein-windows-x86_64.exe    Windows x86_64 (experimental upstream ui)
+```
+
+Linux/macOS: `chmod +x <file>` then run it. The Linux executable needs
+system libraries (Wayland/XCB, xkbcommon, HarfBuzz, Fontconfig,
+FreeType) and a Vulkan driver; wgpu is statically linked. macOS:
+unsigned/unnotarized, so Gatekeeper may quarantine it — after trusting
+the source, `xattr -dr com.apple.quarantine vein-macos-arm64`. Windows:
+unsigned, so SmartScreen may warn ("More info" then "Run anyway").
+`--version` reports `0.2.0-dev`. GitHub's auto-generated source-code
+archives on the release page are not release builds.
+
+## Local archive packaging (prep only, not the release format)
 
 ```
 vein-<version>-<os>-<arch>.tar.gz    Linux, macOS
@@ -19,9 +39,9 @@ SHA256SUMS                           one line per archive, basenames
 ```
 
 - `<version>` is `vein.core.version()` in `core/branding.blood`, the
-  single source of truth. It stays `0.1.0-dev` until a production
+  single source of truth. It stays `0.2.0-dev` until a production
   release is actually cut; a `-dev` artifact is a development
-  build (the v0.1.0-dev prerelease included), not a production
+  build (the v0.2.0-dev prerelease included), not a production
   release, however it is packaged.
 - `<os>` is `linux`, `macos`, or `windows`; `<arch>` is `x86_64` or
   `arm64` (macOS builds are Apple Silicon arm64).
@@ -47,7 +67,10 @@ build on one host for another target. They never build, sign, or
 upload. `scripts/checksums.sh <files...>` prints the `SHA256SUMS`
 format (`<sha256>  <basename>`) for any file set.
 
-## Verifying a download
+## Verifying a local archive (prep only)
+
+Release executables are not archives and ship without `SHA256SUMS`;
+this section applies only to locally packaged archives.
 
 From the directory holding the archive and `SHA256SUMS`:
 
@@ -61,12 +84,12 @@ shasum -a 256 -c SHA256SUMS    # macOS
 # compare against the matching line in SHA256SUMS
 ```
 
-A checksum proves the archive matches what the packager hashed; it
+A checksum proves the file matches what the packager hashed; it
 does not prove who packaged it. Until signed releases exist, only
-trust archives from the project's own release page, and check the
+trust files from the project's own release page, and check the
 hash there rather than a hash shipped beside an untrusted copy.
 
-## Installing
+## Installing from a local archive (prep only)
 
 Linux / macOS (installs to `~/.local/bin/vein`, no sudo; verifies
 the checksum first when `SHA256SUMS` is beside the archive):
