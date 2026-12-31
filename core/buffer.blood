@@ -1221,6 +1221,121 @@ pub fn Buffer.join_lines(mut b: Buffer) -> bool {
     true
 }
 
+/// Ordering for two lines of a sort block by relative index:
+/// plain lexicographic order of the line text (`std.text.cmp`),
+/// inverted for descending. Equal lines tie-break on their
+/// original relative index in BOTH directions, so the sort is
+/// stable (equal lines keep their relative order) regardless of
+/// whether `Vec.sort_by` itself is stable, and descending is
+/// not merely the ascending result reversed.
+priv fn buf_sort_cmp(
+    keys: Vec<str>, descending: bool, a: u64, b: u64,
+) -> std.Ordering {
+    let by_key: std.Ordering = std.text.cmp(keys[a], keys[b])
+    if by_key == std.Ordering.Equal {
+        if a < b { return std.Ordering.Less }
+        if a > b { return std.Ordering.Greater }
+        return std.Ordering.Equal
+    }
+    if descending {
+        if by_key == std.Ordering.Less { return std.Ordering.Greater }
+        return std.Ordering.Less
+    }
+    by_key
+}
+
+/// Sort lines ascending (`descending` false) or descending,
+/// VS Code "Sort Lines" style (palette-only there, and here).
+/// Scope: the lines touched by the selection (a selection
+/// ending at column 0 excludes that final line, like
+/// delete/join — buf_line_range); with no selection, or a
+/// selection touching a single line, the whole buffer sorts.
+/// A whole-buffer sort never moves the trailing-newline
+/// artifact: when the last line is empty and the buffer has
+/// more than one line, that final empty line is excluded, so
+/// the trailing newline is preserved (an earlier blank line is
+/// an ordinary line and does participate). Ordering is plain
+/// lexicographic string order over the whole line, indentation
+/// included in the key: case-sensitive (uppercase before
+/// lowercase), no locale collation and no natural-number
+/// ordering ("10" before "2"), blank lines are empty strings
+/// and sort first ascending (last descending). The sort is
+/// stable — equal lines keep their relative order in both
+/// directions (see buf_sort_cmp; with key == content that is
+/// unobservable for identical lines, but the tie-break keeps
+/// it true by construction). A UTF-8 BOM at byte 0 is never
+/// displaced: when the sorted block includes line 0 and it
+/// starts with a BOM, the BOM is stripped from that line's
+/// sort key/content and reattached to whichever line lands
+/// first in the block, so it stays at byte 0; a block not
+/// including line 0 leaves it untouched, and a BOM anywhere
+/// else is ordinary content. Caret/selection semantics: the
+/// endpoints keep their line numbers, so the selection keeps
+/// covering the same line range (it does not follow the moved
+/// text), and each endpoint column is clamped to the length
+/// of the line now at that row, floored to a char boundary;
+/// the selection is preserved, not cleared. Already sorted
+/// (or fewer than two sortable lines) is a clean no-op:
+/// returns false, records no undo step, does not dirty, and
+/// leaves caret/selection untouched. A change is exactly one
+/// undo step, restoring the pre-sort text and caret/selection.
+pub fn Buffer.sort_lines(mut b: Buffer, descending: bool) -> bool {
+    let (range_first, range_last) = buf_line_range(b)
+    let first = range_first
+    let last = range_last
+    if first == last {
+        // No selection or a single-line selection: whole buffer.
+        first = 0
+        last = b.lines.len() - 1
+        if last > 0 && b.lines[last].is_empty() { last -= 1 }
+    }
+    if last <= first { return false }
+    let bom: bool = first == 0 && b.lines[0].starts_with("\u{feff}")
+    let keys: Vec<str> = []
+    for i in first..last + 1 {
+        if i == 0 && bom {
+            // The BOM is three UTF-8 bytes; the line sorts by
+            // (and moves as) its content after it.
+            keys.push(b.lines[0][3..b.lines[0].len].clone())
+        } else {
+            keys.push(b.lines[i].clone())
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0..keys.len() { order.push(i) }
+    order.sort_by(|a, b| buf_sort_cmp(keys, descending, a, b))
+    let sorted: Vec<str> = []
+    for pos in 0..order.len() {
+        let line = keys[order[pos]].clone()
+        if pos == 0 && bom {
+            let with_bom: str = "\u{feff}"
+            with_bom.push(line)
+            sorted.push(move with_bom)
+        } else {
+            sorted.push(move line)
+        }
+    }
+    let changed = false
+    for pos in 0..sorted.len() {
+        if sorted[pos] != b.lines[first + pos] { changed = true }
+    }
+    if !changed { return false }
+    buf_push_undo(mut b)
+    for pos in 0..sorted.len() {
+        b.lines[first + pos] = sorted[pos].clone()
+    }
+    let caret = buf_clamp_pos(b.lines, b.caret_line, b.caret_col)
+    b.caret_line = caret.0
+    b.caret_col = caret.1
+    b.goal_col = caret.1
+    if b.has_anchor {
+        let anchor = buf_clamp_pos(b.lines, b.anchor_line, b.anchor_col)
+        b.anchor_line = anchor.0
+        b.anchor_col = anchor.1
+    }
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -2718,4 +2833,189 @@ test "buffer: join_lines edges: last line, trailing newline, BOM, no-change" {
     assert redo.join_lines()
     assert !redo.redo()
     assert redo.text() == "a b\n"
+}
+
+test "buffer: sort_lines whole buffer ascending/descending, blanks, case" {
+    // No selection: the whole buffer sorts. Plain lexicographic
+    // order: blank lines (empty strings) first ascending,
+    // uppercase before lowercase (case-sensitive), indentation
+    // is part of the key (a leading space sorts before letters),
+    // and there is no natural-number ordering ("10" before "2").
+    let buf = Buffer.from_text("banana\nApple\n\n  indented\napple\n10\n2\n")
+    assert buf.sort_lines(false)
+    assert buf.text() == "\n  indented\n10\n2\nApple\napple\nbanana\n"
+    assert buf.dirty()
+    // Descending is the reverse order, blanks last; the
+    // trailing newline (final empty line) never moves.
+    assert buf.sort_lines(true)
+    assert buf.text() == "banana\napple\nApple\n2\n10\n  indented\n\n"
+    // Sorting again in the same direction is already sorted: a
+    // clean no-op with no new undo step and no revision change.
+    let rev = buf.revision()
+    assert !buf.sort_lines(true)
+    assert buf.text() == "banana\napple\nApple\n2\n10\n  indented\n\n"
+    assert buf.revision() == rev
+    // One undo step per actual sort: undo walks back through
+    // descending, then ascending, then the original text and
+    // the saved (clean) state; redo replays.
+    assert buf.undo()
+    assert buf.text() == "\n  indented\n10\n2\nApple\napple\nbanana\n"
+    assert buf.undo()
+    assert buf.text() == "banana\nApple\n\n  indented\napple\n10\n2\n"
+    assert !buf.dirty()
+    assert !buf.undo()
+    assert buf.redo()
+    assert buf.text() == "\n  indented\n10\n2\nApple\napple\nbanana\n"
+    // Without a trailing newline none is invented, and the last
+    // content line participates like any other.
+    let noeol = Buffer.from_text("b\na")
+    assert noeol.sort_lines(false)
+    assert noeol.text() == "a\nb"
+    // A blank line before the trailing newline is an ordinary
+    // line: only the final empty artifact is excluded.
+    let blanktail = Buffer.from_text("b\na\n\n")
+    assert blanktail.sort_lines(false)
+    assert blanktail.text() == "\na\nb\n"
+    // Already sorted ascending (duplicates included) is a
+    // no-op: no undo entry, not dirty, revision unchanged.
+    // Identical lines make stability unobservable when the key
+    // is the content itself; the index tie-break in
+    // buf_sort_cmp keeps equal lines in relative order by
+    // construction in both directions.
+    let sorted = Buffer.from_text("a\na\nb\n")
+    let sorted_rev = sorted.revision()
+    assert !sorted.sort_lines(false)
+    assert sorted.text() == "a\na\nb\n"
+    assert !sorted.dirty() && !sorted.undo()
+    assert sorted.revision() == sorted_rev
+    // Single line, a lone line plus trailing newline, and the
+    // empty buffer have fewer than two sortable lines: no-op.
+    let one = Buffer.from_text("only")
+    assert !one.sort_lines(false)
+    assert one.text() == "only" && !one.dirty() && !one.undo()
+    let onetail = Buffer.from_text("only\n")
+    assert !onetail.sort_lines(true)
+    assert onetail.text() == "only\n" && !onetail.dirty() && !onetail.undo()
+    let empty = Buffer.from_text("")
+    assert !empty.sort_lines(false)
+    assert empty.text() == "" && !empty.dirty() && !empty.undo()
+}
+
+test "buffer: sort_lines selection scope, col-0 end, caret/selection clamp" {
+    // A multi-line selection sorts only the touched lines; the
+    // lines above and below are untouched. The selection keeps
+    // covering the same line range (endpoints keep their rows)
+    // with columns clamped to the lines now at those rows.
+    let sel = Buffer.from_text("keep-top\ncherry\nbanana\napple\nkeep-bottom\n")
+    sel.set_caret(1, 6, false)
+    sel.set_caret(3, 5, true)
+    assert sel.sort_lines(false)
+    assert sel.text() == "keep-top\napple\nbanana\ncherry\nkeep-bottom\n"
+    // Anchor (1,6) clamps to "apple" (len 5); caret (3,5) fits
+    // "cherry" and stays. Selection is preserved, not cleared.
+    assert sel.caret().0 == 3 && sel.caret().1 == 5
+    let range = sel.selection()
+    assert range.is_some()
+    if range is .Some(r) {
+        assert r.0.0 == 1 && r.0.1 == 5
+        assert r.1.0 == 3 && r.1.1 == 5
+    }
+    // One undo step restores text, caret and selection exactly.
+    assert sel.undo()
+    assert sel.text() == "keep-top\ncherry\nbanana\napple\nkeep-bottom\n"
+    assert sel.caret().0 == 3 && sel.caret().1 == 5
+    let restored = sel.selection()
+    assert restored.is_some()
+    if restored is .Some(r) {
+        assert r.0.0 == 1 && r.0.1 == 6
+        assert r.1.0 == 3 && r.1.1 == 5
+    }
+    assert !sel.dirty()
+    // Reversed selection addresses the same block: b above a
+    // is already descending (clean no-op), and ascending from
+    // the same reversed selection moves them.
+    let rev = Buffer.from_text("x\nb\na\ny\n")
+    rev.set_caret(2, 1, false)
+    rev.set_caret(1, 0, true)
+    assert !rev.sort_lines(true)
+    assert rev.text() == "x\nb\na\ny\n"
+    assert !rev.dirty() && !rev.undo()
+    assert rev.sort_lines(false)
+    assert rev.text() == "x\na\nb\ny\n"
+    // A selection ending at column 0 excludes that final line,
+    // like delete/join: lines 0-1 sort, line 2 is untouched
+    // even though it would sort first.
+    let col0 = Buffer.from_text("c\nb\na\n")
+    col0.set_caret(0, 0, false)
+    col0.set_caret(2, 0, true)
+    assert col0.sort_lines(false)
+    assert col0.text() == "b\nc\na\n"
+    // The excluded column-0 endpoint stays put.
+    assert col0.caret().0 == 2 && col0.caret().1 == 0
+    // A single-line selection (including the column-0 form
+    // covering one line) sorts the whole buffer, as does a
+    // bare caret; the caret column clamps to the line now at
+    // the caret row.
+    let single = Buffer.from_text("longer-line\nb\na\n")
+    single.set_caret(0, 4, false)
+    single.set_caret(0, 8, true)
+    assert single.sort_lines(false)
+    assert single.text() == "a\nb\nlonger-line\n"
+    assert single.caret().0 == 0 && single.caret().1 == 1
+    let col0one = Buffer.from_text("b\na\nc\n")
+    col0one.set_caret(0, 1, false)
+    col0one.set_caret(1, 0, true)
+    assert col0one.sort_lines(false)
+    assert col0one.text() == "a\nb\nc\n"
+    // A clamped caret column floors to a char boundary: "éé"
+    // (4 bytes) lands on row 0 descending, and column 3 is
+    // inside the second é, so the caret floors to column 2.
+    let uni = Buffer.from_text("zzzz\néé\n")
+    uni.set_caret(0, 3, false)
+    assert uni.sort_lines(true)
+    assert uni.text() == "éé\nzzzz\n"
+    assert uni.caret().0 == 0 && uni.caret().1 == 2
+    // Sorting after an undo invalidates redo.
+    let redo = Buffer.from_text("b\na\n")
+    redo.insert("x")
+    assert redo.undo()
+    assert redo.sort_lines(false)
+    assert !redo.redo()
+    assert redo.text() == "a\nb\n"
+}
+
+test "buffer: sort_lines BOM pinned at byte 0" {
+    // The BOM line sorts by its content after the BOM, and the
+    // BOM is reattached to whichever line lands first: it is
+    // never displaced from byte 0 and never duplicated.
+    let buf = Buffer.from_text("\u{feff}banana\napple\ncherry\n")
+    assert buf.sort_lines(false)
+    assert buf.text() == "\u{feff}apple\nbanana\ncherry\n"
+    assert buf.sort_lines(true)
+    assert buf.text() == "\u{feff}cherry\nbanana\napple\n"
+    assert buf.undo()
+    assert buf.text() == "\u{feff}apple\nbanana\ncherry\n"
+    assert buf.undo()
+    assert buf.text() == "\u{feff}banana\napple\ncherry\n"
+    assert !buf.dirty()
+    // Already sorted by post-BOM content: clean no-op, the BOM
+    // does not make line 0 sort as if it started with U+FEFF.
+    let sorted = Buffer.from_text("\u{feff}apple\nbanana\n")
+    assert !sorted.sort_lines(false)
+    assert sorted.text() == "\u{feff}apple\nbanana\n"
+    assert !sorted.dirty() && !sorted.undo()
+    // A BOM-only first line has empty content: it sorts first
+    // ascending (no change) and last descending, with the BOM
+    // pinned to the new first line.
+    let bomonly = Buffer.from_text("\u{feff}\napple\n")
+    assert !bomonly.sort_lines(false)
+    assert bomonly.sort_lines(true)
+    assert bomonly.text() == "\u{feff}apple\n\n"
+    // A selection not including line 0 leaves the BOM line
+    // completely untouched.
+    let sel = Buffer.from_text("\u{feff}zebra\nc\nb\na\n")
+    sel.set_caret(1, 0, false)
+    sel.set_caret(3, 1, true)
+    assert sel.sort_lines(false)
+    assert sel.text() == "\u{feff}zebra\na\nb\nc\n"
 }
