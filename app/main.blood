@@ -156,7 +156,7 @@ pub enum Msg {
     SaveAndClose
     CancelClose
     EditorText { text: str }
-    EditorKey { key: ui.KeyIn, shift: bool, cmd: bool, rect_h: f32 }
+    EditorKey { key: ui.KeyIn, shift: bool, cmd: bool, ctrl: bool, opt: bool, rect_h: f32 }
     EditorClick { x: f32, y: f32, shift: bool, char_w: f32, rect_h: f32 }
     EditorWheel { dy: f32, rect_h: f32 }
     Save
@@ -209,6 +209,8 @@ pub enum Msg {
     DeleteLines
     IndentLines
     OutdentLines
+    DeleteWordLeft
+    DeleteWordRight
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -631,6 +633,34 @@ priv fn apply_indent_lines(mut s: State, outdent: bool) {
     }
 }
 
+/// Delete the word run before (right = false) or after the
+/// caret in the active tab, with shared status notes. The
+/// caller owns the guard policy: the palette messages refuse
+/// behind any overlay/bar/confirm, while the editor
+/// Ctrl/Alt+Backspace/Delete keys refuse only behind
+/// palette/help/confirm and work beside the
+/// find/go-to-line/search bars, like typing. Disarms an armed
+/// sensitive-context confirm only when the text actually
+/// changes; a no-op keeps it valid.
+priv fn apply_delete_word(mut s: State, right: bool) {
+    if !has_tab(s) {
+        s.status = "Delete word: no file open"
+        return
+    }
+    let changed = if right {
+        s.tabs[s.active].buf.delete_word_right()
+    } else {
+        s.tabs[s.active].buf.delete_word_left()
+    }
+    if changed {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = if right { "Deleted word right" } else { "Deleted word left" }
+    } else {
+        s.status = "Nothing to delete here"
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -645,6 +675,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Toggle line comment",
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
         "Delete line(s)", "Indent lines", "Outdent lines",
+        "Delete word left", "Delete word right",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1147,9 +1178,9 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 }
             }
         }
-        .EditorKey { key, shift, cmd, rect_h } => {
+        .EditorKey { key, shift, cmd, ctrl, opt, rect_h } => {
             note_rect(mut s, rect_h)
-            handle_editor_key(mut s, key, shift, cmd, mut cmds)
+            handle_editor_key(mut s, key, shift, cmd, ctrl, opt, std.os.macos(), mut cmds)
         }
         .Save => {
             if has_tab(s) { let _ = save_tab(mut s, s.active) }
@@ -1594,6 +1625,27 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 s.status = "Outdent line: close the current panel first (Esc)"
             } else {
                 apply_indent_lines(mut s, true)
+            }
+        }
+        .DeleteWordLeft => {
+            // Palette path: refuse behind an overlay/bar/confirm,
+            // exactly like indent/outdent lines. The palette
+            // closes before this message is handled, so it is
+            // not blocked; the editor Ctrl/Alt+Backspace key
+            // uses the looser typing guard instead.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Delete word: close the current panel first (Esc)"
+            } else {
+                apply_delete_word(mut s, false)
+            }
+        }
+        .DeleteWordRight => {
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Delete word: close the current panel first (Esc)"
+            } else {
+                apply_delete_word(mut s, true)
             }
         }
         .GitOpenPath { path } => {
@@ -2357,6 +2409,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.IndentLines)
     } else if name == "Outdent lines" {
         cmds.send(.OutdentLines)
+    } else if name == "Delete word left" {
+        cmds.send(.DeleteWordLeft)
+    } else if name == "Delete word right" {
+        cmds.send(.DeleteWordRight)
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
@@ -2373,7 +2429,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
     }
 }
 
-priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, mut cmds: ui.Cmds<Msg>)
+priv fn handle_editor_key(
+    mut s: State, key: ui.KeyIn, shift: bool,
+    cmd: bool, ctrl: bool, opt: bool, mac: bool, mut cmds: ui.Cmds<Msg>,
+)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
 {
     // Editing the buffer (incl. undo/redo) invalidates an armed
@@ -2385,15 +2444,56 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
     // Tab-with-selection and Shift+Tab go through
     // apply_indent_lines, which disarms only when the text
     // actually changes (a no-op keeps the armed confirm).
-    let tab_inserts = key is .Tab && !cmd && !shift && has_tab(s)
+    let tab_inserts = key is .Tab && !cmd && !ctrl && !opt && !shift && has_tab(s)
         && !s.tabs[s.active].buf.selection().is_some()
         && !s.palette_open && !s.show_help && !s.quit_confirm
         && s.confirm_close < 0
-    if key is .Enter || key is .Backspace || key is .Delete
-        || key is .Space || tab_inserts {
+    // Modified Backspace/Delete are word deletion (Ctrl/Alt,
+    // disarming only on an actual change via apply_delete_word)
+    // or a no-op (Cmd+Backspace); neither disarms up front.
+    let plain_delete = (key is .Backspace || key is .Delete)
+        && !cmd && !ctrl && !opt
+    let plain_insert = (key is .Enter || key is .Space)
+        && !cmd && !ctrl && !opt
+    if plain_insert || plain_delete || tab_inserts {
         disarm_agent_context(mut s)
     }
-    if cmd {
+    // Word motion/deletion, decoded the way upstream ui does
+    // (pkg/ui/edit_core.blood edit_key_on): the engine reports
+    // physical Ctrl as `cmd` on Linux/Windows and Command as
+    // `cmd` on macOS, while `ctrl` is Super/Win off macOS and
+    // physical Control on macOS. So the word chord is
+    // Ctrl (cmd, off macOS) or Alt/Option (any platform),
+    // Cmd+Left/Right keep the macOS line-start/end meaning in
+    // the mod branch below, and a `ctrl` chord (Super/Win, or
+    // macOS Control) never word/line-edits. `mac` is a
+    // parameter so tests on one host pin both mappings.
+    // Same guard as Tab: refuse behind palette/help/confirm,
+    // work beside the find/go-to-line/search bars like typing.
+    let word_key = key is .Left || key is .Right
+        || key is .Backspace || key is .Delete
+    if word_key && ctrl {
+        ensure_visible(mut s)
+        return
+    }
+    let word_mod = opt || (cmd && !mac)
+    if word_mod && word_key && !(mac && cmd) {
+        if s.palette_open || s.show_help || s.quit_confirm
+            || s.confirm_close >= 0 {
+            s.status = "Word edit: close the current panel first (Esc)"
+        } else if has_tab(s) {
+            match key {
+                .Left => { let _ = s.tabs[s.active].buf.move_word_left(shift) }
+                .Right => { let _ = s.tabs[s.active].buf.move_word_right(shift) }
+                .Backspace => apply_delete_word(mut s, false)
+                .Delete => apply_delete_word(mut s, true)
+                _ => {}
+            }
+        }
+        ensure_visible(mut s)
+        return
+    }
+    if cmd || ctrl {
         match key {
             .Char { ch } => {
                 if ch == 115 { cmds.send(.Save) }
@@ -2458,7 +2558,11 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
     }
     match key {
         .F { n } => if n == 1u8 { cmds.send(.ToggleHelp) }
-        .Enter => if has_tab(s) { s.tabs[s.active].buf.newline() }
+        // Alt/Option+Enter/Tab/Space are chords, not typing:
+        // they must not fall through to the plain editing
+        // action (Alt+Left/Right/Backspace/Delete are word
+        // ops, handled above).
+        .Enter => if has_tab(s) && !opt { s.tabs[s.active].buf.newline() }
         .Backspace => if has_tab(s) { s.tabs[s.active].buf.backspace() }
         .Delete => if has_tab(s) { s.tabs[s.active].buf.delete_forward() }
         // VS Code Tab semantics: Shift+Tab outdents the caret
@@ -2473,7 +2577,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
         // messages refuse behind bars too because the global
         // chord can fire from a text field). Cmd/Ctrl+Tab
         // still cycles tabs (cmd branch above).
-        .Tab => if has_tab(s) {
+        .Tab => if has_tab(s) && !opt {
             if s.palette_open || s.show_help || s.quit_confirm
                 || s.confirm_close >= 0 {
                 s.status = "Tab: close the current panel first (Esc)"
@@ -2485,7 +2589,7 @@ priv fn handle_editor_key(mut s: State, key: ui.KeyIn, shift: bool, cmd: bool, m
                 s.tabs[s.active].buf.insert("    ")
             }
         }
-        .Space => if has_tab(s) { s.tabs[s.active].buf.insert(" ") }
+        .Space => if has_tab(s) && !opt { s.tabs[s.active].buf.insert(" ") }
         .Left => if has_tab(s) { s.tabs[s.active].buf.move_left(shift) }
         .Right => if has_tab(s) { s.tabs[s.active].buf.move_right(shift) }
         .Up => if has_tab(s) { s.tabs[s.active].buf.move_up(shift) }
@@ -3249,7 +3353,8 @@ priv fn draw_editor(
         match e.kind {
             .Text { text } => .Send(.EditorText { text: move text })
             .Key { key, repeat: _ } => .Send(.EditorKey {
-                key, shift: mods.shift, cmd: mods.cmd || mods.ctrl, rect_h,
+                key, shift: mods.shift, cmd: mods.cmd,
+                ctrl: mods.ctrl, opt: mods.opt, rect_h,
             })
             .Down { button, clicks: _ } => if button is .Left {
                 .Send(.EditorClick { x, y, shift: mods.shift, char_w, rect_h })
@@ -3431,6 +3536,9 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+Shift+K  delete line(s)",
                 "Cmd/Ctrl+]        indent line(s)",
                 "Cmd/Ctrl+[        outdent line(s)",
+                "Ctrl/Alt+Left/Right  move by word (Shift selects)",
+                "Cmd+Left/Right       line start/end (macOS)",
+                "Ctrl/Alt+Bksp/Del    delete word left/right",
                 "Tab / Shift+Tab   indent selection / outdent (alone: spaces)",
                 "Cmd/Ctrl+B        toggle file tree",
                 "Cmd/Ctrl+J        toggle run/git panel",

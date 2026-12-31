@@ -67,7 +67,7 @@ priv fn maintest_editor_tab(mut s: State, shift: bool) -> u64
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
 {
     let cmds = ui.Cmds.new<Msg>()
-    handle_editor_key(mut s, ui.KeyIn.Tab, shift, false, mut cmds)
+    handle_editor_key(mut s, ui.KeyIn.Tab, shift, false, false, false, false, mut cmds)
     let sent: u64 = 0
     cmds.drain(|move e| {
         match move e {
@@ -2072,7 +2072,7 @@ test "main: indent/outdent via palette Enter dispatch and editor chords" {
         let chords: Vec<u32> = [']', '[', '}', '{']
         for ch in chords {
             let cmds = ui.Cmds.new<Msg>()
-            handle_editor_key(mut s, ui.KeyIn.Char { ch: ch }, false, true, mut cmds)
+            handle_editor_key(mut s, ui.KeyIn.Char { ch: ch }, false, true, false, false, false, mut cmds)
             let sent: u64 = 0
             cmds.drain(|move e| {
                 match move e {
@@ -2098,7 +2098,7 @@ test "main: indent/outdent via palette Enter dispatch and editor chords" {
         // Even if an engine reported the unshifted character
         // with Shift held, the chord stays unbound.
         let cmds = ui.Cmds.new<Msg>()
-        handle_editor_key(mut s, ui.KeyIn.Char { ch: ']' }, true, true, mut cmds)
+        handle_editor_key(mut s, ui.KeyIn.Char { ch: ']' }, true, true, false, false, false, mut cmds)
         let sent: u64 = 0
         cmds.drain(|move e| {
             match move e {
@@ -2237,7 +2237,7 @@ test "main: Tab indents selection, Shift+Tab outdents, Tab alone inserts" {
         assert s.active == 1
         for shift in [false, true] {
             let cmds = ui.Cmds.new<Msg>()
-            handle_editor_key(mut s, ui.KeyIn.Tab, shift, true, mut cmds)
+            handle_editor_key(mut s, ui.KeyIn.Tab, shift, true, false, false, false, mut cmds)
             let sent: u64 = 0
             cmds.drain(|move e| {
                 match move e {
@@ -2261,6 +2261,136 @@ test "main: Tab indents selection, Shift+Tab outdents, Tab alone inserts" {
         assert maintest_editor_tab(mut empty, true) == 0
         assert empty.agent_context_armed_path == "a.txt"
         // Help overlay (with the Tab/Shift+Tab row) renders.
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
+test "main: Ctrl/Alt word motion and deletion, Cmd arrows stay line-wise" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("    foo bar baz\n"),
+        })
+        // Engine modifier mapping (upstream edit_key_on):
+        // physical Ctrl arrives as cmd=true off macOS, Command
+        // as cmd=true on macOS, Super/Win (or macOS Control)
+        // as ctrl=true. Args below are (shift, cmd, ctrl, opt,
+        // mac) in that delivered form, pinning both platforms.
+        // Ctrl+Right (Linux/Windows) moves by word, not to line
+        // end; Ctrl+Shift+Right extends the selection by word.
+        s.tabs[0].buf.set_caret(0, 4, false)
+        let cmds = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Right, false, true, false, false, false, mut cmds)
+        assert s.tabs[0].buf.caret().1 == 7
+        let cmds2 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Right, true, true, false, false, false, mut cmds2)
+        assert s.tabs[0].buf.selected_text() == " bar"
+        // Ctrl+Left steps from the caret, collapsing selection.
+        let cmds3 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Left, false, true, false, false, false, mut cmds3)
+        assert s.tabs[0].buf.caret().1 == 8
+        assert s.tabs[0].buf.selection().is_none()
+        // Option+Left is the same word motion on macOS.
+        let cmds4 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Left, false, false, false, true, true, mut cmds4)
+        assert s.tabs[0].buf.caret().1 == 4
+        // Cmd+Left/Right keep macOS line start/end (home toggles
+        // to first non-whitespace first).
+        s.tabs[0].buf.set_caret(0, 11, false)
+        let cmds5 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Left, false, true, false, false, true, mut cmds5)
+        assert s.tabs[0].buf.caret().1 == 4
+        let cmds6 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Right, false, true, false, false, true, mut cmds6)
+        assert s.tabs[0].buf.caret().1 == 15
+        // Super/Win+Left/Backspace (ctrl off macOS) and macOS
+        // Control+Left/Backspace (ctrl on macOS) never edit.
+        for mac in [false, true] {
+            let cs = ui.Cmds.new<Msg>()
+            handle_editor_key(mut s, ui.KeyIn.Left, false, false, true, false, mac, mut cs)
+            assert s.tabs[0].buf.caret().1 == 15
+            let cs2 = ui.Cmds.new<Msg>()
+            handle_editor_key(mut s, ui.KeyIn.Backspace, false, false, true, false, mac, mut cs2)
+            assert s.tabs[0].buf.text() == "    foo bar baz\n"
+        }
+        // Ctrl+Backspace deletes the word run and disarms an
+        // armed sensitive-context confirm; at the document
+        // start it is a no-op that keeps the confirm armed.
+        s.agent_context_armed_path = "a.txt"
+        let cmds7 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Backspace, false, true, false, false, false, mut cmds7)
+        assert s.tabs[0].buf.text() == "    foo bar \n"
+        assert s.status == "Deleted word left"
+        assert s.agent_context_armed_path == ""
+        s.tabs[0].buf.set_caret(0, 0, false)
+        s.agent_context_armed_path = "a.txt"
+        let cmds8 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Backspace, false, true, false, false, false, mut cmds8)
+        assert s.tabs[0].buf.text() == "    foo bar \n"
+        assert s.status == "Nothing to delete here"
+        assert s.agent_context_armed_path == "a.txt"
+        // Alt+Delete deletes the run after the caret (the
+        // indentation here); Cmd+Backspace on macOS is a no-op.
+        let cmds9 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Delete, false, false, false, true, false, mut cmds9)
+        assert s.tabs[0].buf.text() == "foo bar \n"
+        assert s.status == "Deleted word right"
+        s.tabs[0].buf.set_caret(0, 7, false)
+        let cmds10 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Backspace, false, true, false, false, true, mut cmds10)
+        assert s.tabs[0].buf.text() == "foo bar \n"
+        // Word keys refuse behind palette/help/confirm like Tab,
+        // but work beside the find bar.
+        s.tabs[0].buf.set_caret(0, 7, false)
+        s.palette_open = true
+        let cmds11 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Backspace, false, true, false, false, false, mut cmds11)
+        assert s.tabs[0].buf.text() == "foo bar \n"
+        assert s.status == "Word edit: close the current panel first (Esc)"
+        s.palette_open = false
+        s.find_open = true
+        let cmds12 = ui.Cmds.new<Msg>()
+        handle_editor_key(mut s, ui.KeyIn.Backspace, false, true, false, false, false, mut cmds12)
+        assert s.tabs[0].buf.text() == "foo  \n"
+        s.find_open = false
+        // Palette commands route to the same deletion, and the
+        // palette message refuses behind the find bar.
+        s.tabs[0].buf.set_caret(0, 3, false)
+        let cmds13 = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Delete word left", mut cmds13)
+        let sent: u64 = 0
+        cmds13.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.text() == "  \n"
+        s.find_open = true
+        let c14 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .DeleteWordRight, move c14)
+        assert s.tabs[0].buf.text() == "  \n"
+        assert s.status == "Delete word: close the current panel first (Esc)"
+        s.find_open = false
+        // Alt/Option+Tab/Enter/Space are chords, not typing:
+        // no insertion, and an armed confirm stays armed.
+        s.find_open = false
+        s.tabs[0].buf.set_caret(0, 1, false)
+        s.agent_context_armed_path = "a.txt"
+        for key in [ui.KeyIn.Tab, ui.KeyIn.Enter, ui.KeyIn.Space] {
+            let c15 = ui.Cmds.new<Msg>()
+            handle_editor_key(mut s, key, false, false, false, true, false, mut c15)
+            assert s.tabs[0].buf.text() == "  \n"
+            assert s.agent_context_armed_path == "a.txt"
+        }
+        // Help overlay (with the word rows) renders.
         s.show_help = true
         maintest_render(s)
     }
