@@ -238,6 +238,7 @@ pub enum Msg {
     JoinLines
     SortLines { descending: bool }
     SelectLines
+    JumpToBracket
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -782,6 +783,37 @@ priv fn apply_select_lines(mut s: State) {
     }
 }
 
+/// Jump the caret to the bracket matching the one it is on or
+/// immediately after, in the active tab, with shared status
+/// notes. The caller owns the guard policy: the global-chord/
+/// palette message refuses behind any overlay/bar/confirm,
+/// exactly like join/select lines. The target comes from
+/// vein.core.bracket_jump_target — the same scan that
+/// highlights the pair — and the caret lands ON the matching
+/// bracket character, so repeating the jump toggles between
+/// the two ends. The selection collapses to the target (plain
+/// jump only; there is no shift-extend variant). Jumping is
+/// navigation, not an edit: the buffer is not dirtied and no
+/// undo step is recorded. But the caret/selection are part of
+/// the context an armed sensitive-context confirm names, so an
+/// actual jump disarms it; a no-match no-op keeps it valid.
+priv fn apply_jump_to_bracket(mut s: State) {
+    if !has_tab(s) {
+        s.status = "Jump to matching bracket: no file open"
+        return
+    }
+    let ext = vein.core.ext_of(s.tabs[s.active].path)
+    let target = vein.core.bracket_jump_target(s.tabs[s.active].buf, ext)
+    if target is .Some((line, col)) {
+        disarm_agent_context(mut s)
+        s.tabs[s.active].buf.set_caret(line, col, false)
+        ensure_visible(mut s)
+        s.status = "Jumped to matching bracket"
+    } else {
+        s.status = "No matching bracket here"
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -799,7 +831,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Delete word left", "Delete word right",
         "Insert line below", "Insert line above", "Join lines",
         "Sort lines ascending", "Sort lines descending",
-        "Select line(s)",
+        "Select line(s)", "Jump to matching bracket",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -1986,6 +2018,20 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_select_lines(mut s)
             }
         }
+        .JumpToBracket => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like join/select lines (the global chord can
+            // fire from a text field; it still acts from plain
+            // panel fields). The palette path closes the
+            // palette before this message is handled, so it is
+            // not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Jump to matching bracket: close the current panel first (Esc)"
+            } else {
+                apply_jump_to_bracket(mut s)
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2778,6 +2824,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.SortLines { descending: true })
     } else if name == "Select line(s)" {
         cmds.send(.SelectLines)
+    } else if name == "Jump to matching bracket" {
+        cmds.send(.JumpToBracket)
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0
@@ -2909,6 +2957,22 @@ priv fn handle_editor_key(
                 // like the other line ops.
                 else if ch == 106 && shift && cmd && !ctrl && !opt { cmds.send(.JoinLines) }
                 else if ch == 106 && !shift && cmd && !ctrl && !opt { cmds.send(.ToggleBottom) }
+                // Ctrl/Cmd+Shift+\ jumps to the matching
+                // bracket (VS Code). `cmd` is physical Ctrl off
+                // macOS and Command on it; a `ctrl` chord
+                // (Super/Win, or macOS Control) and any
+                // Alt/Option combination are not this chord and
+                // stay no-ops, as does plain Ctrl/Cmd+\
+                // without Shift. The delivered character
+                // differs by platform: upstream ui reports the
+                // shifted scalar on Linux ('|', 124) and the
+                // unshifted base key on macOS/Windows ('\\',
+                // 92), so both are accepted — with Shift
+                // required either way, exactly one of them can
+                // be delivered for the physical chord. The
+                // dispatched message refuses behind
+                // overlays/bars/confirms like the other ops.
+                else if (ch == 92 || ch == 124) && shift && cmd && !ctrl && !opt { cmds.send(.JumpToBracket) }
                 else if ch == 108 { cmds.send(.ToggleAgent) }
                 else if ch == 47 { cmds.send(.ToggleComment) }
                 else if ch == 100 && shift { cmds.send(.DuplicateLines) }
@@ -3377,6 +3441,13 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { cmd: true }, .ToggleTree)
         v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true }, .ToggleBottom)
         v.key(ui.KeyIn.Char { ch: 'j' }, ui.Mods { cmd: true, shift: true }, .JoinLines)
+        // Ctrl/Cmd+Shift+\ jump to matching bracket: both
+        // delivered spellings (see handle_editor_key) are
+        // registered with exact mods, so the chord fires once
+        // from text fields/buttons on every platform and
+        // Alt/Option or plain Ctrl/Cmd+\ never matches.
+        v.key(ui.KeyIn.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .JumpToBracket)
+        v.key(ui.KeyIn.Char { ch: '|' }, ui.Mods { cmd: true, shift: true }, .JumpToBracket)
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
         v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleComment)
         v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .DuplicateLines)
@@ -4031,7 +4102,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+? / F1   this help",
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
-                "Caret on/after a bracket highlights its pair",
+                "Cmd/Ctrl+Shift+\\  jump to bracket (pair highlighted)",
                 "Esc closes overlay / find / go-to-line / clears selection",
                 "Copy/paste in fields; editor clipboard waits on upstream ui",
                 "Run: killed after 60s, Up/Down recalls command history",
