@@ -3289,6 +3289,279 @@ test "main: select line(s) palette command, guards, armed context" {
     }
 }
 
+test "main: Ctrl/Cmd+Shift+backslash jumps to matching bracket, routing" {
+    provide { std.sys.Host } {
+        // Args to maintest_editor_key are (shift, cmd, ctrl,
+        // opt, mac) in delivered form: cmd is physical Ctrl
+        // off macOS and Command on it, ctrl is Super/Win or
+        // macOS Control, opt is Alt/Option. The delivered
+        // character for the physical chord is '\\' (92) on
+        // macOS/Windows (unshifted base key) and '|' (124) on
+        // Linux (shifted scalar); both spellings must jump.
+        let found = false
+        for name in palette_commands_list() {
+            if name == "Jump to matching bracket" { found = true }
+        }
+        assert found
+        // No file open: dispatched, honest status, no trap.
+        let empty = State { root: ".", workspace_input: "." }
+        assert maintest_editor_key(mut empty, ui.KeyIn.Char { ch: '\\' }, true, true, false, false, false) == 1
+        assert empty.status == "Jump to matching bracket: no file open"
+
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "main.blood",
+            buf: vein.core.Buffer.from_text("fn f() {\n    g(x)\n}\n"),
+        })
+        // Caret ON the opener jumps ONTO the closer (line 2,
+        // col 0); navigation only — clean buffer, no undo.
+        s.tabs[0].buf.set_caret(0, 7, false)
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '\\' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.caret().0 == 2 && s.tabs[0].buf.caret().1 == 0
+        assert s.status == "Jumped to matching bracket"
+        assert !s.tabs[0].buf.dirty() && !s.tabs[0].buf.undo()
+        // Repeating toggles back, in the Linux '|' spelling.
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '|' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 7
+        // Cmd+Shift+backslash on macOS (same cmd, mac=true).
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '\\' }, true, true, false, false, true) == 1
+        assert s.tabs[0].buf.caret().0 == 2 && s.tabs[0].buf.caret().1 == 0
+        // Caret immediately AFTER an opener jumps onto the
+        // closer, and from the closer back onto the opener.
+        s.tabs[0].buf.set_caret(1, 6, false)
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '\\' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 7
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '\\' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 5
+        // A selection collapses to the target, and the jump
+        // disarms an armed sensitive-context confirm (the
+        // caret/selection it named have moved). The caret
+        // (active) end names the bracket, so this selection
+        // is reversed: anchor on line 1, caret on the opener.
+        s.tabs[0].buf.set_caret(1, 0, false)
+        s.tabs[0].buf.set_caret(0, 7, true)
+        assert s.tabs[0].buf.selection().is_some()
+        s.agent_context_armed_path = "main.blood"
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '\\' }, true, true, false, false, false) == 1
+        assert s.tabs[0].buf.caret().0 == 2 && s.tabs[0].buf.caret().1 == 0
+        assert s.tabs[0].buf.selection().is_none()
+        assert s.agent_context_armed_path == ""
+        assert !s.tabs[0].buf.dirty() && !s.tabs[0].buf.undo()
+        // Extra or missing modifiers are a different chord,
+        // never a jump: plain Ctrl/Cmd+backslash (no Shift),
+        // Alt/Option combinations, a ctrl-only chord
+        // (Super/Win, or macOS Control), cmd+ctrl, and
+        // Shift alone. Nothing is dispatched; caret,
+        // selection and an armed confirm are intact.
+        s.tabs[0].buf.set_caret(1, 0, false)
+        s.tabs[0].buf.set_caret(0, 7, true)
+        s.agent_context_armed_path = "main.blood"
+        for (shift, cmd, ctrl, opt, mac) in [
+            (false, true, false, false, false),
+            (false, true, false, false, true),
+            (true, true, false, true, false),
+            (true, true, false, true, true),
+            (true, false, false, true, false),
+            (true, false, true, false, false),
+            (true, false, true, false, true),
+            (true, true, true, false, false),
+            (true, false, true, true, true),
+            (true, false, false, false, false),
+            (false, false, false, true, false),
+        ] {
+            assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '\\' }, shift, cmd, ctrl, opt, mac) == 0
+            assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '|' }, shift, cmd, ctrl, opt, mac) == 0
+            assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 7
+            assert s.tabs[0].buf.selection().is_some()
+        }
+        assert s.agent_context_armed_path == "main.blood"
+        // Unbroken neighbours: plain Ctrl/Cmd+J still toggles
+        // the panel and Ctrl/Cmd+Shift+J still joins lines.
+        let bottom_before = s.show_bottom
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, false, true, false, false, false) == 1
+        assert s.show_bottom != bottom_before
+        s.tabs[0].buf.set_caret(0, 0, false)
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: 'j' }, true, true, false, false, false) == 1
+        assert s.status == "Joined lines"
+        // Scene-level key injection with no editor focus:
+        // the global v.key registrations (both spellings,
+        // exact cmd+shift mods) fire exactly once — a double
+        // fire would toggle straight back — and plain
+        // Ctrl/Cmd+backslash without Shift does not jump.
+        // The joined text is "fn f() { g(x)\n}\n".
+        s.tabs[0].buf.set_caret(0, 7, false)
+        let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, ui.Input.Key {
+            key: ui.KeyIn.Char { ch: '\\' },
+            mods: ui.Mods { cmd: true, shift: true },
+        }, draw, { mut s2, move msg, move cmds =>
+            handle(mut s2, move msg, move cmds)
+        })
+        assert s.tabs[0].buf.caret().0 == 1 && s.tabs[0].buf.caret().1 == 0
+        assert s.status == "Jumped to matching bracket"
+        w.input_with(mut s, ui.Input.Key {
+            key: ui.KeyIn.Char { ch: '|' },
+            mods: ui.Mods { cmd: true, shift: true },
+        }, draw, { mut s2, move msg, move cmds =>
+            handle(mut s2, move msg, move cmds)
+        })
+        assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 7
+        w.input_with(mut s, ui.Input.Key {
+            key: ui.KeyIn.Char { ch: '\\' },
+            mods: ui.Mods { cmd: true },
+        }, draw, { mut s2, move msg, move cmds =>
+            handle(mut s2, move msg, move cmds)
+        })
+        assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 7
+        // Help overlay (with the jump row) renders.
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
+test "main: jump to matching bracket palette, guards, no-op purity" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("f(x) y\n"),
+        })
+        // Palette dispatch by exact name routes to the message
+        // and jumps from after the closer onto the opener.
+        s.tabs[0].buf.set_caret(0, 4, false)
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Jump to matching bracket", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 1
+        assert s.status == "Jumped to matching bracket"
+        assert !s.tabs[0].buf.dirty() && !s.tabs[0].buf.undo()
+        // No bracket near the caret: clean no-op with a status
+        // note; caret, selection, dirty state and an armed
+        // confirm are all untouched, and no undo is recorded.
+        s.tabs[0].buf.set_caret(0, 5, false)
+        s.tabs[0].buf.set_caret(0, 6, true)
+        s.agent_context_armed_path = "a.txt"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .JumpToBracket, move c1)
+        assert s.status == "No matching bracket here"
+        assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 6
+        assert s.tabs[0].buf.selection().is_some()
+        assert s.agent_context_armed_path == "a.txt"
+        assert !s.tabs[0].buf.dirty() && !s.tabs[0].buf.undo()
+        // Unmatched bracket and a bracket inside a string are
+        // the same clean no-op (inertness inherited from the
+        // matcher), keeping the armed confirm armed.
+        let unmatched = State { root: ".", workspace_input: "." }
+        unmatched.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("f(x"),
+        })
+        unmatched.tabs[0].buf.set_caret(0, 1, false)
+        unmatched.agent_context_armed_path = "a.txt"
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut unmatched, .JumpToBracket, move c2)
+        assert unmatched.status == "No matching bracket here"
+        assert unmatched.tabs[0].buf.caret().1 == 1
+        assert unmatched.agent_context_armed_path == "a.txt"
+        let in_string = State { root: ".", workspace_input: "." }
+        in_string.tabs.push(Tab {
+            path: "a.blood",
+            buf: vein.core.Buffer.from_text("let s = \"(x)\"\n"),
+        })
+        in_string.tabs[0].buf.set_caret(0, 9, false)
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut in_string, .JumpToBracket, move c3)
+        assert in_string.status == "No matching bracket here"
+        assert in_string.tabs[0].buf.caret().1 == 9
+        // Jumping in a dirty buffer adds no undo step: one
+        // undo still undoes the edit, not the jump.
+        s.tabs[0].buf.set_caret(0, 7, false)
+        s.tabs[0].buf.insert("!")
+        assert s.tabs[0].buf.dirty()
+        s.tabs[0].buf.set_caret(0, 1, false)
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .JumpToBracket, move c4)
+        assert s.tabs[0].buf.caret().1 == 3
+        assert s.tabs[0].buf.dirty()
+        assert s.tabs[0].buf.undo()
+        assert s.tabs[0].buf.text() == "f(x) y\n"
+        assert !s.tabs[0].buf.dirty()
+        // The message refuses behind any overlay/bar/confirm,
+        // exactly like join/select lines, keeping an armed
+        // confirm armed and the caret put. The caret sits on
+        // the opener, so it would jump if it ran.
+        s.tabs[0].buf.set_caret(0, 1, false)
+        s.agent_context_armed_path = "a.txt"
+        for guard in 0..7 {
+            if guard == 0 { s.palette_open = true }
+            if guard == 1 { s.show_help = true }
+            if guard == 2 { s.goto_open = true }
+            if guard == 3 { s.find_open = true }
+            if guard == 4 { s.search_open = true }
+            if guard == 5 { s.quit_confirm = true }
+            if guard == 6 { s.confirm_close = 0 }
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .JumpToBracket, move c)
+            assert s.status == "Jump to matching bracket: close the current panel first (Esc)"
+            assert s.tabs[0].buf.caret().0 == 0 && s.tabs[0].buf.caret().1 == 1
+            s.palette_open = false
+            s.show_help = false
+            s.goto_open = false
+            s.find_open = false
+            s.search_open = false
+            s.quit_confirm = false
+            s.confirm_close = -1
+        }
+        assert s.agent_context_armed_path == "a.txt"
+        // BOM and multi-byte text: byte columns are honoured
+        // and the caret never lands on the BOM at byte 0.
+        let bom = State { root: ".", workspace_input: "." }
+        bom.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("\u{feff}(é)\n"),
+        })
+        bom.tabs[0].buf.set_caret(0, 3, false)
+        let c5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut bom, .JumpToBracket, move c5)
+        assert bom.tabs[0].buf.caret().0 == 0 && bom.tabs[0].buf.caret().1 == 6
+        let c6 = ui.Cmds.new<Msg>()
+        let _ = handle(mut bom, .JumpToBracket, move c6)
+        assert bom.tabs[0].buf.caret().0 == 0 && bom.tabs[0].buf.caret().1 == 3
+        // A far mate scrolls into view; jumping back scrolls
+        // to the top again.
+        let tall_text: str = "{\n"
+        for _i in 0..60 { tall_text.push("x\n") }
+        tall_text.push("}\n")
+        let tall = State { root: ".", workspace_input: "." }
+        tall.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text(tall_text),
+        })
+        tall.tabs[0].buf.set_caret(0, 0, false)
+        let c7 = ui.Cmds.new<Msg>()
+        let _ = handle(mut tall, .JumpToBracket, move c7)
+        assert tall.tabs[0].buf.caret().0 == 61 && tall.tabs[0].buf.caret().1 == 0
+        assert tall.tabs[0].scroll == 22
+        let c8 = ui.Cmds.new<Msg>()
+        let _ = handle(mut tall, .JumpToBracket, move c8)
+        assert tall.tabs[0].buf.caret().0 == 0 && tall.tabs[0].buf.caret().1 == 0
+        assert tall.tabs[0].scroll == 0
+    }
+}
+
 test "main: palette window top follows selection, minimal scroll, defensive clamp" {
     // Empty, fewer than a window, and exactly one window: no scroll.
     assert palette_window_top(0, 0, 0) == 0
@@ -3329,7 +3602,7 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        assert results.len() == 28
+        assert results.len() == 29
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3350,12 +3623,12 @@ test "main: palette page/home/end navigation clamps and scrolls" {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 27 && s.palette_top == 14
+        assert s.palette_sel == 28 && s.palette_top == 15
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 13 && s.palette_top == 13
+        assert s.palette_sel == 14 && s.palette_top == 14
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3369,17 +3642,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 27 && s.palette_top == 14
+        assert s.palette_sel == 28 && s.palette_top == 15
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 27 && s.palette_top == 14
+        assert s.palette_sel == 28 && s.palette_top == 15
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 27 && s.palette_top == 14
+        assert s.palette_sel == 28 && s.palette_top == 15
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3430,7 +3703,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 27 && s.palette_top == 14
+        assert s.palette_sel == 28 && s.palette_top == 15
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
