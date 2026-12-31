@@ -133,14 +133,19 @@ architecture.md intact.
   notes with Ctrl/Cmd+] / Ctrl/Cmd+[, refuse behind
   palette/help/confirm, work beside find/go-to-line/search
   bars like typing, and Cmd/Ctrl+Tab still cycles tabs. Word
-  motion/deletion added on this branch (not yet merged):
+  motion/deletion landed:
   Ctrl (Linux/Windows) or Alt/Option+Left/Right move by word
   (Shift extends, punctuation
   is its own stop, Cmd+Left/Right keep macOS line start/end —
   the modifiers are decoded per platform), the same modifiers +Backspace/
   Delete remove one staged whitespace/word/punctuation run
   (whitespace stops after one newline, a BOM is never
-  deleted, one undo step, also in the command palette). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  deleted, one undo step, also in the command palette).
+  Insert line below/above added on this branch (not yet
+  merged): Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter open a new
+  line carrying the caret line's indentation with the caret
+  at the end of it, selection cleared, one undo step, also
+  in the command palette; a BOM is never displaced. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights
