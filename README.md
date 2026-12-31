@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 255 tests pass on `main`
-(161 core + 94 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 259 tests pass on `main`
+(161 core + 98 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -74,8 +74,9 @@ workspace shown is a throwaway test folder.
 ## What works today (0.2.0-dev)
 
 Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
-lines (Ctrl/Cmd+Shift+J), sort lines (command palette), and the
-scrolling palette/quick-open window below
+lines (Ctrl/Cmd+Shift+J), sort lines (command palette), the
+scrolling palette/quick-open window, and run-panel
+command-history recall below
 are on `main` but unreleased for the next prerelease; they are not in the currently downloadable
 v0.2.0-dev binaries.
 
@@ -128,6 +129,10 @@ v0.2.0-dev binaries.
   streaming yet.
 - **Run panel** — run a command in the workspace, see stdout/stderr/exit code;
   commands are killed after a 60s deadline (synchronous, no mid-run cancel yet).
+  Plain Up/Down in the command field recalls earlier run-panel commands
+  (in-memory only, this session/workspace, capped at 100, consecutive
+  duplicates suppressed; agent-approved commands are not recorded, and
+  Clear or switching workspace drops the history).
 - **Git panel** — branch, changed files, diff view. Explicit per-workspace
   trust opt-in: git never runs just because you opened a folder.
 

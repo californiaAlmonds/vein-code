@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#20 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#21 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -23,8 +23,9 @@ comment (PR #11), delete line(s) (PR #12), indent/outdent
 line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
 word motion/deletion (PR #15), insert line below/above
 (PR #16), the v0.2.0-dev release (PR #17), Alt/Option
-move/copy line(s) (PR #18), join lines (PR #19), and sort
-lines (PR #20) are on
+move/copy line(s) (PR #18), join lines (PR #19), sort
+lines (PR #20), and the scrolling palette/quick-open window
+(PR #21) are on
 `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -38,8 +39,9 @@ production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
 line(s), join lines (Ctrl/Cmd+Shift+J), sort lines (command
-palette), the scrolling palette/quick-open window, and the
-255-test count below are on `main` but
+palette), the scrolling palette/quick-open window, run-panel
+command-history recall (plain Up/Down), and the
+259-test count below are on `main` but
 unreleased for the next prerelease; the downloadable v0.2.0-dev binaries
 predate them and are the earlier 244-test build.
 
@@ -106,7 +108,11 @@ What exists:
   Home/End navigate the list instead of moving the query
   field's text caret, as in VS Code — and the hint line shows
   the 1-based position (naming the page keys on overflow);
-  find-in-files, agent panel, run panel, git panel.
+  find-in-files, agent panel, run panel (plain Up/Down recalls
+  earlier run-panel commands — in-memory only, capped at 100,
+  consecutive duplicates suppressed, draft restored past the
+  newest, agent-approved commands not recorded, Clear and
+  workspace switch drop it), git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
   proposed edits render as a diff and are written only on Apply;
@@ -124,7 +130,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **255 tests pass on `main`** (161 core + 94 app, headless;
+- **259 tests pass on `main`** (161 core + 98 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
@@ -259,7 +265,10 @@ guards, and re-review fixes until they pass.
   discard / keep editing); the window close button still cannot be
   vetoed — `ui.run` has no close-request hook upstream.
 - Run panel renders the last 400 output lines (newest in view);
-  there is no true scroll-to-end or command-history recall yet.
+  there is no true scroll-to-end yet. Command-history recall
+  (plain Up/Down) is in-memory only — it does not survive a
+  restart, Clear, or a workspace switch, and agent-approved
+  commands are not recorded in it.
 - Agent and run panel are synchronous: the UI freezes during a call
   (agent up to the 120s curl timeout; run/approved commands are
   killed at a 60s deadline, git at 30s). No streaming, no mid-run
