@@ -14,19 +14,20 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#14 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#15 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
 backup-tail sensitive-path classifier (PR #10), toggle line
 comment (PR #11), delete line(s) (PR #12), indent/outdent
-line(s) (PR #13), and Tab/Shift+Tab indent parity (PR #14) are
-on `main`, CI is green on Linux, macOS (Apple Silicon), and
+line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
+word motion/deletion (PR #15) are on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots live in `assets/`.
-Word motion/deletion (Ctrl on Linux/Windows or Alt/Option
-anywhere +Left/Right moves by word, Shift extends; the same modifiers +Backspace/Delete delete one staged
-whitespace/word/punctuation run; Cmd+Left/Right keep macOS
-line start/end) is added on this branch and not yet merged.
+Insert line below/above (Ctrl/Cmd+Enter /
+Ctrl/Cmd+Shift+Enter, also in the command palette; the new
+line inherits the caret line's indentation and the caret
+lands at the end of it, selection cleared, a BOM is never
+displaced) is added on this branch and not yet merged.
 A **v0.1.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.1.0-dev
 with **unsigned** Linux/macOS/Windows binary zips attached
@@ -49,6 +50,9 @@ What exists:
   word motion/deletion (word = letters/digits/underscore and
   non-ASCII runs, punctuation is its own stop, whitespace
   deletion stops after one newline, a BOM is never deleted),
+  insert line below/above (new line inherits the caret line's
+  indentation, caret at its end, selection cleared, BOM stays
+  at byte 0),
   toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
@@ -65,9 +69,12 @@ What exists:
   overlay/bar/confirm; editor Tab with a selection indents
   and Shift+Tab outdents, refusing behind palette/help/confirm
   but working beside the find/go-to-line/search bars, like
-  typing; word motion/deletion keys (added on this branch)
+  typing; word motion/deletion keys
   use the same editor guard, and delete-word is also in the
-  command palette behind the stricter bar guard;
+  command palette behind the stricter bar guard; insert line
+  below/above (Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter, added
+  on this branch) is in the command palette and refuses
+  behind an overlay/bar/confirm like the other line ops;
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
@@ -86,7 +93,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **241 tests pass** (154 core + 87 app, headless).
+- **244 tests pass** (156 core + 88 app, headless).
 - Linux release build produced locally: **2.2 MB** binary,
   `--version` reports `0.1.0-dev`.
 - v0.1 polish pass: editor
