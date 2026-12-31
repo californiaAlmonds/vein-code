@@ -113,7 +113,17 @@ architecture.md intact.
   selected lines below with the selection landing on the copy;
   Ctrl/Cmd+Shift+Up/Down swaps the block with the neighbouring
   line; both one undo step, edge moves are clean no-ops, also
-  in the command palette. Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
+  in the command palette. Alt/Option+Up/Down move parity landed
+  on the same move implementation and guard (refusing behind an
+  overlay/bar/confirm), and Shift+Alt/Option+Up/Down copies
+  line(s) up/down onto the duplicate implementation (caret/
+  selection land on the lower block either way, as in VS Code).
+  This Alt/Option move/copy parity is on `main` but unreleased
+  for the next prerelease — it is not in the downloadable
+  v0.2.0-dev binaries, which are the earlier 244-test build
+  (`main` is at 245 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  until multi-cursor exists.
+  Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
   column 0 excludes that final line), caret column clamped to
   the surviving line, selection cleared, one undo step, also
