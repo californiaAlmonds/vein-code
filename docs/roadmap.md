@@ -125,14 +125,22 @@ architecture.md intact.
   four spaces — blank lines and a BOM first line skipped both
   ways, shebang line treated like any other, caret/selection shifted with the
   edit, clean no-op when nothing can move, one undo step,
-  also in the command palette. Tab parity added on this branch
-  (not yet merged): Tab with a selection indents those lines
+  also in the command palette. Tab parity landed: Tab with a
+  selection indents those lines
   instead of replacing the selection with spaces, Shift+Tab
   outdents, and Tab alone still inserts the four-space unit;
   both share the indent/outdent implementation and status
   notes with Ctrl/Cmd+] / Ctrl/Cmd+[, refuse behind
   palette/help/confirm, work beside find/go-to-line/search
-  bars like typing, and Cmd/Ctrl+Tab still cycles tabs. Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  bars like typing, and Cmd/Ctrl+Tab still cycles tabs. Word
+  motion/deletion added on this branch (not yet merged):
+  Ctrl (Linux/Windows) or Alt/Option+Left/Right move by word
+  (Shift extends, punctuation
+  is its own stop, Cmd+Left/Right keep macOS line start/end —
+  the modifiers are decoded per platform), the same modifiers +Backspace/
+  Delete remove one staged whitespace/word/punctuation run
+  (whitespace stops after one newline, a BOM is never
+  deleted, one undo step, also in the command palette). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights
