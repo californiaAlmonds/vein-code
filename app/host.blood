@@ -432,10 +432,10 @@ pub fn load_agent_config() -> vein.core.AgentConfig needs { std.sys.Env, std.sys
 }
 
 /// Ask the configured OpenAI-compatible endpoint. Synchronous
-/// request/response (no streaming in v0.1); 120s curl timeout.
+/// request/response (no streaming yet); 120s curl timeout.
 ///
 /// Transport: system curl (ships with Windows 10+, macOS, most Linux),
-/// chosen over Blood's pre-alpha http/tls packages for v0.1.
+/// chosen over Blood's pre-alpha http/tls packages for now.
 /// The request body goes in a temp file in the OS temp dir
 /// (--data-binary @file). The Authorization header — the only place the
 /// API key appears — goes in a separate curl config file (-K file) in
