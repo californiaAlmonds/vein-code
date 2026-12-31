@@ -106,6 +106,15 @@ priv fn maintest_editor_tab(mut s: State, shift: bool) -> u64
     sent
 }
 
+/// Send one message through handle with a fresh Cmds, like the
+/// runner does (the returned effects are dropped).
+priv fn maintest_send(mut s: State, move msg: Msg)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+{
+    let c = ui.Cmds.new<Msg>()
+    let _ = handle(mut s, move msg, move c)
+}
+
 test "main: render with caret around multi-byte chars does not trap" {
     let s = State { root: ".", workspace_input: "." }
     // é = 2 bytes, ✓ = 3, emoji = 4. Caret byte cols: 0,1(before é),
@@ -1282,6 +1291,160 @@ test "main: run output history is capped in total, tail kept" {
     // Under the cap: untouched.
     assert cap_run_output("small\n") == "small\n"
     assert cap_run_output("") == ""
+}
+
+test "main: run history prev/next walk, draft save/restore, empty no-ops" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        // Empty history: Prev and Next are clean no-ops.
+        s.run_input = "draft cmd"
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "draft cmd" && s.run_history_ix == -1
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "draft cmd" && s.run_history_ix == -1
+        // Seed three entries through the record helper (no shell).
+        record_run_history(mut s, "echo one")
+        record_run_history(mut s, "echo two")
+        record_run_history(mut s, "echo three")
+        assert s.run_history.len() == 3
+        // Next while not browsing is a no-op.
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "draft cmd" && s.run_history_ix == -1
+        // First Prev saves the draft and shows the newest; walk
+        // older and stop at the oldest.
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo three" && s.run_history_ix == 2
+        assert s.run_history_draft == "draft cmd"
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo two" && s.run_history_ix == 1
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo one" && s.run_history_ix == 0
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo one" && s.run_history_ix == 0
+        // Walk back newer; past the newest restores the draft and
+        // exits browsing.
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "echo two" && s.run_history_ix == 1
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "echo three" && s.run_history_ix == 2
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "draft cmd" && s.run_history_ix == -1
+        assert s.run_history_draft == ""
+        // Browsing again re-saves the (restored) draft.
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo three"
+        assert s.run_history_draft == "draft cmd"
+    }
+}
+
+test "main: run history record dedupes consecutive, caps, resets browsing" {
+    let s = State { root: ".", workspace_input: "." }
+    // Trimmed on record; consecutive duplicate suppressed (even
+    // with different surrounding whitespace); a non-consecutive
+    // repeat is kept.
+    record_run_history(mut s, "  echo a  ")
+    record_run_history(mut s, "echo a")
+    record_run_history(mut s, "echo b")
+    record_run_history(mut s, "echo a")
+    assert s.run_history.len() == 3
+    assert s.run_history[0] == "echo a" && s.run_history[2] == "echo a"
+    // Empty/whitespace records nothing and keeps browsing state.
+    s.run_history_ix = 1
+    s.run_history_draft = "keep me"
+    record_run_history(mut s, "   ")
+    assert s.run_history.len() == 3
+    assert s.run_history_ix == 1 && s.run_history_draft == "keep me"
+    // Recording a real command ends browsing, duplicate or not.
+    record_run_history(mut s, "echo a")
+    assert s.run_history.len() == 3
+    assert s.run_history_ix == -1 && s.run_history_draft == ""
+    // Cap: 105 distinct commands keep the newest 100, oldest
+    // dropped first. Helper-level, so no shell runs at all.
+    let capped = State { root: ".", workspace_input: "." }
+    for i in 0..105 { record_run_history(mut capped, "cmd ${i}") }
+    assert capped.run_history.len() == RUN_HISTORY_CAP
+    assert capped.run_history[0] == "cmd 5"
+    assert capped.run_history[99] == "cmd 104"
+}
+
+test "main: editing a recalled run entry keeps index, discards edit" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        record_run_history(mut s, "echo old")
+        record_run_history(mut s, "echo new")
+        s.run_input = "my draft"
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo new" && s.run_history_ix == 1
+        // Typing over the recalled entry (and the field's echo of
+        // the recall itself) must not reset the browsing index or
+        // mutate stored history.
+        maintest_send(mut s, .RunInput { text: "echo new --edited" })
+        assert s.run_input == "echo new --edited"
+        assert s.run_history_ix == 1
+        assert s.run_history[1] == "echo new"
+        // Navigating away discards the edit; coming back shows the
+        // stored entry, and past-newest restores the pre-browse
+        // draft, not the edit.
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo old" && s.run_history_ix == 0
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "echo new" && s.run_history_ix == 1
+        maintest_send(mut s, .RunHistoryNext)
+        assert s.run_input == "my draft" && s.run_history_ix == -1
+        assert s.run_history.len() == 2
+        assert s.run_history[0] == "echo old"
+        assert s.run_history[1] == "echo new"
+    }
+}
+
+test "main: run history clear, workspace switch, RunCmd records trimmed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let root = t.path()
+        std.sys.Fs.make_dir_all("$root/other") ?? ()
+        let s = State { root: root.clone(), workspace_input: root.clone() }
+        record_run_history(mut s, "echo one")
+        record_run_history(mut s, "echo two")
+        s.run_output = "old output"
+        s.run_input = "draft"
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_history_ix == 1
+        // Clear drops output AND history/draft/index.
+        maintest_send(mut s, .ClearRun)
+        assert s.run_output.is_empty()
+        assert s.run_history.is_empty() && s.run_history_ix == -1
+        assert s.run_history_draft == ""
+        assert s.status == "Run output and command history cleared"
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_input == "echo two" && s.run_history_ix == -1
+        // Workspace switch drops history along with run output.
+        record_run_history(mut s, "echo three")
+        s.run_output = "more output"
+        s.run_input = "draft2"
+        maintest_send(mut s, .RunHistoryPrev)
+        assert s.run_history_ix == 0 && s.run_history_draft == "draft2"
+        s.workspace_input = "$root/other"
+        maintest_send(mut s, .OpenWorkspace)
+        assert s.run_output.is_empty()
+        assert s.run_history.is_empty() && s.run_history_ix == -1
+        assert s.run_history_draft == ""
+        // .RunCmd records the trimmed command (once, even when run
+        // twice in a row); harmless `true`, POSIX only like the
+        // other run-panel test.
+        if std.path.host_flavor() != std.path.PathFlavor.Windows {
+            s.run_input = "  true  "
+            maintest_send(mut s, .RunCmd)
+            assert s.run_history.len() == 1
+            assert s.run_history[0] == "true"
+            maintest_send(mut s, .RunCmd)
+            assert s.run_history.len() == 1
+            // An empty RunCmd records nothing.
+            s.run_input = "   "
+            maintest_send(mut s, .RunCmd)
+            assert s.run_history.len() == 1
+        }
+        t.close()?
+    }
 }
 
 test "main: Ctrl+H focuses find when query empty, replace otherwise" {
