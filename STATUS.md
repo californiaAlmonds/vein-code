@@ -14,15 +14,18 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#16 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#18 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
 backup-tail sensitive-path classifier (PR #10), toggle line
 comment (PR #11), delete line(s) (PR #12), indent/outdent
 line(s) (PR #13), Tab/Shift+Tab indent parity (PR #14), and
-word motion/deletion (PR #15), and insert line below/above (PR #16) are on `main`, CI is green on Linux, macOS (Apple Silicon), and
-Windows, and screenshots live in `assets/`.
+word motion/deletion (PR #15), insert line below/above
+(PR #16), the v0.2.0-dev release (PR #17), and Alt/Option
+move/copy line(s) (PR #18) are on `main`, CI is green on
+Linux, macOS (Apple Silicon), and Windows, and screenshots
+live in `assets/`.
 A **v0.2.0-dev development prerelease is live** at
 https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev
 with **unsigned** Linux/macOS/Windows executables attached individually (no zip archives)
@@ -32,7 +35,8 @@ documented security residuals below remain blocking for any
 production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
-line(s), and the 245-test count below are on `main` but unreleased
+line(s), join lines (Ctrl/Cmd+Shift+J), and the 248-test count
+below are on `main` but unreleased
 for the next prerelease; the downloadable v0.2.0-dev binaries
 predate them and are the earlier 244-test build.
 
@@ -53,6 +57,10 @@ What exists:
   insert line below/above (new line inherits the caret line's
   indentation, caret at its end, selection cleared, BOM stays
   at byte 0),
+  join lines (selected lines, or the caret line with the next,
+  collapse into one; edge whitespace trimmed, blank lines
+  dropped, caret at the first join boundary, selection cleared,
+  BOM stays at byte 0, last line is a clean no-op),
   toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
@@ -75,7 +83,10 @@ What exists:
   use the same editor guard, and delete-word is also in the
   command palette behind the stricter bar guard; insert line
   below/above (Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter) is in the command palette and refuses
-  behind an overlay/bar/confirm like the other line ops;
+  behind an overlay/bar/confirm like the other line ops; join
+  lines (Ctrl/Cmd+Shift+J, plain Ctrl/Cmd+J still toggles the
+  run/git panel) is likewise in the command palette behind the
+  same guard;
   find-in-files, agent panel, run panel, git panel.
 - **Agent layer:** OpenAI-compatible BYOK endpoint from env/local
   config outside the repo; current file (+ selection) as context;
@@ -94,7 +105,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **245 tests pass on `main`** (156 core + 89 app, headless;
+- **248 tests pass on `main`** (158 core + 90 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

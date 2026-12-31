@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 245 tests pass on `main`
-(156 core + 89 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 248 tests pass on `main`
+(158 core + 90 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below | Done; 156 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines | Done; 158 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -73,9 +73,10 @@ workspace shown is a throwaway test folder.
 
 ## What works today (0.2.0-dev)
 
-Alt/Option+Up/Down move and Shift+Alt/Option+Up/Down copy below are
-on `main` but unreleased for the next prerelease; they are not in the
-currently downloadable v0.2.0-dev binaries.
+Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, and join
+lines (Ctrl/Cmd+Shift+J) below are on `main` but unreleased for the
+next prerelease; they are not in the currently downloadable
+v0.2.0-dev binaries.
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
@@ -96,7 +97,11 @@ currently downloadable v0.2.0-dev binaries.
   deleted), insert line below/above (Ctrl/Cmd+Enter /
   Ctrl/Cmd+Shift+Enter, also in the command palette; the new
   line inherits the caret line's indentation, a BOM is never
-  displaced), syntax
+  displaced), join lines (Ctrl/Cmd+Shift+J, also in the command
+  palette; the selected lines, or the caret line with the next,
+  collapse into one with edge whitespace trimmed and blank lines
+  dropped, caret at the join boundary, a BOM stays at byte 0,
+  plain Ctrl/Cmd+J still toggles the run/git panel), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
