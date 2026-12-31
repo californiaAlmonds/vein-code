@@ -1,5 +1,5 @@
 /// Line-local syntax highlighting: splits one line into colored spans.
-/// Block comments and multi-line strings that span lines are a known v0.1
+/// Block comments and multi-line strings that span lines are a known current
 /// limit — each line is lexed independently. Spans are byte columns, sorted,
 /// non-overlapping, and cover the whole line (empty line -> no spans).
 namespace vein.core
