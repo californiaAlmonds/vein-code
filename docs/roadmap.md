@@ -121,7 +121,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (`main` is at 252 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (`main` is at 255 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
