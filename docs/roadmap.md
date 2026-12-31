@@ -49,7 +49,14 @@ Scope (matches architecture.md):
   workspace directory (cwd only, not confined — see above), showing
   stdout/stderr/exit code. Synchronous; v0.2 adds a 60s deadline
   (git 30s) so a hanging command is killed. A command runner, not a
-  PTY terminal.
+  PTY terminal. (Command-history recall landed on `main`,
+  unreleased: plain Up/Down in the command field walks earlier
+  run-panel commands, in-memory only, capped at 100, consecutive
+  duplicates suppressed, in-progress draft restored past the
+  newest; agent-approved commands are not recorded, and Clear or
+  a workspace switch drops the history. It is not in the
+  downloadable v0.2.0-dev binaries, the earlier 244-test build;
+  `main` is at 259 tests.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -121,7 +128,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (`main` is at 255 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (`main` is at 259 tests). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
