@@ -421,6 +421,223 @@ pub fn Buffer.end_key(mut b: Buffer, extend: bool) {
     buf_apply_move(mut b, b.caret_line, b.lines[b.caret_line].len, extend, true)
 }
 
+/// Word-motion character classes: 0 whitespace (space, tab, and
+/// the newline between lines), 1 word (ASCII letters/digits,
+/// underscore, and every non-ASCII character — there is no
+/// Unicode segmentation, so a run of CJK or accented letters is
+/// one word), 2 punctuation (any other ASCII). A UTF-8 BOM at
+/// byte 0 counts as whitespace so word motion steps over it
+/// instead of treating the invisible signature as a word; word
+/// deletion additionally never removes it (see
+/// delete_word_left/right), matching indent/comment skipping
+/// the BOM line.
+priv fn buf_word_class(b: Buffer, line: u64, col: u64) -> u64 {
+    if line == 0 && col == 0 && b.lines[0].starts_with("\u{feff}") {
+        return 0
+    }
+    let c: u8 = b.lines[line].byte(col)
+    if c == ' ' || c == '\t' { return 0 }
+    if c >= 128 || c == '_' || (c >= '0' && c <= '9')
+        || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+        return 1
+    }
+    2
+}
+
+/// Character before (line, col) as (exists, class, start_line,
+/// start_col). The newline before a column-0 caret is a
+/// whitespace character starting at the previous line's end.
+priv fn buf_prev_char(b: Buffer, line: u64, col: u64) -> (bool, u64, u64, u64) {
+    if col > 0 {
+        let start: u64 = b.lines[line].floor_char_boundary(col - 1)
+        return (true, buf_word_class(b, line, start), line, start)
+    }
+    if line > 0 {
+        return (true, 0, line - 1, b.lines[line - 1].len)
+    }
+    (false, 0, line, col)
+}
+
+/// Character at (line, col) as (exists, class, end_line,
+/// end_col). The newline after an end-of-line caret is a
+/// whitespace character ending at the next line's column 0.
+priv fn buf_next_char(b: Buffer, line: u64, col: u64) -> (bool, u64, u64, u64) {
+    if col < b.lines[line].len {
+        let end: u64 = col + 1
+        while end < b.lines[line].len
+            && !b.lines[line].is_char_boundary(end) { end += 1 }
+        return (true, buf_word_class(b, line, col), line, end)
+    }
+    if line + 1 < b.lines.len() {
+        return (true, 0, line + 1, 0)
+    }
+    (false, 0, line, col)
+}
+
+/// Word-left target: skip whitespace (newlines included, so
+/// blank lines are crossed), then skip the run of word or
+/// punctuation characters before the caret, landing at the
+/// run's start. Punctuation is its own stop, so `foo.bar`
+/// steps bar -> `.` -> foo.
+priv fn buf_word_left_target(b: Buffer, line: u64, col: u64) -> (u64, u64) {
+    let l: u64 = line
+    let c: u64 = col
+    while true {
+        let (exists, class, pl, pc) = buf_prev_char(b, l, c)
+        if !exists || class != 0 { break }
+        l = pl
+        c = pc
+    }
+    let (exists, class, _, _) = buf_prev_char(b, l, c)
+    if exists {
+        while true {
+            let (e2, class2, pl, pc) = buf_prev_char(b, l, c)
+            if !e2 || class2 != class { break }
+            l = pl
+            c = pc
+        }
+    }
+    (l, c)
+}
+
+/// Word-right target: skip whitespace (newlines included),
+/// then skip the run of word or punctuation characters after
+/// the caret, landing at the run's end.
+priv fn buf_word_right_target(b: Buffer, line: u64, col: u64) -> (u64, u64) {
+    let l: u64 = line
+    let c: u64 = col
+    while true {
+        let (exists, class, nl, nc) = buf_next_char(b, l, c)
+        if !exists || class != 0 { break }
+        l = nl
+        c = nc
+    }
+    let (exists, class, _, _) = buf_next_char(b, l, c)
+    if exists {
+        while true {
+            let (e2, class2, nl, nc) = buf_next_char(b, l, c)
+            if !e2 || class2 != class { break }
+            l = nl
+            c = nc
+        }
+    }
+    (l, c)
+}
+
+/// Move the caret one word left (see buf_word_left_target).
+/// Unlike plain Left, a non-extending move starts from the
+/// caret itself rather than collapsing a selection to its
+/// start first — Ctrl/Alt+Left from a selection's end steps
+/// from that end, as in VS Code. `extend` grows the selection
+/// from the existing anchor (or the old caret). Returns true
+/// when the caret actually moved.
+pub fn Buffer.move_word_left(mut b: Buffer, extend: bool) -> bool {
+    let (l, c) = buf_word_left_target(b, b.caret_line, b.caret_col)
+    let moved: bool = l != b.caret_line || c != b.caret_col
+    buf_apply_move(mut b, l, c, extend, true)
+    moved
+}
+
+/// Move the caret one word right (see buf_word_right_target);
+/// selection handling matches move_word_left.
+pub fn Buffer.move_word_right(mut b: Buffer, extend: bool) -> bool {
+    let (l, c) = buf_word_right_target(b, b.caret_line, b.caret_col)
+    let moved: bool = l != b.caret_line || c != b.caret_col
+    buf_apply_move(mut b, l, c, extend, true)
+    moved
+}
+
+/// Delete-word-left target: the run of one class immediately
+/// before the caret — whitespace, word, or punctuation — so
+/// deletion is staged (`foo   ` loses its spaces first, then
+/// `foo`), unlike word motion, which skips whitespace to the
+/// previous word. A whitespace run stops after crossing one
+/// newline: indentation plus the line break go together, but
+/// the previous line's trailing whitespace and any blank lines
+/// above it survive one keystroke.
+priv fn buf_delete_word_left_target(b: Buffer, line: u64, col: u64) -> (u64, u64) {
+    let (exists, class, _, _) = buf_prev_char(b, line, col)
+    if !exists { return (line, col) }
+    let l: u64 = line
+    let c: u64 = col
+    while true {
+        let (e2, class2, pl, pc) = buf_prev_char(b, l, c)
+        if !e2 || class2 != class { break }
+        let crossed_newline: bool = c == 0
+        l = pl
+        c = pc
+        if crossed_newline { break }
+    }
+    // Never delete the BOM: clamp the target past it, so a
+    // caret right after the BOM is a clean no-op and deleting
+    // the first word leaves the signature at byte 0.
+    if l == 0 && c < 3 && b.lines[0].starts_with("\u{feff}") {
+        return (0, 3)
+    }
+    (l, c)
+}
+
+/// Delete-word-right target: mirror of
+/// buf_delete_word_left_target — one class run after the
+/// caret, a whitespace run stopping after one newline.
+priv fn buf_delete_word_right_target(b: Buffer, line: u64, col: u64) -> (u64, u64) {
+    let (exists, class, _, _) = buf_next_char(b, line, col)
+    if !exists { return (line, col) }
+    let l: u64 = line
+    let c: u64 = col
+    while true {
+        let (e2, class2, nl, nc) = buf_next_char(b, l, c)
+        if !e2 || class2 != class { break }
+        let crossed_newline: bool = c >= b.lines[l].len
+        l = nl
+        c = nc
+        if crossed_newline { break }
+    }
+    (l, c)
+}
+
+/// Delete the selection, else the word/whitespace/punctuation
+/// run before the caret (see buf_delete_word_left_target).
+/// One undo step. Returns false — recording no undo step and
+/// not dirtying — when there is nothing before the caret (or
+/// only the BOM). An explicit selection deletes exactly the
+/// selection, BOM included, like plain Backspace.
+pub fn Buffer.delete_word_left(mut b: Buffer) -> bool {
+    if buf_range(b).is_some() {
+        buf_push_undo(mut b)
+        let _ = buf_delete_selection(mut b)
+        return true
+    }
+    let (l, c) = buf_delete_word_left_target(b, b.caret_line, b.caret_col)
+    if l == b.caret_line && c == b.caret_col { return false }
+    buf_push_undo(mut b)
+    buf_delete_range(mut b, l, c, b.caret_line, b.caret_col)
+    true
+}
+
+/// Delete the selection, else the run after the caret (see
+/// buf_delete_word_right_target). A caret before the BOM
+/// deletes what follows the BOM, never the BOM itself. One
+/// undo step; false with no undo/dirty at the document end.
+pub fn Buffer.delete_word_right(mut b: Buffer) -> bool {
+    if buf_range(b).is_some() {
+        buf_push_undo(mut b)
+        let _ = buf_delete_selection(mut b)
+        return true
+    }
+    // Start past the BOM when the caret sits before it, and
+    // compute the target from there: from the caret the BOM
+    // itself is the whole whitespace run, so a word directly
+    // after it would never be reached.
+    let start_col: u64 = if b.caret_line == 0 && b.caret_col < 3
+        && b.lines[0].starts_with("\u{feff}") { 3 } else { b.caret_col }
+    let (l, c) = buf_delete_word_right_target(b, b.caret_line, start_col)
+    if l == b.caret_line && c <= start_col { return false }
+    buf_push_undo(mut b)
+    buf_delete_range(mut b, b.caret_line, start_col, l, c)
+    true
+}
+
 pub fn Buffer.select_all(mut b: Buffer) {
     let last: u64 = b.lines.len() - 1
     b.anchor_line = 0
@@ -1055,6 +1272,162 @@ test "buffer: set_caret clamps beyond document" {
     let b: Buffer = Buffer.from_text("ab\nc")
     b.set_caret(99, 99, false)
     assert b.caret().0 == 1 && b.caret().1 == 1
+}
+
+test "buffer: word motion stops at punctuation, crosses lines" {
+    let b: Buffer = Buffer.from_text("foo.bar baz_qux42\n\n  next line")
+    // Right: end of foo, end of ".", end of bar, end of baz_qux42
+    // (underscore/digits are word chars), then across the blank
+    // line and indentation to the end of next.
+    b.set_caret(0, 0, false)
+    assert b.move_word_right(false)
+    assert b.caret().0 == 0 && b.caret().1 == 3
+    assert b.move_word_right(false)
+    assert b.caret().1 == 4
+    assert b.move_word_right(false)
+    assert b.caret().1 == 7
+    assert b.move_word_right(false)
+    assert b.caret().1 == 17
+    assert b.move_word_right(false)
+    assert b.caret().0 == 2 && b.caret().1 == 6
+    // Left mirrors it: start of next, start of baz_qux42, ...
+    assert b.move_word_left(false)
+    assert b.caret().0 == 2 && b.caret().1 == 2
+    assert b.move_word_left(false)
+    assert b.caret().0 == 0 && b.caret().1 == 8
+    assert b.move_word_left(false)
+    assert b.caret().1 == 4
+    assert b.move_word_left(false)
+    assert b.caret().1 == 3
+    assert b.move_word_left(false)
+    assert b.caret().1 == 0
+    // Document edges are clean no-moves.
+    assert !b.move_word_left(false)
+    assert b.caret().0 == 0 && b.caret().1 == 0
+    b.set_caret(2, 11, false)
+    assert !b.move_word_right(false)
+    assert b.caret().0 == 2 && b.caret().1 == 11
+    // Mid-word starts from the caret, both directions.
+    b.set_caret(0, 5, false)
+    assert b.move_word_left(false)
+    assert b.caret().1 == 4
+    b.set_caret(0, 5, false)
+    assert b.move_word_right(false)
+    assert b.caret().1 == 7
+    // Extend grows the selection from the anchor; a plain move
+    // from a selection steps from the caret, not the edge.
+    b.set_caret(0, 0, false)
+    assert b.move_word_right(true)
+    assert b.selected_text() == "foo"
+    assert b.move_word_right(true)
+    assert b.selected_text() == "foo."
+    assert b.move_word_left(false)
+    assert b.caret().1 == 3
+    assert b.selection().is_none()
+}
+
+test "buffer: delete word is staged, one undo, edge no-ops" {
+    let b: Buffer = Buffer.from_text("foo   bar.baz")
+    b.set_caret(0, 13, false)
+    assert b.delete_word_left()
+    assert b.text() == "foo   bar."
+    assert b.caret().1 == 10
+    assert b.delete_word_left()
+    assert b.text() == "foo   bar"
+    assert b.delete_word_left()
+    assert b.text() == "foo   "
+    // Whitespace goes first, on its own keystroke.
+    assert b.delete_word_left()
+    assert b.text() == "foo"
+    assert b.caret().1 == 3
+    assert b.undo()
+    assert b.text() == "foo   "
+    assert b.redo()
+    assert b.text() == "foo"
+    // Forward deletion mirrors the staging.
+    b.set_caret(0, 0, false)
+    assert b.delete_word_right()
+    assert b.text() == ""
+    assert !b.delete_word_right()
+    assert !b.delete_word_left()
+    let c: Buffer = Buffer.from_text("foo   bar")
+    c.set_caret(0, 3, false)
+    assert c.delete_word_right()
+    assert c.text() == "foobar"
+    assert c.caret().1 == 3
+    // Selection deletes exactly the selection, either direction.
+    c.set_caret(0, 1, false)
+    c.set_caret(0, 4, true)
+    assert c.delete_word_left()
+    assert c.text() == "far"
+    assert c.caret().1 == 1
+    // Nothing to delete records no undo and does not dirty.
+    let d: Buffer = Buffer.from_text("x")
+    assert !d.delete_word_left()
+    assert !d.dirty()
+    assert !d.undo()
+    d.set_caret(0, 1, false)
+    assert !d.delete_word_right()
+    assert !d.dirty()
+    assert !d.undo()
+}
+
+test "buffer: delete word newline bound, BOM, unicode words" {
+    // Indentation + one newline go together; the blank line and
+    // previous trailing spaces above survive.
+    let b: Buffer = Buffer.from_text("foo  \n\n    bar")
+    b.set_caret(2, 4, false)
+    assert b.delete_word_left()
+    assert b.text() == "foo  \nbar"
+    assert b.caret().0 == 1 && b.caret().1 == 0
+    // Forward: trailing spaces + one newline, next indent stays.
+    let c: Buffer = Buffer.from_text("foo  \n    bar")
+    c.set_caret(0, 3, false)
+    assert c.delete_word_right()
+    assert c.text() == "foo    bar"
+    assert c.caret().0 == 0 && c.caret().1 == 3
+    // The BOM is never word-deleted, from either side.
+    let bom: Buffer = Buffer.from_text("\u{feff}foo bar")
+    bom.set_caret(0, 6, false)
+    assert bom.delete_word_left()
+    assert bom.text() == "\u{feff} bar"
+    bom.set_caret(0, 3, false)
+    assert !bom.delete_word_left()
+    assert bom.text() == "\u{feff} bar"
+    bom.set_caret(0, 0, false)
+    assert bom.delete_word_right()
+    assert bom.text() == "\u{feff}bar"
+    // A word/punctuation run directly after the BOM deletes
+    // from before the BOM too (the BOM is not the whole run).
+    let bom3: Buffer = Buffer.from_text("\u{feff}foo bar")
+    bom3.set_caret(0, 0, false)
+    assert bom3.delete_word_right()
+    assert bom3.text() == "\u{feff} bar"
+    let bom4: Buffer = Buffer.from_text("\u{feff}.foo")
+    bom4.set_caret(0, 0, false)
+    assert bom4.delete_word_right()
+    assert bom4.text() == "\u{feff}foo"
+    let bom5: Buffer = Buffer.from_text("\u{feff}")
+    bom5.set_caret(0, 0, false)
+    assert !bom5.delete_word_right()
+    assert bom5.text() == "\u{feff}"
+    // Word motion steps over the BOM to the first word.
+    let bom2: Buffer = Buffer.from_text("\u{feff}foo")
+    assert bom2.move_word_right(false)
+    assert bom2.caret().1 == 6
+    assert bom2.move_word_left(false)
+    assert bom2.caret().1 == 3
+    // Non-ASCII letters are word chars, never split: café is
+    // one word (é = 2 bytes, so the word ends at byte 5).
+    let u: Buffer = Buffer.from_text("café noir")
+    assert u.move_word_right(false)
+    assert u.caret().1 == 5
+    assert u.move_word_left(false)
+    assert u.caret().1 == 0
+    u.set_caret(0, 5, false)
+    assert u.delete_word_left()
+    assert u.text() == " noir"
+    assert u.caret().1 == 0
 }
 
 test "buffer: undo redo chain and redo invalidation" {
