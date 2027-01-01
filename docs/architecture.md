@@ -58,14 +58,17 @@ API is shaped so the shell could swap renderers.
   workspace search core (`search.blood` — wired into the
   shell's find-in-files panel), fuzzy match, syntax
   lexer (spans), unified-diff generation + patch apply/reject, path-traversal
-  guard, agent config parsing, OpenAI-compatible request building + response
+  guard, agent config parsing, settings file parse/render (editor font
+  size persistence), OpenAI-compatible request building + response
   parsing, branding constants.
 - `app/` — package `vein`, entry `vein.main`. Native `ui` shell: window,
   file tree, tabs, editor surface, command palette, find-in-file bar,
   agent panel, run panel, git panel. All host effects live here: fs
   read/write (guarded to the workspace — Vein's own file access only),
   process execution (user-entered or explicitly approved only; **not**
-  confined, see Security model), env/config for the agent key.
+  confined, see Security model), env/config for the agent key, and the
+  settings file (editor font size; separate from the agent config,
+  symlinked settings file/`vein` directory refused, atomic writes).
 - `site/` — static showcase site (no framework), on GitHub Pages
   (https://californiaalmonds.github.io/vein-code/). Domain purchase
   was skipped (not free); the brand is **vein.code** (`.code` is not a
