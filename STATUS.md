@@ -43,8 +43,9 @@ palette), select line(s) (command palette), the scrolling
 palette/quick-open window, and run-panel
 command-history recall (plain Up/Down) are on `main` but
 unreleased for the next prerelease; jump to matching bracket
-(`Ctrl/Cmd+Shift+\`, also in the command palette) and the
-267-test count below are likewise unreleased, and the
+(`Ctrl/Cmd+Shift+\`, also in the command palette), transform
+to uppercase/lowercase/title case (command palette), and the
+272-test count below are likewise unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
 
@@ -87,6 +88,20 @@ What exists:
   selections normalize anchor-first, a BOM at byte 0 is
   never included, and selecting records no undo step and
   does not dirty the buffer),
+  transform case (uppercase/lowercase/title case over the
+  selection exactly as selected, or the word at the caret
+  when nothing is selected — an internal apostrophe joins
+  the word, no word at the caret is a clean no-op; ASCII
+  letters only, non-ASCII passes through unchanged and
+  counts as its word's letter for title case, so `ÉLAN`
+  titles to `Élan`, and non-ASCII punctuation likewise
+  counts as a word character, so curly quotes/em dashes
+  do not start a title word; title words are letter/digit/underscore/
+  non-ASCII runs plus a flanked apostrophe, so `don't` ->
+  `Don't` and `hello_world` -> `Hello_world`; a BOM at
+  byte 0 is never altered or included, already-in-case is a
+  clean no-op with no undo step or dirtying, caret/selection
+  preserved exactly, one undo step per change),
   toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
@@ -122,12 +137,19 @@ What exists:
   behind the same guard, collapses the selection onto the
   matching bracket, and is navigation only — no dirtying,
   no undo step, and a clean status-note no-op when there
-  is no matching bracket here;
+  is no matching bracket here; transform to
+  uppercase/lowercase/title case is palette-only (no
+  keyboard chord, like VS Code) behind the same guard,
+  acting on the selection or the word at the caret, with a
+  status-note no-op when there is nothing to transform;
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
-  the real result index), PageUp/PageDown jump one window and
+  the real result index) and lists every command on an empty
+  query (32 today — the result limit is the command count,
+  so no command is dropped past a fixed cap; quick-open
+  files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
   Home/End navigate the list instead of moving the query
   field's text caret, as in VS Code — and the hint line shows
@@ -154,7 +176,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **267 tests pass in this tree** (166 core + 101 app, headless;
+- **272 tests pass in this tree** (170 core + 102 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
