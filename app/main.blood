@@ -123,15 +123,27 @@ pub struct State {
     wheel_acc: f32 = 0.0
     // Editor font size in points (Ctrl/Cmd+= / - / 0, or the
     // Zoom palette commands). Editor surface only — chrome,
-    // palette and panels keep their sizes. In-memory only for
-    // now: it resets to 13pt on restart until a settings file
-    // lands (themes/settings UI on the roadmap). Line height
-    // is always font + 5pt (13 -> 18, the original geometry),
-    // and every editor geometry consumer (draw window, click
-    // mapping, wheel, visible-line count) derives from it via
+    // palette and panels keep their sizes. Persisted across
+    // restarts in the settings file (host.load_settings_font /
+    // save_settings_font, separate from the agent config that
+    // holds the API key): main() loads it at startup via
+    // load_persisted_settings, and apply_zoom saves it whenever
+    // the size actually changes. Bounds/default live in
+    // vein.core (EDITOR_FONT_*). Line height is always
+    // font + 5pt (13 -> 18, the original geometry), and every
+    // editor geometry consumer (draw window, click mapping,
+    // wheel, visible-line count) derives from it via
     // editor_line_h (the visible-line count is estimated from
     // the default window until the first measured rect).
-    editor_font_pt: u64 = 13
+    editor_font_pt: u64 = vein.core.EDITOR_FONT_DEFAULT
+    // Whether apply_zoom may write the settings file. Only
+    // main() turns this on (load_persisted_settings, after the
+    // startup load): a directly-constructed State — every test
+    // that zooms through handle — defaults to false, so tests
+    // can never write to the real user config directory. A
+    // test that wants persistence opts in explicitly with the
+    // config env vars pointed at a temp directory.
+    settings_persist: bool = false
     // Last editor rect height seen (note_rect), so a zoom can
     // recompute visible_lines for the new line height at once
     // instead of waiting for the next key/click/wheel. 0 =
@@ -317,21 +329,26 @@ priv fn ensure_visible(mut s: State) {
     }
 }
 
-/// Editor font bounds/default (points). 13 is the original
-/// fixed size; the range keeps the gutter and a usable number
-/// of lines on screen at both ends.
-priv const EDITOR_FONT_DEFAULT: u64 = 13
-priv const EDITOR_FONT_MIN: u64 = 9
-priv const EDITOR_FONT_MAX: u64 = 24
-
-/// The editor font size, defensively clamped: state is only
-/// ever set through apply_zoom, but a directly-constructed
-/// state (tests, future settings load) must not be able to
-/// hand the renderer a 0pt or 400pt font.
+/// The editor font size, defensively clamped to
+/// vein.core.EDITOR_FONT_MIN..MAX (the bounds/default live in
+/// core/settings.blood, shared with the settings parser):
+/// state is only ever set through apply_zoom or the startup
+/// settings load, but a directly-constructed state (tests)
+/// must not be able to hand the renderer a 0pt or 400pt font.
 priv fn editor_font_pt(s: State) -> u64 {
-    if s.editor_font_pt < EDITOR_FONT_MIN { EDITOR_FONT_MIN }
-    else if s.editor_font_pt > EDITOR_FONT_MAX { EDITOR_FONT_MAX }
-    else { s.editor_font_pt }
+    vein.core.clamp_editor_font_pt(s.editor_font_pt)
+}
+
+/// Startup settings load, called by main() before ui.run:
+/// adopt the persisted editor font size (13pt default on any
+/// failure — see host.load_settings_font) and enable
+/// persistence for later zooms. This is the only place
+/// settings_persist is turned on; see the State field.
+priv fn load_persisted_settings(mut s: State)
+    needs { std.sys.Env, std.sys.Fs }
+{
+    s.editor_font_pt = load_settings_font()
+    s.settings_persist = true
 }
 
 /// Editor line height in points: font + 5 (13pt -> 18pt, the
@@ -376,26 +393,48 @@ priv fn editor_chrome_h(s: State) -> f32 {
 }
 
 /// Zoom the editor font by `delta` points (0 = reset to the
-/// default), clamped to EDITOR_FONT_MIN..MAX. View-only: it
-/// never edits, dirties, or disarms an armed sensitive-context
-/// confirm, and it works with no file open. There is no
-/// overlay/bar/confirm guard, unlike the line ops: zooming
-/// cannot change text, and VS Code zooms from anywhere (the
-/// palette path closes the palette first anyway; while help
-/// is open no global chord is registered, so the editor
-/// behind it cannot be zoomed until it closes). At a bound
-/// the status says so instead of silently doing nothing.
-priv fn apply_zoom(mut s: State, delta: i64) {
+/// default), clamped to vein.core.EDITOR_FONT_MIN..MAX.
+/// View-only: it never edits, dirties, or disarms an armed
+/// sensitive-context confirm, and it works with no file open.
+/// There is no overlay/bar/confirm guard, unlike the line
+/// ops: zooming cannot change text, and VS Code zooms from
+/// anywhere (the palette path closes the palette first
+/// anyway; while help is open no global chord is registered,
+/// so the editor behind it cannot be zoomed until it closes).
+/// At a bound the status says so instead of silently doing
+/// nothing.
+///
+/// Persistence: when the size actually changes (not an
+/// at-bound or already-at-default no-change) and
+/// settings_persist is on (main() only — see the State
+/// field), the new size is saved to the settings file via
+/// host.save_settings_font. `needs` is available here because
+/// apply_zoom is reached only from handle_msg, which already
+/// declares the host services (the ui.run callback forwards
+/// through an inline closure — see the file header), so no
+/// extra capability plumbing is needed. A failed save is
+/// silent: the zoom still applies in memory and the status
+/// line is unchanged.
+priv fn apply_zoom(mut s: State, delta: i64)
+    needs { std.sys.Env, std.sys.Fs }
+{
     let cur = editor_font_pt(s)
     let next = if delta == 0 {
-        EDITOR_FONT_DEFAULT
+        vein.core.EDITOR_FONT_DEFAULT
     } else if delta > 0 {
-        if cur >= EDITOR_FONT_MAX { EDITOR_FONT_MAX } else { cur + 1 }
+        if cur >= vein.core.EDITOR_FONT_MAX {
+            vein.core.EDITOR_FONT_MAX
+        } else { cur + 1 }
     } else {
-        if cur <= EDITOR_FONT_MIN { EDITOR_FONT_MIN } else { cur - 1 }
+        if cur <= vein.core.EDITOR_FONT_MIN {
+            vein.core.EDITOR_FONT_MIN
+        } else { cur - 1 }
     }
     let old_line_h = editor_line_h(s)
     s.editor_font_pt = next
+    if next != cur && s.settings_persist {
+        let _saved = save_settings_font(next)
+    }
     // Recompute the visible-line count for the new line
     // height, then keep the caret on screen (zooming in
     // fits fewer lines). From the last rect seen when there
@@ -421,9 +460,11 @@ priv fn apply_zoom(mut s: State, delta: i64) {
     // does not become extra lines at the new size.
     s.wheel_acc = s.wheel_acc * editor_line_h(s) / old_line_h
     ensure_visible(mut s)
-    s.status = if delta > 0 && next == EDITOR_FONT_MAX && cur == EDITOR_FONT_MAX {
+    s.status = if delta > 0 && next == vein.core.EDITOR_FONT_MAX
+        && cur == vein.core.EDITOR_FONT_MAX {
         "Editor font: ${next}pt (maximum)"
-    } else if delta < 0 && next == EDITOR_FONT_MIN && cur == EDITOR_FONT_MIN {
+    } else if delta < 0 && next == vein.core.EDITOR_FONT_MIN
+        && cur == vein.core.EDITOR_FONT_MIN {
         "Editor font: ${next}pt (minimum)"
     } else {
         "Editor font: ${next}pt"
@@ -4332,7 +4373,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+`        toggle run panel",
                 "Cmd/Ctrl+L        toggle agent panel",
                 "Cmd/Ctrl+A/Z/Y    select all / undo / redo",
-                "Cmd/Ctrl+= / - / 0  editor font zoom in/out/reset",
+                "Cmd/Ctrl+= / - / 0  editor font zoom in/out/reset (saved)",
                 "Cmd/Ctrl+? / F1   this help",
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
@@ -4394,6 +4435,10 @@ pub fn main() -> u8 {
             i += 1
         }
         let state = State { root: root.clone(), workspace_input: root.clone() }
+        // Persisted editor font size (settings file, separate
+        // from the agent config); enables save-on-zoom. Loaded
+        // before ui.run so the first frame already uses it.
+        load_persisted_settings(mut state)
         refresh_tree(mut state)
         // No refresh_git here: git never runs on startup/workspace
         // open. The GIT panel is the explicit trust opt-in.

@@ -468,6 +468,441 @@ test "host: parse_config handles comments, quotes, unknown keys" {
     assert !vein.core.config_ready(vein.core.parse_config(""))
 }
 
+test "host: settings font save/load round-trip, merge, agent config untouched" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            // All three candidates pointed at the temp dir, so
+            // the real user config directory is never touched
+            // on any platform (APPDATA matters on Windows).
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // Nothing on disk yet: default, then save creates
+            // $XDG_CONFIG_HOME/vein/settings (dirs included).
+            assert load_settings_font() == 13
+            assert save_settings_font(16)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "editor_font_pt = 16\n"
+            assert load_settings_font() == 16
+            // Later candidates were not created (no split state).
+            assert !(std.sys.Fs.exists("$temp/home/.config/vein/settings")
+                ?? false)
+            assert !(std.sys.Fs.exists("$temp/appdata/vein/settings")
+                ?? false)
+            // A fresh settings file is owner-only on POSIX
+            // (0600 masked by umask: group/other always zero).
+            if std.path.host_flavor() != std.path.PathFlavor.Windows {
+                let mode = try {
+                    std.sys.Fs.lstat("$temp/xdg/vein/settings")?.mode
+                } catch { _ => 0u16 }
+                assert (mode / 8) % 8 == 0 && mode % 8 == 0
+                assert (mode / 64) % 8 >= 6
+            }
+
+            // Saving merges into existing text: unknown keys
+            // and comments survive, the font line is replaced.
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/settings",
+                "# mine\ntheme = dark\neditor_font_pt = 16\nfuture = x\n",
+            ) ?? ()
+            // The agent config next to it (holds the API key)
+            // is a separate file and is never touched.
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/config", "api_key = file-key\n") ?? ()
+            assert save_settings_font(18)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "# mine\ntheme = dark\neditor_font_pt = 18\nfuture = x\n"
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/config") ?? "")
+                == "api_key = file-key\n"
+            assert load_settings_font() == 18
+
+            // Out-of-range saves clamp instead of writing junk.
+            assert save_settings_font(400)
+            assert load_settings_font() == 24
+            assert save_settings_font(0)
+            assert load_settings_font() == 9
+
+            // A garbage file loads as the default; saving
+            // replaces the invalid font line in place and
+            // preserves the other lines.
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/settings",
+                "garbage line\neditor_font_pt = nope\n",
+            ) ?? ()
+            assert load_settings_font() == 13
+            assert save_settings_font(15)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "garbage line\neditor_font_pt = 15\n"
+        }
+
+        t.close()?
+    }
+}
+
+test "host: settings candidate order, save back to loaded file" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        // Settings exist at HOME and APPDATA, not at XDG.
+        std.sys.Fs.make_dir_all("$temp/home/.config/vein") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/home/.config/vein/settings",
+            "# home\neditor_font_pt = 20\n",
+        ) ?? ()
+        std.sys.Fs.make_dir_all("$temp/appdata/vein") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/appdata/vein/settings", "editor_font_pt = 22\n") ?? ()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // HOME wins over APPDATA; saving writes back to
+            // the HOME file it loaded from, not to the earlier
+            // XDG candidate (no split state).
+            assert load_settings_font() == 20
+            assert save_settings_font(21)
+            assert (std.sys.Fs.read_text(
+                "$temp/home/.config/vein/settings") ?? "")
+                == "# home\neditor_font_pt = 21\n"
+            assert !(std.sys.Fs.exists("$temp/xdg/vein/settings")
+                ?? false)
+            assert (std.sys.Fs.read_text("$temp/appdata/vein/settings")
+                ?? "") == "editor_font_pt = 22\n"
+
+            // Once an XDG file exists it wins over HOME for
+            // both load and save.
+            std.sys.Fs.make_dir_all("$temp/xdg/vein") ?? ()
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/settings", "editor_font_pt = 14\n") ?? ()
+            assert load_settings_font() == 14
+            assert save_settings_font(15)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "editor_font_pt = 15\n"
+            assert load_settings_font() == 15
+
+            // A readable XDG file with no valid font line
+            // still wins (default, not the HOME value), and
+            // saving merges into it.
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/settings", "# no font here\n") ?? ()
+            assert load_settings_font() == 13
+            assert save_settings_font(17)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "# no font here\neditor_font_pt = 17\n"
+            assert (std.sys.Fs.read_text(
+                "$temp/home/.config/vein/settings") ?? "")
+                == "# home\neditor_font_pt = 21\n"
+        }
+
+        // A readable live file whose write fails must NOT
+        // fall through to a later candidate (that file would
+        // never be read — split state). POSIX-only, and
+        // skipped as root (a read-only directory does not
+        // block root): a read-only vein directory blocks the
+        // atomic write for an ordinary user.
+        let (id_code, id_out) = run_command(temp, "id -u")
+        if std.path.host_flavor() != std.path.PathFlavor.Windows
+            && id_code == 0 && id_out.trim() != "0" {
+            let (chmod_code, _) = run_command(
+                temp, "chmod 555 $temp/xdg/vein")
+            assert chmod_code == 0
+            provide { std.sys.Env.Test, std.sys.SystemFs } {
+                std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+                std.sys.Env.Test.set("HOME", "$temp/home9")
+                std.sys.Env.Test.set("APPDATA", "")
+                assert load_settings_font() == 17
+                assert !save_settings_font(18)
+                assert !(std.sys.Fs.exists(
+                    "$temp/home9/.config/vein/settings") ?? false)
+                assert load_settings_font() == 17
+            }
+            let (restore_code, _) = run_command(
+                temp, "chmod 755 $temp/xdg/vein")
+            assert restore_code == 0
+        }
+
+        t.close()?
+    }
+}
+
+test "host: settings save fallback, APPDATA, oversize skipped" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        // XDG candidate blocked: a regular file where the vein
+        // directory would go. HOME exists but has no .config.
+        std.sys.Fs.make_dir_all("$temp/xdg") ?? ()
+        std.sys.Fs.write_atomic("$temp/xdg/vein", "not a dir") ?? ()
+        std.sys.Fs.make_dir_all("$temp/home") ?? ()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // Save falls through to HOME, creating .config and
+            // vein (two levels), and load reads it back.
+            assert load_settings_font() == 13
+            assert save_settings_font(16)
+            assert (std.sys.Fs.read_text(
+                "$temp/home/.config/vein/settings") ?? "")
+                == "editor_font_pt = 16\n"
+            assert load_settings_font() == 16
+            assert (std.sys.Fs.read_text("$temp/xdg/vein") ?? "")
+                == "not a dir"
+        }
+
+        // APPDATA-only (XDG/HOME empty): the Windows candidate
+        // is created and read back the same way.
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+            std.sys.Env.Test.set("HOME", "")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata2")
+            assert save_settings_font(19)
+            assert (std.sys.Fs.read_text("$temp/appdata2/vein/settings")
+                ?? "") == "editor_font_pt = 19\n"
+            assert load_settings_font() == 19
+        }
+
+        // A candidate whose parent chain is missing deeper
+        // than the two levels Vein creates is skipped, not
+        // created wholesale.
+        std.sys.Fs.make_dir_all("$temp/home5") ?? ()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set(
+                "XDG_CONFIG_HOME", "$temp/nope/deeper/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home5")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert save_settings_font(14)
+            assert !(std.sys.Fs.exists("$temp/nope") ?? false)
+            assert load_settings_font() == 14
+        }
+
+        // An oversize settings file is skipped (not parsed,
+        // not overwritten): the HOME file is the live one.
+        std.sys.Fs.make_dir_all("$temp/xdg3/vein") ?? ()
+        let big = "editor_font_pt = 20\n"
+        while big.len() <= 65536 {
+            big.push("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n")
+        }
+        std.sys.Fs.write_atomic("$temp/xdg3/vein/settings", big) ?? ()
+        std.sys.Fs.make_dir_all("$temp/home3/.config/vein") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/home3/.config/vein/settings",
+            "editor_font_pt = 22\n",
+        ) ?? ()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg3")
+            std.sys.Env.Test.set("HOME", "$temp/home3")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert load_settings_font() == 22
+            assert save_settings_font(23)
+            assert load_settings_font() == 23
+            let oversize = std.sys.Fs.read_text("$temp/xdg3/vein/settings")
+                ?? ""
+            assert oversize.len() > 65536
+            assert oversize.starts_with("editor_font_pt = 20\n")
+        }
+
+        // Invalid UTF-8 at the XDG candidate is skipped like
+        // oversize: HOME is live, the bad file is untouched.
+        // POSIX-only fixture (shell printf; cmd.exe has no
+        // printf and passes single quotes literally), guarded
+        // so the scenarios after it still run on Windows.
+        if std.path.host_flavor() != std.path.PathFlavor.Windows {
+            std.sys.Fs.make_dir_all("$temp/xdg4/vein") ?? ()
+            let (printf_code, _) = run_command(
+                "$temp/xdg4/vein",
+                "printf 'editor_font_pt = 20\\n\\377\\376x' > settings")
+            assert printf_code == 0
+            std.sys.Fs.make_dir_all("$temp/home4/.config/vein") ?? ()
+            std.sys.Fs.write_atomic(
+                "$temp/home4/.config/vein/settings",
+                "editor_font_pt = 22\n",
+            ) ?? ()
+            provide { std.sys.Env.Test, std.sys.SystemFs } {
+                std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg4")
+                std.sys.Env.Test.set("HOME", "$temp/home4")
+                std.sys.Env.Test.set("APPDATA", "")
+                assert load_settings_font() == 22
+                assert save_settings_font(23)
+                assert load_settings_font() == 23
+                let bad_len = try {
+                    std.sys.Fs.lstat("$temp/xdg4/vein/settings")?.len
+                } catch { _ => 0u64 }
+                assert bad_len == 23
+            }
+        }
+
+        // Relative or whitespace-only env bases are ignored
+        // entirely: no candidate, default load, failed save,
+        // and nothing created relative to the cwd. All-empty
+        // env behaves the same.
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative-xdg")
+            std.sys.Env.Test.set("HOME", " ")
+            std.sys.Env.Test.set("APPDATA", ".")
+            assert load_settings_font() == 13
+            assert !save_settings_font(16)
+            // The other platform's absolute form is relative
+            // here and refused too (drive path on POSIX,
+            // POSIX-rooted path on Windows).
+            if std.path.host_flavor() == std.path.PathFlavor.Windows {
+                std.sys.Env.Test.set("XDG_CONFIG_HOME", "/planted-xdg")
+                std.sys.Env.Test.set("HOME", "/planted-home")
+            } else {
+                std.sys.Env.Test.set("XDG_CONFIG_HOME", "C:/planted-xdg")
+                std.sys.Env.Test.set("HOME", "\\planted-home")
+            }
+            std.sys.Env.Test.set("APPDATA", "")
+            assert load_settings_font() == 13
+            assert !save_settings_font(16)
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+            std.sys.Env.Test.set("HOME", "")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert load_settings_font() == 13
+            assert !save_settings_font(16)
+        }
+
+        // A symlinked ancestor (~/.config -> dotfiles dir) is
+        // allowed: only the vein component itself must be
+        // real. Load reads through it, save writes back there.
+        std.sys.Fs.make_dir_all("$temp/dotfiles/vein") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/dotfiles/vein/settings", "editor_font_pt = 18\n") ?? ()
+        std.sys.Fs.make_dir_all("$temp/home6") ?? ()
+        assert hosttest_link(
+            "$temp/home6", "$temp/dotfiles", ".config", true)
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/no-xdg6")
+            std.sys.Env.Test.set("HOME", "$temp/home6")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert load_settings_font() == 18
+            assert save_settings_font(19)
+            assert (std.sys.Fs.read_text(
+                "$temp/dotfiles/vein/settings") ?? "")
+                == "editor_font_pt = 19\n"
+            assert !(std.sys.Fs.exists("$temp/no-xdg6/vein/settings")
+                ?? false)
+        }
+
+        // Duplicate candidates (XDG == ~/.config) are harmless:
+        // one file, saved and loaded normally.
+        std.sys.Fs.make_dir_all("$temp/home7") ?? ()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set(
+                "XDG_CONFIG_HOME", "$temp/home7/.config")
+            std.sys.Env.Test.set("HOME", "$temp/home7")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert save_settings_font(15)
+            assert load_settings_font() == 15
+            assert (std.sys.Fs.read_text(
+                "$temp/home7/.config/vein/settings") ?? "")
+                == "editor_font_pt = 15\n"
+        }
+
+        t.close()?
+    }
+}
+
+test "host: settings symlinked file and vein dir are never followed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+
+        // Symlinked settings file at the XDG candidate,
+        // pointing outside the config directory.
+        std.sys.Fs.make_dir_all("$temp/xdg/vein") ?? ()
+        std.sys.Fs.make_dir_all("$temp/outside") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/outside/target-settings", "editor_font_pt = 20\n") ?? ()
+        assert hosttest_link(
+            "$temp/xdg/vein", "$temp/outside/target-settings",
+            "settings", false)
+        std.sys.Fs.make_dir_all("$temp/home") ?? ()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // Load skips the symlink (default, not 20); save
+            // does not write through it — the HOME candidate
+            // becomes the live file instead.
+            assert load_settings_font() == 13
+            assert save_settings_font(16)
+            assert (std.sys.Fs.read_text("$temp/outside/target-settings")
+                ?? "") == "editor_font_pt = 20\n"
+            assert load_settings_font() == 16
+        }
+
+        // Symlinked vein directory at the XDG candidate
+        // (junction on Windows), settings file inside target.
+        std.sys.Fs.make_dir_all("$temp/xdg2") ?? ()
+        std.sys.Fs.make_dir_all("$temp/outside2") ?? ()
+        std.sys.Fs.write_atomic(
+            "$temp/outside2/settings", "editor_font_pt = 21\n") ?? ()
+        assert hosttest_link("$temp/xdg2", "$temp/outside2", "vein", true)
+        std.sys.Fs.make_dir_all("$temp/home2") ?? ()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg2")
+            std.sys.Env.Test.set("HOME", "$temp/home2")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            assert load_settings_font() == 13
+            assert save_settings_font(17)
+            assert (std.sys.Fs.read_text("$temp/outside2/settings") ?? "")
+                == "editor_font_pt = 21\n"
+            assert load_settings_font() == 17
+        }
+
+        // Dangling symlink at the settings path: load skips
+        // it, save writes the HOME candidate and does not
+        // create the link target.
+        std.sys.Fs.make_dir_all("$temp/xdg3/vein") ?? ()
+        assert hosttest_link(
+            "$temp/xdg3/vein", "$temp/outside3/settings",
+            "settings", false)
+        std.sys.Fs.make_dir_all("$temp/home3") ?? ()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg3")
+            std.sys.Env.Test.set("HOME", "$temp/home3")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert load_settings_font() == 13
+            assert save_settings_font(16)
+            assert !(std.sys.Fs.exists("$temp/outside3/settings")
+                ?? false)
+            assert load_settings_font() == 16
+        }
+
+        // A directory standing at the settings path is
+        // likewise skipped and left alone.
+        std.sys.Fs.make_dir_all("$temp/xdg4/vein/settings") ?? ()
+        std.sys.Fs.make_dir_all("$temp/home4") ?? ()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg4")
+            std.sys.Env.Test.set("HOME", "$temp/home4")
+            std.sys.Env.Test.set("APPDATA", "")
+            assert load_settings_font() == 13
+            assert save_settings_font(17)
+            assert load_settings_font() == 17
+            let kind = try {
+                std.sys.Fs.lstat("$temp/xdg4/vein/settings")?.kind
+            } catch { _ => std.sys.FileKind.File }
+            assert kind == std.sys.FileKind.Dir
+        }
+
+        t.close()?
+    }
+}
+
 test "host: agent_ask unconfigured fails cleanly without network" {
     provide { std.sys.Host } {
         let empty = vein.core.AgentConfig {}

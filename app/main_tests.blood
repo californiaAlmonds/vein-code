@@ -4158,3 +4158,93 @@ test "main: zoom geometry click, wheel, visible lines follow line height" {
         assert s4.visible_lines == 16
     }
 }
+
+test "main: zoom persists only when enabled and changed, startup load applies" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-main-")?
+        let temp = t.path()
+
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            // Config candidates all point into the temp dir:
+            // this test must never write the real user config.
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // A directly-constructed State (every other zoom
+            // test) has persistence off: zooming through
+            // handle writes nothing anywhere.
+            let s = State { root: ".", workspace_input: "." }
+            assert !s.settings_persist
+            let c0 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ZoomIn, move c0)
+            assert s.editor_font_pt == 14
+            assert !(std.sys.Fs.exists("$temp/xdg/vein/settings")
+                ?? false)
+
+            // Startup load (what main() calls before ui.run):
+            // no settings file yet, so the default applies and
+            // persistence turns on.
+            let s2 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s2)
+            assert s2.editor_font_pt == 13
+            assert s2.settings_persist
+
+            // A changed size is saved; the file round-trips.
+            let c1 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomIn, move c1)
+            assert s2.editor_font_pt == 14
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings")
+                ?? "") == "editor_font_pt = 14\n"
+            assert load_settings_font() == 14
+
+            // Reset saves the default back.
+            let c2 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomReset, move c2)
+            assert s2.editor_font_pt == 13
+            assert load_settings_font() == 13
+
+            // No-change zooms do not rewrite the file: plant a
+            // sentinel, then reset at the default and zoom in
+            // at the maximum; the sentinel must survive both.
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/settings",
+                "# sentinel\neditor_font_pt = 13\n",
+            ) ?? ()
+            let c3 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomReset, move c3)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings")
+                ?? "") == "# sentinel\neditor_font_pt = 13\n"
+            s2.editor_font_pt = 24
+            let c4 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomIn, move c4)
+            assert s2.editor_font_pt == 24
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings")
+                ?? "") == "# sentinel\neditor_font_pt = 13\n"
+            // Zooming out at the minimum is also a no-change:
+            // the sentinel survives it too.
+            s2.editor_font_pt = 9
+            let c4b = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomOut, move c4b)
+            assert s2.editor_font_pt == 9
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings")
+                ?? "") == "# sentinel\neditor_font_pt = 13\n"
+            s2.editor_font_pt = 24
+            // Zooming out from the maximum does save (and the
+            // sentinel comment is preserved by the merge).
+            let c5 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomOut, move c5)
+            assert s2.editor_font_pt == 23
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings")
+                ?? "") == "# sentinel\neditor_font_pt = 23\n"
+
+            // A fresh startup load adopts the persisted size.
+            let s3 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s3)
+            assert s3.editor_font_pt == 23
+            assert s3.settings_persist
+        }
+
+        t.close()?
+    }
+}
