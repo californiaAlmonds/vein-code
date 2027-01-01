@@ -53,8 +53,11 @@ light/dark theme toggle (Toggle theme in the command
 palette, persisted as `theme = light|dark` in the same
 settings file), the line-numbers toggle (Toggle line
 numbers in the command palette, on by default, persisted
-as `line_numbers = on|off` in the same settings file), and
-the 293-test count below are likewise
+as `line_numbers = on|off` in the same settings file),
+auto-closing brackets/quotes (Toggle auto-closing brackets
+in the command palette, on by default, persisted as
+`auto_close = on|off` in the same settings file), and
+the 299-test count below are likewise
 unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
@@ -115,7 +118,20 @@ What exists:
   toggle line comment (token by file type:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
-  with no line comment are a clean no-op).
+  with no line comment are a clean no-op),
+  auto-closing brackets/quotes (typed `(`/`[`/`{` and
+  quotes insert the pair with the caret between the halves;
+  a typed closer/quote overtypes the same character after
+  the caret with no text change or undo step; an
+  opener/quote typed over a selection wraps it and keeps
+  it selected; Backspace between a matching pair deletes
+  both halves, including a pre-existing pair; a quote
+  pairs only between non-word neighbours (a non-ASCII
+  neighbour counts as a word neighbour), so `don't`
+  keeps its apostrophe and a closing quote after a word
+  stays single; angle brackets never pair; a BOM at byte
+  0 is never wrapped or displaced; one undo step per pair
+  insert/wrap/pair-delete).
 - **Native shell** (`app/`): window, file tree, tabs, editor surface
   (Vein owns its buffer — Blood 0.0.23's editor widget cannot expose
   edited text to the app), command palette, find-in-file,
@@ -197,13 +213,27 @@ What exists:
   empty gutter; click mapping derives from the same gutter
   width, so columns follow at every zoom size), and
   persists as `line_numbers = on|off` in the same settings
-  file under the same merge/symlink rules;
+  file under the same merge/symlink rules; auto-closing
+  brackets/quotes (on by default; Toggle auto-closing
+  brackets in the command palette) pairs typed openers and
+  quotes as described under Core logic, with quotes
+  additionally off in prose files (.txt/.text/.log) where
+  a typed quote is punctuation (pair-backspace between
+  quotes is likewise plain backspace there, while bracket
+  pairs still delete both halves), brackets pairing
+  everywhere, and no string/comment awareness or
+  Enter-expansion between `{}` yet; the toggle is
+  typing-behaviour only (never edits or disarms an armed
+  confirm by itself, and an overtype step does not disarm
+  either — only an actual text change does) and persists
+  as `auto_close = on|off` in the same settings file under
+  the same merge/symlink rules;
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (37 today — the result limit is the command count,
+  query (38 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -232,7 +262,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **293 tests pass in this tree** (180 core + 113 app, headless;
+- **299 tests pass in this tree** (184 core + 115 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

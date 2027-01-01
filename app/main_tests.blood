@@ -3741,15 +3741,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        // All 37 commands are listed on an empty query,
-        // transform, zoom, theme and line-numbers commands
-        // and Quit included — none dropped past a fixed cap.
-        assert results.len() == 37
+        // All 38 commands are listed on an empty query,
+        // transform, zoom, theme, line-numbers and
+        // auto-closing commands and Quit included — none
+        // dropped past a fixed cap.
+        assert results.len() == 38
         assert results[24] == "Transform to Uppercase"
         assert results[31] == "Zoom In"
         assert results[34] == "Toggle theme"
         assert results[35] == "Toggle line numbers"
-        assert results[36] == "Quit Vein"
+        assert results[36] == "Toggle auto-closing brackets"
+        assert results[37] == "Quit Vein"
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3766,20 +3768,20 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert s.palette_top <= s.palette_sel
             && s.palette_sel < s.palette_top + PALETTE_WINDOW
         // Down clamps at the last result; the window ends flush.
-        for i in 0..16 {
+        for i in 0..17 {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 36 && s.palette_top == 23
+        assert s.palette_sel == 37 && s.palette_top == 24
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 22 && s.palette_top == 22
+        assert s.palette_sel == 23 && s.palette_top == 23
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 8 && s.palette_top == 8
+        assert s.palette_sel == 9 && s.palette_top == 9
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3797,17 +3799,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 36 && s.palette_top == 23
+        assert s.palette_sel == 37 && s.palette_top == 24
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 36 && s.palette_top == 23
+        assert s.palette_sel == 37 && s.palette_top == 24
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 36 && s.palette_top == 23
+        assert s.palette_sel == 37 && s.palette_top == 24
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3858,7 +3860,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 36 && s.palette_top == 23
+        assert s.palette_sel == 37 && s.palette_top == 24
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
@@ -4496,5 +4498,179 @@ test "main: line numbers off collapses gutter, click origin follows" {
         let s2 = State { root: ".", workspace_input: "." }
         s2.line_numbers = false
         maintest_render(s2)
+    }
+}
+
+test "main: toggle auto-closing brackets flips, persists only when enabled" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-autoclose-")?
+        let temp = t.path()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // Default is on; the palette lists the command.
+            let s = State { root: ".", workspace_input: "." }
+            assert s.auto_close
+            let listed = false
+            for name in palette_commands_list() {
+                if name == "Toggle auto-closing brackets" {
+                    listed = true
+                }
+            }
+            assert listed
+            assert palette_commands_list().len() == 38
+
+            // Palette dispatch by exact name routes to the
+            // toggle (a dispatch-string typo would otherwise
+            // leave the only entry point dead, undetected).
+            let cmds = ui.Cmds.new<Msg>()
+            run_palette_command(
+                mut s, "Toggle auto-closing brackets", mut cmds)
+            let sent: u64 = 0
+            cmds.drain(|move e| {
+                match move e {
+                    .Send { msg } => {
+                        sent += 1
+                        let c = ui.Cmds.new<Msg>()
+                        let _ = handle(mut s, move msg, move c)
+                    }
+                    _ => {}
+                }
+            })
+            assert sent == 1
+            assert !s.auto_close
+            assert s.status == "Auto-closing brackets: off"
+
+            // Persistence off (directly-constructed State):
+            // toggling flips in memory, writes nothing.
+            let c0 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ToggleAutoClose, move c0)
+            assert s.auto_close
+            assert s.status == "Auto-closing brackets: on"
+            assert !(std.sys.Fs.exists("$temp/xdg/vein/settings")
+                ?? false)
+
+            // Startup load: no file yet, on + persist on.
+            let s2 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s2)
+            assert s2.auto_close
+            assert s2.settings_persist
+
+            // Toggle off saves; zooming, theme and line
+            // numbers after keep the auto_close line, and
+            // toggling back on keeps their lines.
+            let c1 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleAutoClose, move c1)
+            assert !s2.auto_close
+            assert !load_settings_auto_close()
+            let c2 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomIn, move c2)
+            assert !load_settings_auto_close()
+            assert load_settings_font() == 14
+            let c3 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleTheme, move c3)
+            assert !load_settings_auto_close()
+            assert load_settings_theme()
+            let c4 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleLineNumbers, move c4)
+            assert !load_settings_auto_close()
+            assert !load_settings_line_numbers()
+            let c5 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleAutoClose, move c5)
+            assert s2.auto_close
+            assert load_settings_auto_close()
+            assert load_settings_font() == 14
+            assert load_settings_theme()
+            assert !load_settings_line_numbers()
+
+            // A fresh startup load adopts the persisted
+            // toggle (off again) alongside the other keys.
+            let c6 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleAutoClose, move c6)
+            let s3 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s3)
+            assert !s3.auto_close
+            assert s3.editor_font_pt == 14
+            assert s3.theme_light
+            assert !s3.line_numbers
+        }
+        t.close()?
+    }
+}
+
+test "main: typed brackets auto-close, prose quotes stay plain" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "main.rs",
+            buf: vein.core.Buffer.from_text("fn main() "),
+        })
+        s.tabs[0].buf.set_caret(0, 10, false)
+        // Typing an opener pairs; typing the closer overtypes
+        // without dirtying beyond the pair insert.
+        maintest_send(mut s, .EditorText { text: "{" })
+        assert s.tabs[0].buf.text() == "fn main() {}"
+        assert s.tabs[0].buf.caret() == (0, 11)
+        assert s.tabs[0].buf.dirty()
+        maintest_send(mut s, .EditorText { text: "}" })
+        assert s.tabs[0].buf.text() == "fn main() {}"
+        assert s.tabs[0].buf.caret() == (0, 12)
+        // Backspace between a pair deletes both halves.
+        s.tabs[0].buf.set_caret(0, 11, false)
+        let _ = maintest_editor_key(
+            mut s, ui.KeyIn.Backspace,
+            false, false, false, false, false)
+        assert s.tabs[0].buf.text() == "fn main() "
+        // A selection wraps and stays selected.
+        s.tabs[0].buf.set_caret(0, 3, false)
+        s.tabs[0].buf.set_caret(0, 7, true)
+        maintest_send(mut s, .EditorText { text: "(" })
+        assert s.tabs[0].buf.text() == "fn (main)() "
+        assert s.tabs[0].buf.selected_text() == "main"
+
+        // Prose file: brackets still pair, quotes do not.
+        let p = State { root: ".", workspace_input: "." }
+        p.tabs.push(Tab {
+            path: "notes.txt",
+            buf: vein.core.Buffer.from_text("say "),
+        })
+        p.tabs[0].buf.set_caret(0, 4, false)
+        maintest_send(mut p, .EditorText { text: "\"" })
+        assert p.tabs[0].buf.text() == "say \""
+        maintest_send(mut p, .EditorText { text: "(" })
+        assert p.tabs[0].buf.text() == "say \"()"
+        assert p.tabs[0].buf.caret() == (0, 6)
+
+        // Prose pair-backspace mirrors the quote gate:
+        // between quotes one half deletes, between
+        // brackets both do.
+        let p2 = State { root: ".", workspace_input: "." }
+        p2.tabs.push(Tab {
+            path: "notes.txt",
+            buf: vein.core.Buffer.from_text("say \"\" ()"),
+        })
+        p2.tabs[0].buf.set_caret(0, 5, false)
+        let _ = maintest_editor_key(
+            mut p2, ui.KeyIn.Backspace,
+            false, false, false, false, false)
+        assert p2.tabs[0].buf.text() == "say \" ()"
+        p2.tabs[0].buf.set_caret(0, 7, false)
+        let _ = maintest_editor_key(
+            mut p2, ui.KeyIn.Backspace,
+            false, false, false, false, false)
+        assert p2.tabs[0].buf.text() == "say \" "
+
+        // Toggle off: typing and backspace are plain again.
+        maintest_send(mut p, .ToggleAutoClose)
+        assert !p.auto_close
+        maintest_send(mut p, .EditorText { text: "[" })
+        assert p.tabs[0].buf.text() == "say \"([)"
+        let _ = maintest_editor_key(
+            mut p, ui.KeyIn.Backspace,
+            false, false, false, false, false)
+        assert p.tabs[0].buf.text() == "say \"()"
+        maintest_render(p)
     }
 }

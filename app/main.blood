@@ -151,6 +151,17 @@ pub struct State {
     // load_persisted_settings, apply_toggle_line_numbers
     // saves it on toggle. View-only.
     line_numbers: bool = true
+    // Auto-closing brackets/quotes on/off (palette Toggle
+    // auto-closing brackets). Default true. Persisted
+    // across restarts in the settings file
+    // (`auto_close = off`) under the same settings_persist
+    // gate as the font size, theme and line numbers: main()
+    // loads it at startup via load_persisted_settings,
+    // apply_toggle_auto_close saves it on toggle. Typing
+    // behaviour only (Buffer.insert_typed /
+    // backspace_typed); quotes additionally stay off in
+    // prose files (.txt/.text/.log) even when this is on.
+    auto_close: bool = true
     // Whether apply_zoom may write the settings file. Only
     // main() turns this on (load_persisted_settings, after the
     // startup load): a directly-constructed State — every test
@@ -288,6 +299,7 @@ pub enum Msg {
     ZoomReset
     ToggleTheme
     ToggleLineNumbers
+    ToggleAutoClose
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -357,8 +369,9 @@ priv fn editor_font_pt(s: State) -> u64 {
 }
 
 /// Startup settings load, called by main() before ui.run:
-/// adopt the persisted editor font size, theme and
-/// line-numbers toggle (defaults on any failure — see
+/// adopt the persisted editor font size, theme,
+/// line-numbers toggle and auto-close toggle (defaults on
+/// any failure — see
 /// host.load_settings_font) and enable
 /// persistence for later zooms. This is the only place
 /// settings_persist is turned on; see the State field.
@@ -368,6 +381,7 @@ priv fn load_persisted_settings(mut s: State)
     s.editor_font_pt = load_settings_font()
     s.theme_light = load_settings_theme()
     s.line_numbers = load_settings_line_numbers()
+    s.auto_close = load_settings_auto_close()
     s.settings_persist = true
 }
 
@@ -1087,6 +1101,29 @@ priv fn apply_toggle_line_numbers(mut s: State)
     }
 }
 
+/// Toggle auto-closing brackets/quotes (palette Toggle
+/// auto-closing brackets). Typing behaviour only: never
+/// edits, dirties, or disarms an armed sensitive-context
+/// confirm by itself, and works with no file open. Persists
+/// under the settings_persist gate (main() only) via
+/// host.save_settings_auto_close; a failed save is silent
+/// and the toggle still applies in memory. Palette-only
+/// (no keyboard chord), so the help overlay (keyboard
+/// shortcuts only) has no row for it.
+priv fn apply_toggle_auto_close(mut s: State)
+    needs { std.sys.Env, std.sys.Fs }
+{
+    s.auto_close = !s.auto_close
+    if s.settings_persist {
+        let _saved = save_settings_auto_close(s.auto_close)
+    }
+    s.status = if s.auto_close {
+        "Auto-closing brackets: on"
+    } else {
+        "Auto-closing brackets: off"
+    }
+}
+
 priv fn palette_commands_list() -> Vec<str> {
     [
         "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
@@ -1102,7 +1139,8 @@ priv fn palette_commands_list() -> Vec<str> {
         "Transform to Title Case",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset",
-        "Toggle theme", "Toggle line numbers", "Quit Vein",
+        "Toggle theme", "Toggle line numbers",
+        "Toggle auto-closing brackets", "Quit Vein",
     ]
 }
 
@@ -1110,7 +1148,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (37 today) in the scrolling window instead of
+        // all (38 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1120,7 +1158,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (37 today) or up to 30 files, so
+/// return every command (38 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -1699,8 +1737,22 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         }
         .EditorText { text } => {
             if has_tab(s) && !s.palette_open {
-                disarm_agent_context(mut s)
-                s.tabs[s.active].buf.insert(move text)
+                // Typed text auto-closes brackets/quotes
+                // (Buffer.insert_typed): a pair insert, a
+                // selection wrap, or an overtype step over a
+                // closer/quote already after the caret.
+                // Quotes stay off in prose files (.txt/.text/
+                // .log), where a typed quote is punctuation;
+                // brackets pair everywhere. The armed
+                // sensitive-context confirm disarms only when
+                // the text actually changed — an overtype
+                // step is caret motion, like an arrow key.
+                let ext = vein.core.ext_of(s.tabs[s.active].path)
+                let quotes = s.auto_close && ext != "txt"
+                    && ext != "text" && ext != "log"
+                let changed = s.tabs[s.active].buf.insert_typed(
+                    move text, s.auto_close, quotes)
+                if changed { disarm_agent_context(mut s) }
                 ensure_visible(mut s)
             }
         }
@@ -2325,6 +2377,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .ZoomReset => apply_zoom(mut s, 0)
         .ToggleTheme => apply_toggle_theme(mut s)
         .ToggleLineNumbers => apply_toggle_line_numbers(mut s)
+        .ToggleAutoClose => apply_toggle_auto_close(mut s)
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -3146,6 +3199,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.ToggleTheme)
     } else if name == "Toggle line numbers" {
         cmds.send(.ToggleLineNumbers)
+    } else if name == "Toggle auto-closing brackets" {
+        cmds.send(.ToggleAutoClose)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }
@@ -3377,7 +3432,15 @@ priv fn handle_editor_key(
         // so the plain Up/Down caret motion below never sees
         // an Alt chord).
         .Enter => if has_tab(s) && !opt { s.tabs[s.active].buf.newline() }
-        .Backspace => if has_tab(s) { s.tabs[s.active].buf.backspace() }
+        .Backspace => if has_tab(s) {
+            // Pair deletion gates quotes in prose files
+            // exactly like typed pairing does (EditorText).
+            let ext = vein.core.ext_of(s.tabs[s.active].path)
+            let quotes = s.auto_close && ext != "txt"
+                && ext != "text" && ext != "log"
+            s.tabs[s.active].buf.backspace_typed(
+                s.auto_close, quotes)
+        }
         .Delete => if has_tab(s) { s.tabs[s.active].buf.delete_forward() }
         // VS Code Tab semantics: Shift+Tab outdents the caret
         // line or selection; Tab with a selection indents those

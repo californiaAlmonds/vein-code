@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 293 tests pass in this tree
-(180 core + 113 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 299 tests pass in this tree
+(184 core + 115 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case, settings file parse/render | Done; 180 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 184 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -80,9 +80,10 @@ select line(s) (command palette), jump to matching bracket
 to uppercase/lowercase/title case (command palette), editor
 font zoom (Ctrl/Cmd+= / - / 0, also in the command palette)
 with the size persisted across restarts in a settings file,
-the light/dark theme toggle and the line-numbers toggle
-(Toggle theme / Toggle line numbers in the command palette,
-both persisted in the same settings file),
+the light/dark theme toggle, the line-numbers toggle and
+auto-closing brackets/quotes (Toggle theme / Toggle line
+numbers / Toggle auto-closing brackets in the command
+palette, all persisted in the same settings file),
 the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
@@ -166,16 +167,30 @@ v0.2.0-dev binaries.
   command palette; on by default, off collapses the gutter
   to a small left padding with click mapping following, and
   the choice persists as `line_numbers = on|off` in the
-  same settings file), syntax
+  same settings file), auto-closing brackets and quotes
+  (typing `(` `[` `{` or a quote inserts the pair with the
+  caret between the halves, typing the closer/quote again
+  overtypes it, typing an opener/quote with a selection
+  wraps the selection and keeps it selected, and Backspace
+  between a pair deletes both halves; a quote pairs only
+  between non-word neighbours (a non-ASCII neighbour
+  counts as a word neighbour), so `don't` keeps its
+  apostrophe, and quotes do not pair in prose files
+  (.txt/.text/.log) while brackets pair everywhere; angle
+  brackets do not pair, there is no Enter-expansion between
+  `{}` yet, and pairing has no string/comment awareness.
+  Toggle auto-closing brackets in the command palette turns
+  it off, persisted as `auto_close = on|off` in the same
+  settings file, on by default), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 37 commands are
-  listed on an empty query, transform, zoom, theme and
-  line-numbers commands included);
+  selection through longer result lists (all 38 commands are
+  listed on an empty query, transform, zoom, theme,
+  line-numbers and auto-closing commands included);
   Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
@@ -306,8 +321,8 @@ in the repo or the site.
   async agent/run with cancellation (both wait on upstream Blood `ui`);
   streaming agent replies.
 - **Later** — LSP support, real terminal, custom themes/settings UI
-  (light/dark and line-numbers toggles landed, unreleased),
-  extensions, debugger, multi-root workspaces, signed/notarized releases.
+  (light/dark, line-numbers and auto-closing toggles landed,
+  unreleased), extensions, debugger, multi-root workspaces, signed/notarized releases.
 
 ## Independent project
 
