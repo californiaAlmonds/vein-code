@@ -5,7 +5,7 @@
 /// Integration points for main.blood:
 ///   1. State gains `agent: AgentPanel` (init AgentPanel.new()) and Msg
 ///      gains a wrapper variant, e.g. `Agent(AgentMsg)`.
-///   2. In draw, call agent_panel_draw(s.agent, mut v) with a
+///   2. In draw, call agent_panel_draw(s.agent, mut v, light) with a
 ///      ui.View<AgentMsg> — or, if the shell's View is View<Msg>, wrap:
 ///      the panel only emits AgentMsg, so main maps them into Msg.Agent.
 ///      (If ui.View cannot be re-typed, main can instead copy this draw
@@ -366,11 +366,11 @@ pub fn agent_panel_clear_proposal(mut p: AgentPanel) {
 /// Draw the panel: transcript, proposal diff preview with Apply/Reject,
 /// proposed command with Approve/Reject, status, and the ask field.
 /// Visuals come from theme.blood (vein_styles); behaviour unchanged.
-pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>) {
-    let th = vein_styles(mut v)
+pub fn agent_panel_draw(p: AgentPanel, mut v: ui.View<AgentMsg>, light: bool) {
+    let th = vein_styles(mut v, light)
     v.col("agent-panel", ui.Box { h: .Fill, gap: 8.0, style: th.panel }) { mut v =>
         v.row("agent-header", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            vein_branch_mark(mut v, "agent-mark", 15.0, 15.0)
+            vein_branch_mark(mut v, "agent-mark", 15.0, 15.0, light)
             v.text("agent-title", "AGENT", th.label)
             v.text("agent-sub", "proposes, you approve", th.muted)
             v.space()

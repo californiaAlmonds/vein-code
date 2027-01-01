@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  the test count is now 286.)
+  the test count is now 289.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -112,7 +112,11 @@ architecture.md intact.
   settings file — `editor_font_pt` in
   `$XDG_CONFIG_HOME/vein/settings`, `~/.config/vein/settings`,
   or `%APPDATA%\vein\settings`, separate from the agent
-  config; themes, font family and a settings UI remain.)
+  config. Light/dark theme toggle landed, unreleased:
+  Toggle theme in the command palette, dark by default,
+  persisted as `theme = light|dark` in the same settings
+  file; custom colour themes, font family, keybindings
+  and a settings UI remain.)
 - **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
@@ -134,7 +138,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (the test count is now 286). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (the test count is now 289). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -218,8 +222,8 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (35,
-  transform and zoom commands included) instead of capping
+  palette now lists every command on an empty query (36,
+  transform, zoom and theme commands included) instead of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
   (also Zoom In/Out/Reset in the command palette), 9-24pt
@@ -233,7 +237,8 @@ architecture.md intact.
   move/copy parity
   above, join lines, sort lines, select line(s), jump
   to matching bracket, transform case, editor zoom and
-  settings persistence are unreleased
+  settings persistence and the light/dark theme toggle
+  are unreleased
   for the next prerelease and are not
   in the downloadable v0.2.0-dev binaries (the 244-test
   build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,

@@ -3741,13 +3741,14 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        // All 35 commands are listed on an empty query,
-        // transform and zoom commands and Quit included —
-        // none are dropped past a fixed result cap.
-        assert results.len() == 35
+        // All 36 commands are listed on an empty query,
+        // transform, zoom and theme commands and Quit
+        // included — none are dropped past a fixed cap.
+        assert results.len() == 36
         assert results[24] == "Transform to Uppercase"
         assert results[31] == "Zoom In"
-        assert results[34] == "Quit Vein"
+        assert results[34] == "Toggle theme"
+        assert results[35] == "Quit Vein"
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3764,20 +3765,20 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert s.palette_top <= s.palette_sel
             && s.palette_sel < s.palette_top + PALETTE_WINDOW
         // Down clamps at the last result; the window ends flush.
-        for i in 0..14 {
+        for i in 0..15 {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 34 && s.palette_top == 21
+        assert s.palette_sel == 35 && s.palette_top == 22
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 20 && s.palette_top == 20
+        assert s.palette_sel == 21 && s.palette_top == 21
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 6 && s.palette_top == 6
+        assert s.palette_sel == 7 && s.palette_top == 7
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3795,17 +3796,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 34 && s.palette_top == 21
+        assert s.palette_sel == 35 && s.palette_top == 22
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 34 && s.palette_top == 21
+        assert s.palette_sel == 35 && s.palette_top == 22
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 34 && s.palette_top == 21
+        assert s.palette_sel == 35 && s.palette_top == 22
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3856,7 +3857,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 34 && s.palette_top == 21
+        assert s.palette_sel == 35 && s.palette_top == 22
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
@@ -4245,6 +4246,92 @@ test "main: zoom persists only when enabled and changed, startup load applies" {
             assert s3.settings_persist
         }
 
+        t.close()?
+    }
+}
+
+test "main: toggle theme flips, persists only when enabled, keeps font" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-theme-")?
+        let temp = t.path()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // Default is dark; the palette lists the command.
+            let s = State { root: ".", workspace_input: "." }
+            assert !s.theme_light
+            let listed = false
+            for name in palette_commands_list() {
+                if name == "Toggle theme" { listed = true }
+            }
+            assert listed
+
+            // Palette dispatch by exact name routes to the
+            // toggle (a dispatch-string typo would otherwise
+            // leave the only entry point dead, undetected).
+            let cmds = ui.Cmds.new<Msg>()
+            run_palette_command(mut s, "Toggle theme", mut cmds)
+            let sent: u64 = 0
+            cmds.drain(|move e| {
+                match move e {
+                    .Send { msg } => {
+                        sent += 1
+                        let c = ui.Cmds.new<Msg>()
+                        let _ = handle(mut s, move msg, move c)
+                    }
+                    _ => {}
+                }
+            })
+            assert sent == 1
+            assert s.theme_light
+            assert s.status == "Theme: light"
+
+            // Persistence off (directly-constructed State):
+            // toggling flips in memory, writes nothing.
+            let c0 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ToggleTheme, move c0)
+            assert !s.theme_light
+            assert s.status == "Theme: dark"
+            assert !(std.sys.Fs.exists("$temp/xdg/vein/settings")
+                ?? false)
+
+            // Startup load: no file yet, dark + persist on.
+            let s2 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s2)
+            assert !s2.theme_light
+            assert s2.settings_persist
+
+            // Toggle to light saves; zooming after keeps the
+            // theme line, toggling back keeps the font line.
+            let c1 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleTheme, move c1)
+            assert s2.theme_light
+            assert load_settings_theme()
+            let c2 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomIn, move c2)
+            assert s2.editor_font_pt == 14
+            assert load_settings_theme()
+            assert load_settings_font() == 14
+            let c3 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleTheme, move c3)
+            assert !s2.theme_light
+            assert s2.status == "Theme: dark"
+            assert !load_settings_theme()
+            assert load_settings_font() == 14
+
+            // A fresh startup load adopts the persisted theme.
+            let c4 = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ToggleTheme, move c4)
+            let s3 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s3)
+            assert s3.theme_light
+            assert s3.editor_font_pt == 14
+
+            // Rendering in light mode must not trap.
+            maintest_render(s3)
+        }
         t.close()?
     }
 }
