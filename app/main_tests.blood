@@ -3289,6 +3289,145 @@ test "main: select line(s) palette command, guards, armed context" {
     }
 }
 
+test "main: transform case palette commands, guards, armed context" {
+    provide { std.sys.Host } {
+        // Palette entries exist by their exact VS Code names
+        // (there is no keyboard chord, like VS Code).
+        let found_upper = false
+        let found_lower = false
+        let found_title = false
+        for name in palette_commands_list() {
+            if name == "Transform to Uppercase" { found_upper = true }
+            if name == "Transform to Lowercase" { found_lower = true }
+            if name == "Transform to Title Case" { found_title = true }
+        }
+        assert found_upper && found_lower && found_title
+        // No file open, each mode.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .TransformCase { mode: .Upper }, move c0)
+        assert empty.status == "Transform case: no file open"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .TransformCase { mode: .Title }, move c1)
+        assert empty.status == "Transform case: no file open"
+
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("hello brave world"),
+        })
+        // Palette dispatch by exact name routes to the message
+        // and, with no selection, transforms the word at the
+        // caret; an armed sensitive-context confirm is
+        // disarmed on the change.
+        s.tabs[0].buf.set_caret(0, 8, false)
+        s.agent_context_armed_path = "a.txt"
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Transform to Uppercase", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.text() == "hello BRAVE world"
+        assert s.tabs[0].buf.caret().1 == 8
+        assert s.status == "Transformed to uppercase"
+        assert s.agent_context_armed_path == ""
+        // Lowercase and title case through the palette, the
+        // title one over a selection.
+        let cmds2 = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Transform to Lowercase", mut cmds2)
+        let sent2: u64 = 0
+        cmds2.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent2 += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent2 == 1
+        assert s.tabs[0].buf.text() == "hello brave world"
+        assert s.status == "Transformed to lowercase"
+        s.tabs[0].buf.set_caret(0, 0, false)
+        s.tabs[0].buf.set_caret(0, 17, true)
+        let cmds3 = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Transform to Title Case", mut cmds3)
+        let sent3: u64 = 0
+        cmds3.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent3 += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent3 == 1
+        assert s.tabs[0].buf.text() == "Hello Brave World"
+        assert s.status == "Transformed to title case"
+        // Already in the requested case: status note, text
+        // untouched, and an armed confirm stays armed
+        // (nothing changed).
+        s.agent_context_armed_path = "a.txt"
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TransformCase { mode: .Title }, move c2)
+        assert s.tabs[0].buf.text() == "Hello Brave World"
+        assert s.status == "Nothing to transform here"
+        assert s.agent_context_armed_path == "a.txt"
+        // No word at the caret is the same clean no-op.
+        s.tabs[0].buf = vein.core.Buffer.from_text("foo  bar")
+        s.tabs[0].buf.set_caret(0, 4, false)
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TransformCase { mode: .Upper }, move c3)
+        assert s.tabs[0].buf.text() == "foo  bar"
+        assert s.status == "Nothing to transform here"
+        assert s.agent_context_armed_path == "a.txt"
+        s.tabs[0].buf = vein.core.Buffer.from_text("Hello Brave World")
+        // The message refuses behind any overlay/bar/confirm,
+        // exactly like sort/select lines, keeping an armed
+        // confirm armed. Uppercase would change the text if
+        // it ran (caret inside "Brave").
+        s.tabs[0].buf.set_caret(0, 8, false)
+        for guard in 0..7 {
+            if guard == 0 { s.palette_open = true }
+            if guard == 1 { s.show_help = true }
+            if guard == 2 { s.goto_open = true }
+            if guard == 3 { s.find_open = true }
+            if guard == 4 { s.search_open = true }
+            if guard == 5 { s.quit_confirm = true }
+            if guard == 6 { s.confirm_close = 0 }
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .TransformCase { mode: .Upper }, move c)
+            assert s.status
+                == "Transform case: close the current panel first (Esc)"
+            assert s.tabs[0].buf.text() == "Hello Brave World"
+            s.palette_open = false
+            s.show_help = false
+            s.goto_open = false
+            s.find_open = false
+            s.search_open = false
+            s.quit_confirm = false
+            s.confirm_close = -1
+        }
+        assert s.agent_context_armed_path == "a.txt"
+        // Help overlay still renders (transform is
+        // palette-only, so it has no keyboard-shortcut row).
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
 test "main: Ctrl/Cmd+Shift+backslash jumps to matching bracket, routing" {
     provide { std.sys.Host } {
         // Args to maintest_editor_key are (shift, cmd, ctrl,
@@ -3602,7 +3741,12 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        assert results.len() == 29
+        // All 32 commands are listed on an empty query,
+        // transform commands and Quit included — none are
+        // dropped past a fixed result cap.
+        assert results.len() == 32
+        assert results[24] == "Transform to Uppercase"
+        assert results[31] == "Quit Vein"
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3619,16 +3763,20 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert s.palette_top <= s.palette_sel
             && s.palette_sel < s.palette_top + PALETTE_WINDOW
         // Down clamps at the last result; the window ends flush.
-        for i in 0..10 {
+        for i in 0..14 {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 28 && s.palette_top == 15
+        assert s.palette_sel == 31 && s.palette_top == 18
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 14 && s.palette_top == 14
+        assert s.palette_sel == 17 && s.palette_top == 17
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 3 && s.palette_top == 3
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3643,16 +3791,20 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
         assert s.palette_sel == 28 && s.palette_top == 15
+        let c = ui.Cmds.new<Msg>()
+        let _ = handle(mut s,
+            .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
+        assert s.palette_sel == 31 && s.palette_top == 18
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 28 && s.palette_top == 15
+        assert s.palette_sel == 31 && s.palette_top == 18
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 28 && s.palette_top == 15
+        assert s.palette_sel == 31 && s.palette_top == 18
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3703,7 +3855,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 28 && s.palette_top == 15
+        assert s.palette_sel == 31 && s.palette_top == 18
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.

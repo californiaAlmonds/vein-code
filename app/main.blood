@@ -239,6 +239,7 @@ pub enum Msg {
     SortLines { descending: bool }
     SelectLines
     JumpToBracket
+    TransformCase { mode: vein.core.CaseTransform }
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -814,6 +815,39 @@ priv fn apply_jump_to_bracket(mut s: State) {
     }
 }
 
+/// Transform the selection — or, with no selection, the word
+/// at the caret — to upper/lower/title case in the active
+/// tab, with shared status notes. The caller owns the guard
+/// policy: the palette message refuses behind any
+/// overlay/bar/confirm, exactly like sort/select lines.
+/// There is no keyboard chord (VS Code has none by default
+/// for its Transform commands); this is palette-only, so the
+/// help overlay (keyboard shortcuts only) has no row for it.
+/// Only ASCII letters are case-mapped (see
+/// vein.core.Buffer.transform_case); a no-op — no word at
+/// the caret, or already in the requested case — keeps an
+/// armed sensitive-context confirm valid, while an actual
+/// change disarms it.
+priv fn apply_transform_case(mut s: State, mode: vein.core.CaseTransform) {
+    if !has_tab(s) {
+        s.status = "Transform case: no file open"
+        return
+    }
+    if s.tabs[s.active].buf.transform_case(mode) {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = if mode == .Upper {
+            "Transformed to uppercase"
+        } else if mode == .Lower {
+            "Transformed to lowercase"
+        } else {
+            "Transformed to title case"
+        }
+    } else {
+        s.status = "Nothing to transform here"
+    }
+}
+
 /// Workspace label for the top bar / explorer: basename only (the
 /// full path lives in the workspace field). "." stays ".".
 pub fn workspace_label(root: str) -> str {
@@ -832,6 +866,8 @@ priv fn palette_commands_list() -> Vec<str> {
         "Insert line below", "Insert line above", "Join lines",
         "Sort lines ascending", "Sort lines descending",
         "Select line(s)", "Jump to matching bracket",
+        "Transform to Uppercase", "Transform to Lowercase",
+        "Transform to Title Case",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Quit Vein",
     ]
@@ -839,14 +875,20 @@ priv fn palette_commands_list() -> Vec<str> {
 
 priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
-        vein.core.fuzzy_filter(s.palette_query, palette_commands_list(), 30)
+        // Every command stays discoverable: the limit is the
+        // command count itself, so an empty query lists them
+        // all (32 today) in the scrolling window instead of
+        // silently dropping the tail past a fixed cap.
+        let commands = palette_commands_list()
+        vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
     } else {
         vein.core.fuzzy_filter(s.palette_query, s.palette_files, 30)
     }
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return up to 30, so the box shows a window over them.
+/// return every command (32 today) or up to 30 files, so
+/// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
 /// Window top for `count` results with `sel` selected and
@@ -880,7 +922,7 @@ priv fn palette_window_top(sel: u64, top: u64, count: u64) -> u64 {
 /// reads as the whole list; the page keys are named only
 /// when the results overflow the window. Short enough for
 /// the 580pt box at 11.5pt mono (about 80 chars fit; the
-/// longest form, "30/30 · Enter open · ↑↓ select ·
+/// longest form, "32/32 · Enter open · ↑↓ select ·
 /// PgUp/PgDn page · Esc close", is 59).
 priv fn palette_hint(sel: u64, count: u64) -> str {
     if count == 0 {
@@ -2032,6 +2074,18 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_jump_to_bracket(mut s)
             }
         }
+        .TransformCase { mode } => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like sort/select lines. The palette path closes
+            // the palette before this message is handled, so
+            // it is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Transform case: close the current panel first (Esc)"
+            } else {
+                apply_transform_case(mut s, mode)
+            }
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2826,6 +2880,12 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.SelectLines)
     } else if name == "Jump to matching bracket" {
         cmds.send(.JumpToBracket)
+    } else if name == "Transform to Uppercase" {
+        cmds.send(.TransformCase { mode: .Upper })
+    } else if name == "Transform to Lowercase" {
+        cmds.send(.TransformCase { mode: .Lower })
+    } else if name == "Transform to Title Case" {
+        cmds.send(.TransformCase { mode: .Title })
     } else if name == "Run command" {
         s.show_bottom = true
         s.bottom_tab = 0

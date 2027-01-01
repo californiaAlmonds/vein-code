@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 267 tests pass in this tree
-(166 core + 101 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 272 tests pass in this tree
+(170 core + 102 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket | Done; 166 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case | Done; 170 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -76,7 +76,8 @@ workspace shown is a throwaway test folder.
 Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
 lines (Ctrl/Cmd+Shift+J), sort lines (command palette),
 select line(s) (command palette), jump to matching bracket
-(`Ctrl/Cmd+Shift+\`, also in the command palette), the
+(`Ctrl/Cmd+Shift+\`, also in the command palette), transform
+to uppercase/lowercase/title case (command palette), the
 scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
@@ -121,18 +122,35 @@ v0.2.0-dev binaries.
   (command palette only — Ctrl/Cmd+L toggles the agent
   panel; selects the caret line or widens the selection to
   whole lines, repeating expands one line downward, a BOM
-  is never included, and selecting is not an edit), syntax
-  highlighting, quick file switch, and a
+  is never included, and selecting is not an edit), transform
+  to uppercase/lowercase/title case (command palette only, no
+  keyboard chord; a selection transforms exactly as selected,
+  and with no selection the word at the caret transforms
+  instead — an apostrophe inside a word joins it, so `don't`
+  is one word, and no word at the caret is a clean no-op.
+  Only ASCII letters are case-mapped: non-ASCII characters
+  pass through unchanged, so `café` uppercases to `CAFé`
+  (non-ASCII punctuation counts as a word character too,
+  so curly quotes do not start a title word).
+  Title case capitalizes each word's first letter and
+  lowercases the rest — a non-ASCII character counts as
+  that first letter but is itself unchanged, so `ÉLAN`
+  titles to `Élan` (`don't` -> `Don't`, `hello_world` ->
+  `Hello_world`, `123abc` -> `123Abc`); a BOM at byte 0 is
+  never included, already-in-case is a clean no-op,
+  caret/selection are preserved, and a change is one undo
+  step), syntax highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (position shown in the
-  hint line); Up/Down step, PageUp/PageDown jump one window, and
+  selection through longer result lists (all 32 commands are
+  listed on an empty query, transform commands included);
+  Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
-  VS Code).
+  VS Code; position shown in the hint line).
 - **Agent panel** — bring your own key (any OpenAI-compatible endpoint).
   Chat with the current file/selection as context; proposed edits arrive as a
   diff you apply or reject. Agent-proposed commands are shown verbatim and run
