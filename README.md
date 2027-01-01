@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 272 tests pass in this tree
-(170 core + 102 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 275 tests pass in this tree
+(170 core + 105 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -77,8 +77,9 @@ Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
 lines (Ctrl/Cmd+Shift+J), sort lines (command palette),
 select line(s) (command palette), jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
-to uppercase/lowercase/title case (command palette), the
-scrolling palette/quick-open window, and run-panel
+to uppercase/lowercase/title case (command palette), editor
+font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
+the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
 v0.2.0-dev binaries.
@@ -139,14 +140,21 @@ v0.2.0-dev binaries.
   `Hello_world`, `123abc` -> `123Abc`); a BOM at byte 0 is
   never included, already-in-case is a clean no-op,
   caret/selection are preserved, and a change is one undo
-  step), syntax highlighting, quick file switch, and a
+  step), editor font zoom (Ctrl/Cmd+= zooms in, Ctrl/Cmd+-
+  out, Ctrl/Cmd+0 resets, also Zoom In/Out/Reset in the
+  command palette; 9-24pt around the 13pt default, editor
+  surface only — chrome and panels keep their sizes — with
+  line height, click mapping, wheel scrolling and the
+  visible-line count following the size; in-memory only, so
+  it resets on restart until a settings file lands), syntax
+  highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 32 commands are
-  listed on an empty query, transform commands included);
+  selection through longer result lists (all 35 commands are
+  listed on an empty query, transform and zoom commands included);
   Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in

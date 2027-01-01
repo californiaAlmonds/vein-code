@@ -44,8 +44,9 @@ palette/quick-open window, and run-panel
 command-history recall (plain Up/Down) are on `main` but
 unreleased for the next prerelease; jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
-to uppercase/lowercase/title case (command palette), and the
-272-test count below are likewise unreleased, and the
+to uppercase/lowercase/title case (command palette), editor
+font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
+and the 275-test count below are likewise unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
 
@@ -142,12 +143,28 @@ What exists:
   keyboard chord, like VS Code) behind the same guard,
   acting on the selection or the word at the caret, with a
   status-note no-op when there is nothing to transform;
+  editor font zoom (Ctrl/Cmd+= in, Ctrl/Cmd+- out,
+  Ctrl/Cmd+0 reset, also Zoom In/Out/Reset in the command
+  palette) scales only the editor surface and gutter,
+  9-24pt around the 13pt default with line height font+5,
+  and click mapping, wheel scrolling, the rendered window
+  and the visible-line count all derive from that line
+  height (the visible-line count is estimated from the
+  default window size and open chrome until the first
+  editor key/click/wheel measures the real rect, so a
+  resized window can make it briefly approximate);
+  view-only (never dirties,
+  never disarms an armed confirm, no overlay/bar/confirm
+  guard — while help is open no global chord is registered,
+  so it cannot zoom behind help), in-memory only and reset
+  on restart until a settings file lands, bounds named in
+  the status line instead of a silent no-op;
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (32 today — the result limit is the command count,
+  query (35 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -176,7 +193,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **272 tests pass in this tree** (170 core + 102 app, headless;
+- **275 tests pass in this tree** (170 core + 105 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
