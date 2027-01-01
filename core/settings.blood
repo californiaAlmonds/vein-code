@@ -1,10 +1,11 @@
 /// Editor settings file logic: parse and render the plain
 /// key=value settings file that persists the editor font size,
-/// the light/dark theme and the line-numbers toggle across
-/// restarts. Pure logic only (package caps: []); the host
-/// layer (app/host.blood load/save_settings_font,
-/// load/save_settings_theme and
-/// load/save_settings_line_numbers) owns where the file lives
+/// the light/dark theme, the line-numbers toggle and the
+/// auto-close toggle across restarts. Pure logic only
+/// (package caps: []); the host layer (app/host.blood
+/// load/save_settings_font, load/save_settings_theme,
+/// load/save_settings_line_numbers and
+/// load/save_settings_auto_close) owns where the file lives
 /// and all filesystem effects.
 ///
 /// The settings file is deliberately SEPARATE from the agent
@@ -15,8 +16,9 @@
 /// ignored, unknown keys ignored, values may be wrapped in
 /// single or double quotes, later lines win over earlier ones.
 ///
-/// Three keys are recognised: `editor_font_pt`, `theme`
-/// (`light` or `dark`) and `line_numbers` (`on` or `off`).
+/// Four keys are recognised: `editor_font_pt`, `theme`
+/// (`light` or `dark`), `line_numbers` (`on` or `off`) and
+/// `auto_close` (`on` or `off`).
 /// Future settings add keys here; unknown
 /// keys already in a user's file survive either save (each
 /// render preserves every line it does not own, including the
@@ -227,7 +229,8 @@ pub fn render_settings_font(existing: str, pt: u64) -> str {
 
 /// Settings text with `theme` set to `light` or `dark`, merged
 /// into `existing` with exactly the render_settings_font rules:
-/// other lines (including `editor_font_pt` and `line_numbers`)
+/// other lines (including `editor_font_pt`, `line_numbers`
+/// and `auto_close`)
 /// preserved verbatim,
 /// first `theme` line replaced in place keeping its inline
 /// comment, later duplicates dropped, appended when absent,
@@ -264,7 +267,8 @@ pub fn parse_settings_theme(text: str) -> bool {
 /// Settings text with `line_numbers` set to `on` or `off`,
 /// merged into `existing` with exactly the
 /// render_settings_font rules: other lines (including
-/// `editor_font_pt` and `theme`) preserved verbatim, first
+/// `editor_font_pt`, `theme` and `auto_close`) preserved
+/// verbatim, first
 /// `line_numbers` line replaced in place keeping its inline
 /// comment, later duplicates dropped, appended when absent,
 /// file's own line-ending style kept.
@@ -276,16 +280,45 @@ pub fn render_settings_line_numbers(existing: str, on: bool) -> str {
 /// The persisted line-numbers toggle in settings `text`: true
 /// for on (the default when no valid `line_numbers` line is
 /// present, matching the editor's original behaviour), false
-/// for off. The value is `on` or `off`, ASCII
-/// case-insensitive like the theme value (the key itself is
-/// exact-case, also like theme), quotes and a trailing inline
-/// comment tolerated. Later valid lines win; an invalid line
-/// is ignored and does not reset an earlier valid value.
+/// for off. See parse_settings_on_off for the value rules.
 pub fn parse_settings_line_numbers(text: str) -> bool {
-    let result = true
+    parse_settings_on_off(text, "line_numbers", true)
+}
+
+/// Settings text with `auto_close` set to `on` or `off`,
+/// merged into `existing` with exactly the
+/// render_settings_font rules: other lines (including
+/// `editor_font_pt`, `theme` and `line_numbers`) preserved
+/// verbatim, first `auto_close` line replaced in place
+/// keeping its inline comment, later duplicates dropped,
+/// appended when absent, file's own line-ending style kept.
+pub fn render_settings_auto_close(existing: str, on: bool) -> str {
+    render_settings_key(existing, "auto_close",
+        if on { "auto_close = on" } else { "auto_close = off" })
+}
+
+/// The persisted auto-close toggle in settings `text`: true
+/// for on (the default when no valid `auto_close` line is
+/// present), false for off. See parse_settings_on_off for
+/// the value rules.
+pub fn parse_settings_auto_close(text: str) -> bool {
+    parse_settings_on_off(text, "auto_close", true)
+}
+
+/// One `on`/`off` toggle key in settings `text`, or
+/// `default` when no valid line for it is present. The value
+/// is `on` or `off`, ASCII case-insensitive like the theme
+/// value (the key itself is exact-case, also like theme),
+/// quotes and a trailing inline comment tolerated. Later
+/// valid lines win; an invalid line is ignored and does not
+/// reset an earlier valid value.
+priv fn parse_settings_on_off(
+    text: str, key_name: str, default: bool,
+) -> bool {
+    let result = default
     for raw in settings_lines(text) {
         let (key, value) = settings_split(raw)
-        if key == "line_numbers" {
+        if key == key_name {
             let cut = settings_comment_cut(value)
             let v = settings_unquote(value[0..cut].trim())
             if settings_ascii_eq(v, "on") {
@@ -311,7 +344,7 @@ priv fn settings_ascii_eq(value: str, literal: str) -> bool {
 
 /// Merge one canonical `key = value` line into settings text;
 /// the shared body behind render_settings_font/theme/
-/// line_numbers (see
+/// line_numbers/auto_close (see
 /// their docs for the rules).
 priv fn render_settings_key(existing: str, key_name: str, replacement: str) -> str {
     // The first inline comment on any owned line
@@ -670,5 +703,52 @@ test "settings: line numbers render preserves font, theme, other lines" {
         assert parse_settings_font(once) == 15
         assert parse_settings_theme(once)
         assert render_settings_line_numbers(once, on) == once
+    }
+}
+
+test "settings: auto close parse defaults on, render keeps other keys" {
+    assert parse_settings_auto_close("")
+    assert parse_settings_auto_close("auto_close = on\n")
+    assert !parse_settings_auto_close("auto_close = off\n")
+    assert !parse_settings_auto_close("  auto_close  =  Off  \n")
+    assert !parse_settings_auto_close("auto_close = \"OFF\" # clean\n")
+    // Later valid lines win; invalid lines never reset, and
+    // the key is exact-case like the other toggles.
+    assert parse_settings_auto_close(
+        "auto_close = off\nauto_close = on\n")
+    assert !parse_settings_auto_close(
+        "auto_close = off\nauto_close = maybe\n")
+    assert parse_settings_auto_close("Auto_Close = off\n")
+    assert parse_settings_auto_close("auto_close_extra = off\n")
+    assert !parse_settings_auto_close(
+        "\u{feff}auto_close = off\r\n")
+    // Render: append, replace in place keeping the inline
+    // comment, drop duplicates, keep every other key — and
+    // saving another key keeps the auto_close line.
+    assert render_settings_auto_close("", true) == "auto_close = on\n"
+    assert render_settings_auto_close("", false) == "auto_close = off\n"
+    let existing = "# mine\neditor_font_pt = 18 # big\ntheme = light\nline_numbers = off\nfuture = keep\n"
+    assert render_settings_auto_close(existing, false)
+        == "# mine\neditor_font_pt = 18 # big\ntheme = light\nline_numbers = off\nfuture = keep\nauto_close = off\n"
+    let closed = render_settings_auto_close(existing, false)
+    assert render_settings_font(closed, 20)
+        == "# mine\neditor_font_pt = 20 # big\ntheme = light\nline_numbers = off\nfuture = keep\nauto_close = off\n"
+    assert render_settings_line_numbers(closed, true)
+        == "# mine\neditor_font_pt = 18 # big\ntheme = light\nline_numbers = on\nfuture = keep\nauto_close = off\n"
+    assert render_settings_auto_close(
+        "auto_close = on # pairs\ntheme = dark\nauto_close = off\n",
+        false)
+        == "auto_close = off # pairs\ntheme = dark\n"
+    assert render_settings_auto_close("theme = dark\r\n", false)
+        == "theme = dark\r\nauto_close = off\r\n"
+    for on in [true, false] {
+        let once = render_settings_auto_close(
+            "# keep\neditor_font_pt = 15\ntheme = light\nline_numbers = off\n",
+            on)
+        assert parse_settings_auto_close(once) == on
+        assert parse_settings_font(once) == 15
+        assert parse_settings_theme(once)
+        assert !parse_settings_line_numbers(once)
+        assert render_settings_auto_close(once, on) == once
     }
 }

@@ -276,6 +276,10 @@ pub fn Buffer.insert(mut b: Buffer, move text: str) {
 /// Delete the selection, else the character before the caret, else merge
 /// with the previous line. No-op at the very start. One undo step.
 pub fn Buffer.backspace(mut b: Buffer) {
+    // A stale anchor (anchor == caret) is not a selection;
+    // deleting moves the caret, and a leftover anchor would
+    // become a phantom selection (see insert_typed).
+    if buf_range(b).is_none() { b.has_anchor = false }
     if buf_range(b).is_some() {
         buf_push_undo(mut b)
         let _ = buf_delete_selection(mut b)
@@ -340,6 +344,253 @@ pub fn Buffer.newline(mut b: Buffer) {
     let text: str = "\n"
     text.push(cur[0..take])
     b.insert(move text)
+}
+
+/// The closing partner of an auto-close character, or 0 when
+/// `c` has none. Brackets pair with their mate; quotes
+/// (`"`, `'`, backtick) pair with themselves. Angle brackets
+/// deliberately do not pair: `<` is a comparison/generic
+/// operator in most code Vein edits, not an opener (the same
+/// call VS Code's language configs make outside HTML/JSX).
+priv fn buf_pair_close(c: u8) -> u8 {
+    if c == '(' { ')' }
+    else if c == '[' { ']' }
+    else if c == '{' { '}' }
+    else if c == '"' || c == '\'' || c == '`' { c }
+    else { 0 }
+}
+
+/// True for a byte that counts as part of a word for the
+/// quote-pairing guard in insert_typed: ASCII letters,
+/// digits and underscore, plus any non-ASCII byte (a lead or
+/// continuation byte of a multi-byte character — either way
+/// the caret is touching a non-ASCII character).
+priv fn buf_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9') || c == '_' || c >= 128
+}
+
+/// Insert one ASCII byte at (line, col) within its line.
+/// Caller records undo first; caret/selection untouched.
+priv fn buf_insert_byte_at(mut b: Buffer, line: u64, col: u64, c: u8) {
+    let cur: str = b.lines[line].clone()
+    let merged: str = ""
+    merged.push(cur[0..col])
+    let piece: str = if c == '(' { "(" }
+        else if c == ')' { ")" }
+        else if c == '[' { "[" }
+        else if c == ']' { "]" }
+        else if c == '{' { "{" }
+        else if c == '}' { "}" }
+        else if c == '"' { "\"" }
+        else if c == '\'' { "'" }
+        else { "`" }
+    merged.push(piece)
+    merged.push(cur[col..cur.len])
+    b.lines[line] = move merged
+}
+
+/// Insert typed text with auto-closing brackets/quotes, the
+/// way VS Code/Zed type: returns true when the buffer text
+/// changed (the shell disarms its sensitive-context confirm
+/// only then), false for an overtype step or an empty insert.
+///
+/// Only a single typed character can pair or overtype;
+/// anything longer (IME commit, composed text) inserts
+/// plainly via insert, selection replaced. `brackets` gates
+/// `()`, `[]`, `{}`; `quotes` gates `"`, `'`, backtick (the
+/// shell turns quotes off in prose files, where a typed
+/// quote is punctuation, not a string delimiter).
+///
+/// - Opener/quote, no selection: the pair is inserted and
+///   the caret lands between the halves. A quote pairs only
+///   when neither neighbour is a word character, so `don't`
+///   keeps its apostrophe, `"foo` + `"` closes the string
+///   with one quote, and typing `"` before a word inserts
+///   one quote to wrap it by hand; brackets pair regardless
+///   of neighbours (`foo(` and `(` before a word both pair).
+/// - Opener/quote with a selection: the selection is wrapped
+///   in the pair and stays selected (the inner text only);
+///   direction normalizes to anchor-first. A BOM at byte 0
+///   is never wrapped or displaced: the wrap starts after
+///   it, and a selection of only the BOM inserts plainly
+///   (replacing it, like any typed character).
+/// - Closer/quote with the same character immediately after
+///   the caret and no selection: overtype — the caret steps
+///   over it, no text change, no undo step, never dirtying.
+///   This is how a typed pair is closed by hand. A closer
+///   anywhere else inserts plainly (unbalanced closers are
+///   the user's to type).
+/// - A caret before a BOM (byte 0) acts after the BOM for
+///   every bracket/quote character — pair, overtype, plain
+///   closer, and a quote whose gate is off (prose file or
+///   the toggle off) alike — so the BOM stays at byte 0
+///   like every other line op keeps it, and undo restores
+///   the pre-BOM caret. Plain letters and multi-character
+///   inserts keep insert's exact semantics, BOM included.
+///
+/// Pair insertion and wrapping are one undo step each. There
+/// is no Enter-expansion between `{}` yet (newline copies
+/// indentation as usual) and no string/comment awareness:
+/// typing `(` inside a string or comment pairs there too,
+/// as the plain-text rule above states.
+pub fn Buffer.insert_typed(
+    mut b: Buffer, move text: str, brackets: bool, quotes: bool,
+) -> bool {
+    let range = buf_range(b)
+    if text.len != 1 {
+        if text.is_empty() && range.is_none() { return false }
+        b.insert(move text)
+        return true
+    }
+    // A stale anchor (anchor == caret, left by Shift+arrow
+    // forth-and-back or Shift+click on the caret) is not a
+    // selection (buf_range is None), but moving the caret
+    // without clearing it would manufacture a phantom
+    // selection over whatever the caret steps across — the
+    // overtype step and the BOM bump below both move the
+    // caret without going through insert. Clear it up front.
+    if range.is_none() { b.has_anchor = false }
+    let c: u8 = text.byte(0)
+    let is_bracket: bool = c == '(' || c == ')' || c == '['
+        || c == ']' || c == '{' || c == '}'
+    let is_quote: bool = c == '"' || c == '\'' || c == '`'
+    let enabled: bool = (is_bracket && brackets)
+        || (is_quote && quotes)
+    if range.is_none() && (is_bracket || is_quote) {
+        // No selection: every bracket/quote character acts
+        // after a BOM the caret sits before, never before
+        // it — pair, overtype, plain closer, and a gated-off
+        // quote (prose file, toggle off) alike. eff is the
+        // column the character acts at; the caret itself
+        // only moves there once undo is snapshotted, so
+        // undo restores the pre-BOM caret.
+        let bom: u64 = if b.caret_line == 0 {
+            buf_line_start_col(b, 0)
+        } else {
+            0
+        }
+        let eff: u64 = if b.caret_col < bom { bom } else { b.caret_col }
+        let cur: str = b.lines[b.caret_line].clone()
+        // Overtype: a typed closer/quote steps over the same
+        // character already sitting at the effective caret.
+        if enabled && (c == ')' || c == ']' || c == '}' || is_quote)
+            && eff < cur.len && cur.byte(eff) == c {
+            b.caret_col = eff + 1
+            b.goal_col = b.caret_col
+            return false
+        }
+        let close: u8 = buf_pair_close(c)
+        // A quote pairs only between non-word neighbours
+        // (see the doc comment); the BOM itself is not a
+        // word neighbour, so a caret right after it pairs.
+        let quote_single: bool = is_quote && (
+            (eff > bom && buf_word_byte(cur.byte(eff - 1)))
+            || (eff < cur.len && buf_word_byte(cur.byte(eff))))
+        buf_push_undo(mut b)
+        b.caret_col = eff
+        if enabled && close != 0 && !quote_single {
+            buf_insert_byte_at(mut b, b.caret_line, eff, close)
+            buf_insert_byte_at(mut b, b.caret_line, eff, c)
+        } else {
+            buf_insert_byte_at(mut b, b.caret_line, eff, c)
+        }
+        b.caret_col = eff + 1
+        b.goal_col = b.caret_col
+        return true
+    }
+    if !enabled {
+        b.insert(move text)
+        return true
+    }
+    let close: u8 = buf_pair_close(c)
+    if close == 0 {
+        // A closer with a selection replaces it plainly,
+        // like any typed character.
+        b.insert(move text)
+        return true
+    }
+    if range is .Some(r) {
+        let sl: u64 = r.0.0
+        let sc: u64 = r.0.1
+        let el: u64 = r.1.0
+        let ec: u64 = r.1.1
+        // The BOM is never wrapped: start the wrap after it.
+        if sl == 0 {
+            let bom: u64 = buf_line_start_col(b, 0)
+            if sc < bom { sc = bom }
+        }
+        if sl == el && sc >= ec {
+            // The selection was only the BOM (or empty once
+            // the BOM is excluded): typed text replaces it,
+            // exactly like a plain insert.
+            b.insert(move text)
+            return true
+        }
+        buf_push_undo(mut b)
+        buf_insert_byte_at(mut b, el, ec, close)
+        buf_insert_byte_at(mut b, sl, sc, c)
+        b.anchor_line = sl
+        b.anchor_col = sc + 1
+        b.has_anchor = true
+        b.caret_line = el
+        b.caret_col = ec + if el == sl { 1 } else { 0 }
+        b.goal_col = b.caret_col
+        return true
+    }
+    // Unreachable: no selection with a bracket/quote is
+    // handled above, and every other single character
+    // inserted plainly. Keep a plain insert as the fallback
+    // rather than dropping typed text.
+    b.insert(move text)
+    true
+}
+
+/// Backspace for typed editing: when the caret sits
+/// between a matching pair (`(|)`, `[|]`, `{|}`, `"|"`,
+/// `'|'`, backtick pair), both halves delete as one undo
+/// step — including a pair that was already in the file,
+/// not only one auto-close just inserted (VS Code's
+/// autoClosingDelete "always" semantics). `brackets` and
+/// `quotes` gate the two pair families exactly as in
+/// insert_typed, so in a prose file (quotes off) backspace
+/// between quotes deletes one quote while backspace
+/// between brackets still deletes both; with both off,
+/// backspace is exactly Buffer.backspace. Anything else —
+/// a selection, a mismatched neighbour, a pair split
+/// across lines — is plain backspace. A stale anchor
+/// (anchor == caret) is cleared first, like insert_typed:
+/// pair deletion moves the caret, and a leftover anchor
+/// would become a phantom (possibly out-of-bounds)
+/// selection.
+pub fn Buffer.backspace_typed(
+    mut b: Buffer, brackets: bool, quotes: bool,
+) {
+    if buf_range(b).is_none() { b.has_anchor = false }
+    if buf_range(b).is_none() && b.caret_col > 0 {
+        let cur: str = b.lines[b.caret_line].clone()
+        if b.caret_col < cur.len {
+            let prev: u8 = cur.byte(b.caret_col - 1)
+            let next: u8 = cur.byte(b.caret_col)
+            let gated: bool = if prev == '(' || prev == '['
+                || prev == '{' {
+                brackets
+            } else {
+                quotes
+            }
+            if gated && next != 0 && buf_pair_close(prev) == next {
+                buf_push_undo(mut b)
+                let merged: str = ""
+                merged.push(cur[0..b.caret_col - 1])
+                merged.push(cur[b.caret_col + 1..cur.len])
+                b.lines[b.caret_line] = move merged
+                b.caret_col -= 1
+                b.goal_col = b.caret_col
+                return
+            }
+        }
+    }
+    b.backspace()
 }
 
 /// Move one character left (wrapping to the previous line), or collapse a
@@ -3903,4 +4154,268 @@ test "buffer: transform_case BOM, CRLF and non-ASCII pass through" {
     dash.set_caret(0, 2, false)
     assert dash.transform_case(.Upper)
     assert dash.text() == "HELLO—WORLD"
+}
+
+test "buffer: insert_typed pairs brackets and quotes, overtypes closers" {
+    // Each opener pairs with the caret between the halves,
+    // and typing the closer overtypes it: no text change,
+    // no undo step for the overtype, one for the pair.
+    let b = Buffer.from_text("foo")
+    b.set_caret(0, 3, false)
+    assert b.insert_typed("(", true, true)
+    assert b.text() == "foo()" && b.caret() == (0, 4)
+    assert b.dirty()
+    assert !b.insert_typed(")", true, true)
+    assert b.text() == "foo()" && b.caret() == (0, 5)
+    assert b.undo()
+    assert b.text() == "foo" && !b.undo()
+    // Brackets pair before a word and nest.
+    let c = Buffer.from_text("bar")
+    assert c.insert_typed("[", true, true)
+    assert c.text() == "[]bar" && c.caret() == (0, 1)
+    assert c.insert_typed("{", true, true)
+    assert c.text() == "[{}]bar" && c.caret() == (0, 2)
+    assert !c.insert_typed("}", true, true)
+    assert !c.insert_typed("]", true, true)
+    assert c.caret() == (0, 4)
+    // A closer with nothing to overtype inserts plainly,
+    // and a mismatched closer does not overtype.
+    let d = Buffer.from_text("x")
+    d.set_caret(0, 1, false)
+    assert d.insert_typed(")", true, true)
+    assert d.text() == "x)"
+    let e = Buffer.from_text("(]")
+    e.set_caret(0, 1, false)
+    assert e.insert_typed(")", true, true)
+    assert e.text() == "()]" && e.caret() == (0, 2)
+    // Quotes pair between non-word neighbours and overtype.
+    let q = Buffer.from_text("x = ;")
+    q.set_caret(0, 4, false)
+    assert q.insert_typed("\"", true, true)
+    assert q.text() == "x = \"\";" && q.caret() == (0, 5)
+    assert q.insert_typed("a", true, true)
+    assert !q.insert_typed("\"", true, true)
+    assert q.text() == "x = \"a\";" && q.caret() == (0, 7)
+    // Apostrophe after a word, quote before a word, and a
+    // closing quote after a word are single, never paired.
+    let w = Buffer.from_text("don")
+    w.set_caret(0, 3, false)
+    assert w.insert_typed("'", true, true)
+    assert w.text() == "don'" && w.caret() == (0, 4)
+    let w2 = Buffer.from_text("foo")
+    assert w2.insert_typed("\"", true, true)
+    assert w2.text() == "\"foo" && w2.caret() == (0, 1)
+    let w3 = Buffer.from_text("\"foo")
+    w3.set_caret(0, 4, false)
+    assert w3.insert_typed("\"", true, true)
+    assert w3.text() == "\"foo\"" && w3.caret() == (0, 5)
+    // Backtick pairs like a quote; a non-ASCII neighbour
+    // counts as a word character for the guard.
+    let bt = Buffer.from_text("")
+    assert bt.insert_typed("`", true, true)
+    assert bt.text() == "``" && bt.caret() == (0, 1)
+    let uni = Buffer.from_text("café")
+    uni.set_caret(0, 5, false)
+    assert uni.insert_typed("'", true, true)
+    assert uni.text() == "café'"
+    // Gates: brackets off / quotes off insert plainly, and
+    // overtype is gated too.
+    let g = Buffer.from_text("()")
+    g.set_caret(0, 1, false)
+    assert g.insert_typed(")", false, true)
+    assert g.text() == "())"
+    let g2 = Buffer.from_text("")
+    assert g2.insert_typed("(", false, true)
+    assert g2.text() == "("
+    assert g2.insert_typed("\"", true, false)
+    assert g2.text() == "(\""
+    // Multi-character typed text and angle brackets insert
+    // plainly; empty text with no selection changes nothing.
+    let m = Buffer.from_text("ab")
+    m.set_caret(0, 1, false)
+    assert m.insert_typed("()", true, true)
+    assert m.text() == "a()b" && m.caret() == (0, 3)
+    assert m.insert_typed("<", true, true)
+    assert m.text() == "a()<b"
+    let m2 = Buffer.from_text("x")
+    assert !m2.insert_typed("", true, true)
+    assert !m2.dirty() && !m2.undo()
+    // Stale anchor (anchor == caret, Shift+arrow forth-and-
+    // back): overtype must not manufacture a selection over
+    // the closer, and the next typed character appends
+    // after it instead of replacing it.
+    let st = Buffer.from_text("()")
+    st.set_caret(0, 1, false)
+    st.set_caret(0, 1, true)
+    assert st.selection().is_none()
+    assert !st.insert_typed(")", true, true)
+    assert st.caret() == (0, 2)
+    assert st.selection().is_none()
+    assert st.insert_typed("x", true, true)
+    assert st.text() == "()x"
+}
+
+test "buffer: insert_typed wraps selection, BOM pinned, one undo" {
+    // Selection stays selected inside the pair.
+    let b = Buffer.from_text("foo bar")
+    b.set_caret(0, 0, false)
+    b.set_caret(0, 3, true)
+    assert b.insert_typed("(", true, true)
+    assert b.text() == "(foo) bar"
+    assert b.selected_text() == "foo"
+    assert b.caret() == (0, 4)
+    assert b.undo()
+    assert b.text() == "foo bar" && !b.undo()
+    // Reversed selection normalizes anchor-first; a quote
+    // wraps even between word neighbours.
+    let r = Buffer.from_text("afoo b")
+    r.set_caret(0, 4, false)
+    r.set_caret(0, 1, true)
+    assert r.insert_typed("\"", true, true)
+    assert r.text() == "a\"foo\" b"
+    assert r.selected_text() == "foo"
+    // Multi-line selection wraps at both ends.
+    let ml = Buffer.from_text("one\ntwo\nthree")
+    ml.set_caret(0, 1, false)
+    ml.set_caret(2, 2, true)
+    assert ml.insert_typed("[", true, true)
+    assert ml.text() == "o[ne\ntwo\nth]ree"
+    assert ml.selected_text() == "ne\ntwo\nth"
+    assert ml.caret() == (2, 2)
+    // With the gate off a typed opener replaces the
+    // selection plainly, like any typed character.
+    let off = Buffer.from_text("foo")
+    off.select_all()
+    assert off.insert_typed("(", false, false)
+    assert off.text() == "("
+    // BOM: pairing from before it lands after it, wrapping
+    // starts after it, and a BOM-only selection is replaced
+    // plainly.
+    let bom = Buffer.from_text("\u{feff}foo")
+    assert bom.insert_typed("(", true, true)
+    assert bom.text() == "\u{feff}()foo" && bom.caret() == (0, 4)
+    let bom2 = Buffer.from_text("\u{feff}foo")
+    bom2.select_all()
+    assert bom2.insert_typed("[", true, true)
+    assert bom2.text() == "\u{feff}[foo]"
+    assert bom2.selected_text() == "foo"
+    let bom3 = Buffer.from_text("\u{feff}")
+    bom3.select_all()
+    assert bom3.insert_typed("(", true, true)
+    assert bom3.text() == "("
+    // A quote typed before the BOM lands after it, never
+    // displacing it: single before a word (the word guard
+    // still applies past the BOM), paired when the next
+    // neighbour is not a word. Undo restores the pre-BOM
+    // caret.
+    let bomq = Buffer.from_text("\u{feff}foo")
+    assert bomq.insert_typed("\"", true, true)
+    assert bomq.text() == "\u{feff}\"foo" && bomq.caret() == (0, 4)
+    assert bomq.undo()
+    assert bomq.text() == "\u{feff}foo" && bomq.caret() == (0, 0)
+    let bomq3 = Buffer.from_text("\u{feff} foo")
+    assert bomq3.insert_typed("\"", true, true)
+    assert bomq3.text() == "\u{feff}\"\" foo" && bomq3.caret() == (0, 4)
+    let bomq2 = Buffer.from_text("\u{feff}")
+    bomq2.set_caret(0, 3, false)
+    assert bomq2.insert_typed("\"", true, true)
+    assert bomq2.text() == "\u{feff}\"\"" && bomq2.caret() == (0, 4)
+    // Stale anchor at the BOM: pairing must not turn the
+    // BOM into a selection insert then deletes.
+    let boms = Buffer.from_text("\u{feff}foo")
+    boms.set_caret(0, 0, true)
+    assert boms.selection().is_none()
+    assert boms.insert_typed("(", true, true)
+    assert boms.text() == "\u{feff}()foo"
+    assert boms.selection().is_none()
+    // Closers and gated-off quotes at a pre-BOM caret act
+    // after the BOM too: overtype steps over the closer
+    // past it, a plain closer lands after it (undo
+    // restoring the pre-BOM caret), and a prose-gate quote
+    // or a toggle-off opener inserts single after it.
+    let bomc = Buffer.from_text("\u{feff})")
+    assert !bomc.insert_typed(")", true, true)
+    assert bomc.text() == "\u{feff})" && bomc.caret() == (0, 4)
+    assert !bomc.dirty() && !bomc.undo()
+    let bomc2 = Buffer.from_text("\u{feff}foo")
+    assert bomc2.insert_typed(")", true, true)
+    assert bomc2.text() == "\u{feff})foo" && bomc2.caret() == (0, 4)
+    assert bomc2.undo()
+    assert bomc2.text() == "\u{feff}foo" && bomc2.caret() == (0, 0)
+    let bomq4 = Buffer.from_text("\u{feff}foo")
+    assert bomq4.insert_typed("\"", true, false)
+    assert bomq4.text() == "\u{feff}\"foo" && bomq4.caret() == (0, 4)
+    let bomo = Buffer.from_text("\u{feff}foo")
+    assert bomo.insert_typed("(", false, false)
+    assert bomo.text() == "\u{feff}(foo" && bomo.caret() == (0, 4)
+    // Quote overtype also sees past the BOM.
+    let bomq5 = Buffer.from_text("\u{feff}\"foo\"")
+    assert !bomq5.insert_typed("\"", true, true)
+    assert bomq5.text() == "\u{feff}\"foo\"" && bomq5.caret() == (0, 4)
+}
+
+test "buffer: backspace_typed deletes a pair, else plain backspace" {
+    let b = Buffer.from_text("foo()")
+    b.set_caret(0, 4, false)
+    b.backspace_typed(true, true)
+    assert b.text() == "foo" && b.caret() == (0, 3)
+    assert b.undo()
+    assert b.text() == "foo()" && !b.undo()
+    // Quote pairs delete both halves too.
+    let q = Buffer.from_text("x = \"\"")
+    q.set_caret(0, 5, false)
+    q.backspace_typed(true, true)
+    assert q.text() == "x = " && q.caret() == (0, 4)
+    // Mismatched neighbours, a selection, and the toggle
+    // off are all plain backspace.
+    let m = Buffer.from_text("(]")
+    m.set_caret(0, 1, false)
+    m.backspace_typed(true, true)
+    assert m.text() == "]" && m.caret() == (0, 0)
+    let s = Buffer.from_text("()")
+    s.select_all()
+    s.backspace_typed(true, true)
+    assert s.text() == ""
+    let off = Buffer.from_text("()")
+    off.set_caret(0, 1, false)
+    off.backspace_typed(false, false)
+    assert off.text() == ")" && off.caret() == (0, 0)
+    // A pair split across lines is not a pair here: plain
+    // backspace merges the lines.
+    let nl = Buffer.from_text("(\n)")
+    nl.set_caret(1, 0, false)
+    nl.backspace_typed(true, true)
+    assert nl.text() == "()" && nl.caret() == (0, 1)
+    // Document start stays a clean no-op.
+    let z = Buffer.from_text("x")
+    z.backspace_typed(true, true)
+    assert z.text() == "x" && !z.dirty() && !z.undo()
+    // Stale anchor (anchor == caret): pair deletion must
+    // not leave an out-of-bounds phantom selection behind
+    // (selected_text would trap), and plain backspace
+    // clears it too.
+    let st = Buffer.from_text("()")
+    st.set_caret(0, 1, false)
+    st.set_caret(0, 1, true)
+    st.backspace_typed(true, true)
+    assert st.text() == "" && st.caret() == (0, 0)
+    assert st.selection().is_none()
+    assert st.selected_text() == ""
+    let st2 = Buffer.from_text("ab")
+    st2.set_caret(0, 1, false)
+    st2.set_caret(0, 1, true)
+    st2.backspace()
+    assert st2.text() == "b" && st2.caret() == (0, 0)
+    assert st2.selection().is_none()
+    assert st2.selected_text() == ""
+    // Quotes gate separately (prose files): backspace
+    // between quotes deletes one, between brackets both.
+    let pg = Buffer.from_text("say \"\"")
+    pg.set_caret(0, 5, false)
+    pg.backspace_typed(true, false)
+    assert pg.text() == "say \"" && pg.caret() == (0, 4)
+    let pg2 = Buffer.from_text("say ()")
+    pg2.set_caret(0, 5, false)
+    pg2.backspace_typed(true, false)
+    assert pg2.text() == "say " && pg2.caret() == (0, 4)
 }
