@@ -51,7 +51,10 @@ font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
 settings persistence for the editor font size (below), the
 light/dark theme toggle (Toggle theme in the command
 palette, persisted as `theme = light|dark` in the same
-settings file), and the 289-test count below are likewise
+settings file), the line-numbers toggle (Toggle line
+numbers in the command palette, on by default, persisted
+as `line_numbers = on|off` in the same settings file), and
+the 293-test count below are likewise
 unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
@@ -185,15 +188,22 @@ What exists:
   ratios documented in app/theme.blood — is view-only like
   zoom, and persists as `theme = light|dark` in the same
   settings file under the same merge/symlink rules, each
-  key's save preserving the other (text fields take no
+  key's save preserving the others (text fields take no
   style argument upstream, so their colours follow the
-  upstream `ui` defaults in both themes);
+  upstream `ui` defaults in both themes); the line-numbers
+  toggle (Toggle line numbers in the command palette, on
+  by default) is view-only like zoom/theme, collapses the
+  gutter to an 8pt left padding when off (no numbers, no
+  empty gutter; click mapping derives from the same gutter
+  width, so columns follow at every zoom size), and
+  persists as `line_numbers = on|off` in the same settings
+  file under the same merge/symlink rules;
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (36 today — the result limit is the command count,
+  query (37 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -222,7 +232,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **289 tests pass in this tree** (178 core + 111 app, headless;
+- **293 tests pass in this tree** (180 core + 113 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
