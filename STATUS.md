@@ -57,8 +57,12 @@ numbers in the command palette, on by default, persisted
 as `line_numbers = on|off` in the same settings file),
 auto-closing brackets/quotes (Toggle auto-closing brackets
 in the command palette, on by default, persisted as
-`auto_close = on|off` in the same settings file), and
-the 305-test count below are likewise
+`auto_close = on|off` in the same settings file), bulk tab
+close (Close other tabs / Close saved tabs in the command
+palette; unsaved tabs are never closed silently — they stay
+open and the status line reports how many were kept, the
+active tab keeps its identity when it survives), and
+the 307-test count below are likewise
 unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
@@ -251,7 +255,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (40 today — the result limit is the command count,
+  query (42 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -280,7 +284,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **305 tests pass in this tree** (189 core + 116 app, headless;
+- **307 tests pass in this tree** (189 core + 118 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
