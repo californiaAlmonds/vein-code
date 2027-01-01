@@ -521,6 +521,19 @@ pub fn load_settings_line_numbers() -> bool
     }
 }
 
+/// Load the persisted auto-close toggle from the settings
+/// file: true for on (the default on any failure, exactly
+/// like load_settings_font — same file, same first-readable
+/// candidate, same symlink refusal), false for off.
+pub fn load_settings_auto_close() -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    match host_read_live_settings() {
+        .Some(text) => vein.core.parse_settings_auto_close(text)
+        .None => true
+    }
+}
+
 /// The live settings file's text: the first readable
 /// candidate wins (see host_read_settings for what readable
 /// means), so load and save always agree on which file is
@@ -600,8 +613,8 @@ pub fn save_settings_theme(light: bool) -> bool
 
 /// Persist the line-numbers toggle (`line_numbers = on|off`)
 /// to the settings file, merging into existing text so the
-/// font size, theme, unknown keys and comments survive
-/// (vein.core.render_settings_line_numbers). Same candidate
+/// font size, theme, auto-close, unknown keys and
+/// comments survive (vein.core.render_settings_line_numbers). Same candidate
 /// choice, symlink refusal and failure semantics as
 /// save_settings_font; false on any failure and the caller
 /// keeps the toggle in memory.
@@ -611,9 +624,23 @@ pub fn save_settings_line_numbers(on: bool) -> bool
     host_save_settings(2, 0, on)
 }
 
-/// Shared save behind save_settings_font/theme/line_numbers:
-/// `kind` selects the one owned key (0 font, 1 theme, 2 line
-/// numbers; `flag` carries the theme/line-numbers value).
+/// Persist the auto-close toggle (`auto_close = on|off`)
+/// to the settings file, merging into existing text so the
+/// font size, theme, line numbers, unknown keys and
+/// comments survive (vein.core.render_settings_auto_close).
+/// Same candidate choice, symlink refusal and failure
+/// semantics as save_settings_font; false on any failure
+/// and the caller keeps the toggle in memory.
+pub fn save_settings_auto_close(on: bool) -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    host_save_settings(3, 0, on)
+}
+
+/// Shared save behind save_settings_font/theme/line_numbers/
+/// auto_close: `kind` selects the one owned key (0 font,
+/// 1 theme, 2 line numbers, 3 auto-close; `flag` carries
+/// the theme/line-numbers/auto-close value).
 /// Render it into the live settings text (or a fresh file)
 /// and write it back to the candidate load reads.
 priv fn host_save_settings(kind: u64, pt: u64, flag: bool) -> bool
@@ -656,16 +683,19 @@ priv fn host_save_settings(kind: u64, pt: u64, flag: bool) -> bool
     false
 }
 
-/// Render the owned key (font, theme or line numbers) into
-/// settings text; see host_save_settings for `kind`.
+/// Render the owned key (font, theme, line numbers or
+/// auto-close) into settings text; see host_save_settings
+/// for `kind`.
 priv fn host_render_settings(kind: u64, text: str, pt: u64, flag: bool) -> str {
     if kind == 0 {
         vein.core.render_settings_font(
             text, vein.core.clamp_editor_font_pt(pt))
     } else if kind == 1 {
         vein.core.render_settings_theme(text, flag)
-    } else {
+    } else if kind == 2 {
         vein.core.render_settings_line_numbers(text, flag)
+    } else {
+        vein.core.render_settings_auto_close(text, flag)
     }
 }
 
