@@ -40,8 +40,8 @@ documented security residuals below remain blocking for any
 production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
-line(s), join lines (Ctrl/Cmd+Shift+J), sort lines and
-convert indentation to spaces/tabs (command palette),
+line(s), join lines (Ctrl/Cmd+Shift+J), sort lines, reverse
+lines and convert indentation to spaces/tabs (command palette),
 select line(s) (command palette), the scrolling
 palette/quick-open window, and run-panel
 command-history recall (plain Up/Down) are on `main` but
@@ -62,7 +62,7 @@ close (Close other tabs / Close saved tabs in the command
 palette; unsaved tabs are never closed silently — they stay
 open and the status line reports how many were kept, the
 active tab keeps its identity when it survives), and
-the 307-test count below are likewise
+the 311-test count below are likewise
 unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
@@ -98,6 +98,11 @@ What exists:
   blank lines first ascending, stable, trailing newline never
   moved, BOM pinned at byte 0, already-sorted is a clean
   no-op, caret/selection keep their rows with columns clamped),
+  reverse lines (selected lines, or the whole buffer when
+  nothing or a single line is selected; trailing newline
+  never moved, BOM pinned at byte 0, palindromic block is a
+  clean no-op, caret/selection keep their rows with columns
+  clamped, one undo step),
   convert indentation to spaces/tabs (whole buffer; only
   each line's leading whitespace run converts — to spaces,
   each tab expands to the next multiple-of-4 column counting
@@ -172,8 +177,9 @@ What exists:
   behind an overlay/bar/confirm like the other line ops; join
   lines (Ctrl/Cmd+Shift+J, plain Ctrl/Cmd+J still toggles the
   run/git panel) is likewise in the command palette behind the
-  same guard; sort lines ascending/descending is palette-only
-  (no keyboard chord, like VS Code) behind the same guard;
+  same guard; sort lines ascending/descending and reverse
+  lines are palette-only (no keyboard chord, like VS Code)
+  behind the same guard;
   convert indentation to spaces/tabs is likewise palette-only
   behind the same guard, with a status-note no-op when the
   indentation is unchanged;
@@ -255,7 +261,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (42 today — the result limit is the command count,
+  query (43 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -284,7 +290,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **307 tests pass in this tree** (189 core + 118 app, headless;
+- **311 tests pass in this tree** (192 core + 119 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

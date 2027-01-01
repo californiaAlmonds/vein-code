@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 307 tests pass in this tree
-(189 core + 118 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 311 tests pass in this tree
+(192 core + 119 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, convert indentation, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 189 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 192 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -74,7 +74,8 @@ workspace shown is a throwaway test folder.
 ## What works today (0.2.0-dev)
 
 Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
-lines (Ctrl/Cmd+Shift+J), sort lines (command palette),
+lines (Ctrl/Cmd+Shift+J), sort lines and reverse lines
+(command palette),
 convert indentation to spaces/tabs (command palette),
 select line(s) (command palette), jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
@@ -127,7 +128,12 @@ v0.2.0-dev binaries.
   single line is selected, in plain case-sensitive lexicographic
   order with indentation in the key, blank lines first ascending,
   the trailing newline never moved, a BOM pinned at byte 0,
-  already-sorted is a clean no-op), convert indentation
+  already-sorted is a clean no-op), reverse lines (command
+  palette only, no keyboard chord; the selected lines, or the
+  whole buffer when nothing or a single line is selected, in
+  reverse order, the trailing newline never moved, a BOM
+  pinned at byte 0, a palindromic block is a clean no-op),
+  convert indentation
   to spaces/tabs (command palette only, no keyboard chord;
   the whole buffer, and only each line's leading whitespace
   converts — to spaces, each tab expands to the next
@@ -204,8 +210,8 @@ v0.2.0-dev binaries.
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 42 commands are
-  listed on an empty query, convert-indentation, transform,
+  selection through longer result lists (all 43 commands are
+  listed on an empty query, reverse-lines, convert-indentation, transform,
   zoom, theme, line-numbers, auto-closing and bulk tab-close
   commands included). The bulk tab-close commands
   (Close other tabs / Close saved tabs, unreleased) never
