@@ -48,8 +48,11 @@ unreleased for the next prerelease; jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
 to uppercase/lowercase/title case (command palette), editor
 font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
-settings persistence for the editor font size (below), and
-the 286-test count below are likewise unreleased, and the
+settings persistence for the editor font size (below), the
+light/dark theme toggle (Toggle theme in the command
+palette, persisted as `theme = light|dark` in the same
+settings file), and the 289-test count below are likewise
+unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
 
@@ -175,13 +178,22 @@ What exists:
   symlinked settings file or `vein` directory is refused
   rather than followed, reads are capped at 64 KiB, writes
   are atomic, and a failed save is silent (the zoom still
-  applies in memory);
+  applies in memory); the light/dark theme toggle (Toggle
+  theme in the command palette, dark by default) recolours
+  the themed surfaces — editor, chrome, panels, syntax, selection,
+  caret, find and bracket treatments, with computed contrast
+  ratios documented in app/theme.blood — is view-only like
+  zoom, and persists as `theme = light|dark` in the same
+  settings file under the same merge/symlink rules, each
+  key's save preserving the other (text fields take no
+  style argument upstream, so their colours follow the
+  upstream `ui` defaults in both themes);
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (35 today — the result limit is the command count,
+  query (36 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -210,7 +222,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **286 tests pass in this tree** (176 core + 110 app, headless;
+- **289 tests pass in this tree** (178 core + 111 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,
