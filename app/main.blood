@@ -291,6 +291,7 @@ pub enum Msg {
     InsertLineAbove
     JoinLines
     SortLines { descending: bool }
+    ConvertIndentation { to_spaces: bool }
     SelectLines
     JumpToBracket
     TransformCase { mode: vein.core.CaseTransform }
@@ -965,6 +966,33 @@ priv fn apply_sort_lines(mut s: State, descending: bool) {
     }
 }
 
+/// Convert the whole buffer's indentation to spaces or tabs
+/// in the active tab, with shared status notes. The caller
+/// owns the guard policy: the palette message refuses behind
+/// any overlay/bar/confirm, exactly like sort lines. There
+/// is no keyboard chord (VS Code has none by default); this
+/// is palette-only, so the help overlay (keyboard shortcuts
+/// only) has no row for it. Disarms an armed
+/// sensitive-context confirm only when the text actually
+/// changes; a no-op keeps it valid.
+priv fn apply_convert_indentation(mut s: State, to_spaces: bool) {
+    if !has_tab(s) {
+        s.status = "Convert indentation: no file open"
+        return
+    }
+    if s.tabs[s.active].buf.convert_indentation(to_spaces) {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = if to_spaces {
+            "Converted indentation to spaces"
+        } else {
+            "Converted indentation to tabs"
+        }
+    } else {
+        s.status = "Indentation unchanged"
+    }
+}
+
 /// Select the caret line (or widen/expand the selection to
 /// whole lines) in the active tab, with shared status notes.
 /// The caller owns the guard policy: the palette message
@@ -1134,6 +1162,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Delete word left", "Delete word right",
         "Insert line below", "Insert line above", "Join lines",
         "Sort lines ascending", "Sort lines descending",
+        "Convert indentation to spaces", "Convert indentation to tabs",
         "Select line(s)", "Jump to matching bracket",
         "Transform to Uppercase", "Transform to Lowercase",
         "Transform to Title Case",
@@ -1148,7 +1177,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (38 today) in the scrolling window instead of
+        // all (40 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1158,7 +1187,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (38 today) or up to 30 files, so
+/// return every command (40 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -2334,6 +2363,18 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_sort_lines(mut s, descending)
             }
         }
+        .ConvertIndentation { to_spaces } => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like sort lines. The palette path closes the
+            // palette before this message is handled, so it is
+            // not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Convert indentation: close the current panel first (Esc)"
+            } else {
+                apply_convert_indentation(mut s, to_spaces)
+            }
+        }
         .SelectLines => {
             // Refuse behind an overlay/bar/confirm, exactly
             // like sort lines. The palette path closes the
@@ -3168,6 +3209,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.SortLines { descending: false })
     } else if name == "Sort lines descending" {
         cmds.send(.SortLines { descending: true })
+    } else if name == "Convert indentation to spaces" {
+        cmds.send(.ConvertIndentation { to_spaces: true })
+    } else if name == "Convert indentation to tabs" {
+        cmds.send(.ConvertIndentation { to_spaces: false })
     } else if name == "Select line(s)" {
         cmds.send(.SelectLines)
     } else if name == "Jump to matching bracket" {

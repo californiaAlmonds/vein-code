@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  the test count is now 299.)
+  the test count is now 305.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -154,7 +154,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (the test count is now 299). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (the test count is now 305). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -205,7 +205,23 @@ architecture.md intact.
   moved, a BOM pinned at byte 0, already-sorted a clean no-op,
   caret/selection keeping their rows with columns clamped, one
   undo step, refusing behind an overlay/bar/confirm like the
-  other line ops. Select line(s) landed: command-palette-only
+  other line ops. Convert indentation landed:
+  command-palette-only to spaces/tabs (no keyboard chord,
+  like VS Code) over the whole buffer — only each line's
+  leading whitespace run converts (to spaces, each tab
+  expands to the next multiple-of-4 column counting what
+  precedes it; to tabs, every group of four consecutive
+  spaces becomes one tab, leftover spaces and existing tabs
+  stay and an existing tab resets the space count),
+  blank/all-whitespace lines skipped entirely,
+  interior/trailing whitespace untouched, a BOM pinned at
+  byte 0 and never counted as indentation with the
+  indentation after it still converting, caret/selection
+  rows unchanged with columns mapped through the conversion
+  and direction preserved, unchanged indentation a clean
+  no-op, one undo step, refusing behind an
+  overlay/bar/confirm like the other line ops. Select
+  line(s) landed: command-palette-only
   (Ctrl/Cmd+L toggles the agent panel, so there is no chord
   for it) whole-line selection — the caret line, or every
   line the selection touches (a column-0 selection end
@@ -238,9 +254,9 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (38,
-  transform, zoom, theme, line-numbers and auto-closing
-  commands included) instead of capping
+  palette now lists every command on an empty query (40,
+  convert-indentation, transform, zoom, theme, line-numbers
+  and auto-closing commands included) instead of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
   (also Zoom In/Out/Reset in the command palette), 9-24pt
@@ -252,7 +268,8 @@ architecture.md intact.
   text so unknown keys/comments survive; see Themes +
   settings UI above for what remains). Like the Alt
   move/copy parity
-  above, join lines, sort lines, select line(s), jump
+  above, join lines, sort lines, convert indentation,
+  select line(s), jump
   to matching bracket, transform case, editor zoom and
   settings persistence, the light/dark theme toggle, the
   line-numbers toggle and auto-closing brackets/quotes

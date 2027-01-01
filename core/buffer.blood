@@ -1587,6 +1587,150 @@ pub fn Buffer.sort_lines(mut b: Buffer, descending: bool) -> bool {
     true
 }
 
+/// Convert one leading-whitespace run (spaces/tabs only) for
+/// Buffer.convert_indentation. To spaces: existing spaces stay
+/// and each tab expands to spaces up to the next multiple-of-4
+/// column (tab-stop, counting the spaces/tabs before it), so
+/// "\t" -> "    ", " \t" -> "    " and "     \t" -> eight
+/// spaces. To tabs: every group of four consecutive spaces
+/// becomes one tab, leftover spaces (1-3) stay, and existing
+/// tabs stay and reset the consecutive-space count, so
+/// "        " -> "\t\t", "      " -> "\t  " and
+/// "  \t    " -> "  \t\t".
+priv fn buf_convert_indent_run(run: str, to_spaces: bool) -> str {
+    let out: str = ""
+    if to_spaces {
+        let col: u64 = 0
+        for i in 0..run.len {
+            if run.byte(i) == '\t' {
+                let n: u64 = BUF_INDENT_WIDTH - (col % BUF_INDENT_WIDTH)
+                for _ in 0..n { out.push(" ") }
+                col += n
+            } else {
+                out.push(" ")
+                col += 1
+            }
+        }
+    } else {
+        let pending: u64 = 0
+        for i in 0..run.len {
+            if run.byte(i) == '\t' {
+                for _ in 0..pending { out.push(" ") }
+                pending = 0
+                out.push("\t")
+            } else {
+                pending += 1
+                if pending == BUF_INDENT_WIDTH {
+                    out.push("\t")
+                    pending = 0
+                }
+            }
+        }
+        for _ in 0..pending { out.push(" ") }
+    }
+    out
+}
+
+/// Line `i` with its leading whitespace converted (see
+/// buf_convert_indent_run), or the line unchanged when it is
+/// blank / all-whitespace: those lines are skipped entirely,
+/// so conversion never creates or destroys trailing
+/// whitespace on them. Only the run before the first
+/// non-whitespace byte converts; interior and trailing
+/// whitespace is untouched. A UTF-8 BOM at byte 0 of line 0
+/// stays pinned there and is never counted as indentation;
+/// the indentation after it still converts (unlike
+/// indent/outdent, which skip a BOM first line entirely).
+priv fn buf_convert_indent_line(b: Buffer, i: u64, to_spaces: bool) -> str {
+    let line: str = b.lines[i].clone()
+    let start: u64 = if i == 0 && line.starts_with("\u{feff}") { 3 } else { 0 }
+    let indent: u64 = buf_indent_of(line[start..line.len].clone())
+    if start + indent >= line.len { return line }
+    let out: str = if start > 0 { "\u{feff}" } else { "" }
+    out.push(buf_convert_indent_run(
+        line[start..start + indent].clone(), to_spaces))
+    out.push(line[start + indent..line.len])
+    out
+}
+
+/// Adjusted column for a caret/anchor endpoint at (line, col)
+/// after convert_indentation, computed against the pre-edit
+/// text. Rows never change. A column at/after the old
+/// leading-run end shifts by (new leading length - old
+/// leading length), staying on the same character; a column
+/// inside the leading run maps to the converted length of
+/// that column's prefix under the same conversion. Endpoints
+/// on blank / all-whitespace lines (skipped) stay put, and an
+/// endpoint before or inside a byte-0 BOM lands right after
+/// it, never before it.
+priv fn buf_convert_indent_adjust(
+    b: Buffer, line: u64, col: u64, to_spaces: bool,
+) -> u64 {
+    if line >= b.lines.len() { return col }
+    let text: str = b.lines[line].clone()
+    let start: u64 = if line == 0 && text.starts_with("\u{feff}") {
+        3
+    } else {
+        0
+    }
+    if col <= start { return start }
+    let indent: u64 = buf_indent_of(text[start..text.len].clone())
+    if start + indent >= text.len { return col }
+    let body_col: u64 = col - start
+    if body_col < indent {
+        start + buf_convert_indent_run(
+            text[start..col].clone(), to_spaces).len
+    } else {
+        let new_len: u64 = buf_convert_indent_run(
+            text[start..start + indent].clone(), to_spaces).len
+        start + new_len + (body_col - indent)
+    }
+}
+
+/// Convert the indentation of the whole buffer to spaces
+/// (`to_spaces` true) or to tabs, VS Code "Convert
+/// Indentation to Spaces/Tabs" style (palette-only there, and
+/// here). Only each line's leading whitespace run converts
+/// (see buf_convert_indent_run for the tab-stop and
+/// four-space-group rules); interior/trailing whitespace is
+/// untouched and blank / all-whitespace lines are skipped
+/// entirely. A UTF-8 BOM at byte 0 stays pinned there, is
+/// never counted as indentation, and the indentation after
+/// it still converts. Caret/selection rows are unchanged,
+/// columns map per buf_convert_indent_adjust, and the
+/// selection direction/anchor is preserved. When nothing in
+/// the buffer changes this is a clean no-op: returns false,
+/// records no undo step, does not dirty, and leaves
+/// caret/selection untouched. A change is exactly one undo
+/// step, restoring the pre-conversion text and
+/// caret/selection.
+pub fn Buffer.convert_indentation(mut b: Buffer, to_spaces: bool) -> bool {
+    let converted: Vec<str> = []
+    let changed = false
+    for i in 0..b.lines.len() {
+        let line = buf_convert_indent_line(b, i, to_spaces)
+        if line != b.lines[i] { changed = true }
+        converted.push(move line)
+    }
+    if !changed { return false }
+    let new_caret_col = buf_convert_indent_adjust(
+        b, b.caret_line, b.caret_col, to_spaces)
+    let new_anchor_col = buf_convert_indent_adjust(
+        b, b.anchor_line, b.anchor_col, to_spaces)
+    buf_push_undo(mut b)
+    b.lines = move converted
+    let caret = buf_clamp_pos(b.lines, b.caret_line, new_caret_col)
+    b.caret_line = caret.0
+    b.caret_col = caret.1
+    b.goal_col = caret.1
+    if b.has_anchor {
+        let anchor = buf_clamp_pos(b.lines, b.anchor_line, new_anchor_col)
+        b.anchor_line = anchor.0
+        b.anchor_col = anchor.1
+    }
+    true
+}
+
 /// Byte column where selectable content starts on `line`: 0,
 /// except line 0 with a UTF-8 BOM, where it is 3 (the BOM is
 /// three UTF-8 bytes stored at the start of the line string,
@@ -3611,6 +3755,200 @@ test "buffer: sort_lines BOM pinned at byte 0" {
     sel.set_caret(3, 1, true)
     assert sel.sort_lines(false)
     assert sel.text() == "\u{feff}zebra\na\nb\nc\n"
+}
+
+test "buffer: convert_indentation to spaces, tab-stops, blanks, interior" {
+    // Each leading tab expands to the next multiple-of-4
+    // column, counting preceding leading spaces/tabs: "\t" and
+    // " \t" both land at column 4, five spaces plus a tab at
+    // column 8. Existing leading spaces stay. Blank and
+    // all-whitespace lines are skipped entirely (their tabs
+    // survive), and interior/trailing whitespace is untouched.
+    let buf = Buffer.from_text(
+        "\tx\n\t\ty\n \tz\n     \tw\n  \t  \tv\nno\n a\tb \t \n\t \n\n    already\n")
+    assert buf.convert_indentation(true)
+    assert buf.text()
+        == "    x\n        y\n    z\n        w\n        v\nno\n a\tb \t \n\t \n\n    already\n"
+    assert buf.dirty()
+    // Converting to spaces again changes nothing on the
+    // content lines (the skipped all-whitespace line still
+    // holds its tab): clean no-op, no new undo step.
+    let rev = buf.revision()
+    assert !buf.convert_indentation(true)
+    assert buf.revision() == rev
+    // One undo step restores the original text and clean state.
+    assert buf.undo()
+    assert buf.text()
+        == "\tx\n\t\ty\n \tz\n     \tw\n  \t  \tv\nno\n a\tb \t \n\t \n\n    already\n"
+    assert !buf.dirty() && !buf.undo()
+    assert buf.redo()
+    assert buf.text()
+        == "    x\n        y\n    z\n        w\n        v\nno\n a\tb \t \n\t \n\n    already\n"
+}
+
+test "buffer: convert_indentation to tabs, groups, leftovers, mixed runs" {
+    // Every group of four consecutive leading spaces becomes
+    // one tab; leftover spaces stay; existing tabs stay and
+    // reset the consecutive-space count ("  \t    " keeps its
+    // two spaces, then the tab, then four spaces -> a tab).
+    // Blank / all-whitespace lines are skipped entirely, and
+    // interior spaces are untouched.
+    let buf = Buffer.from_text(
+        "        x\n      y\n  \t    z\n     \t     w\n   v\n\t\tu\na    b\n    \n\n")
+    assert buf.convert_indentation(false)
+    assert buf.text()
+        == "\t\tx\n\t  y\n  \t\tz\n\t \t\t w\n   v\n\t\tu\na    b\n    \n\n"
+    assert buf.dirty()
+    // Already converted: no group of four consecutive leading
+    // spaces remains on a content line, so a second run is a
+    // clean no-op with no new undo step.
+    let rev = buf.revision()
+    assert !buf.convert_indentation(false)
+    assert buf.revision() == rev
+    assert buf.undo()
+    assert buf.text()
+        == "        x\n      y\n  \t    z\n     \t     w\n   v\n\t\tu\na    b\n    \n\n"
+    assert !buf.dirty() && !buf.undo()
+}
+
+test "buffer: convert_indentation BOM pinned, indent after it converts" {
+    // The BOM stays at byte 0 and is never counted as
+    // indentation; the tab after it still expands, and a
+    // caret before the BOM lands right after it, never
+    // before it.
+    let buf = Buffer.from_text("\u{feff}\tx\n\ty\n")
+    buf.set_caret(0, 0, false)
+    assert buf.convert_indentation(true)
+    assert buf.text() == "\u{feff}    x\n    y\n"
+    assert buf.caret().0 == 0 && buf.caret().1 == 3
+    // A caret on the first content character after the BOM
+    // shifts with the converted indentation.
+    let after = Buffer.from_text("\u{feff}\tx\n")
+    after.set_caret(0, 4, false)
+    assert after.convert_indentation(true)
+    assert after.text() == "\u{feff}    x\n"
+    assert after.caret().0 == 0 && after.caret().1 == 7
+    // To tabs after a BOM: eight spaces become two tabs, the
+    // BOM still first.
+    let tabs = Buffer.from_text("\u{feff}        x\n")
+    tabs.set_caret(0, 11, false)
+    assert tabs.convert_indentation(false)
+    assert tabs.text() == "\u{feff}\t\tx\n"
+    assert tabs.caret().0 == 0 && tabs.caret().1 == 5
+    // A BOM-only / all-whitespace first line is skipped like
+    // any blank line; the BOM is not displaced.
+    let blank = Buffer.from_text("\u{feff}\t \n\tx\n")
+    assert blank.convert_indentation(true)
+    assert blank.text() == "\u{feff}\t \n    x\n"
+}
+
+test "buffer: convert_indentation caret/selection mapping" {
+    // Caret at/after the old leading-run end shifts by the
+    // length delta, staying on the same character.
+    let after = Buffer.from_text("\t\tx\n")
+    after.set_caret(0, 2, false)
+    assert after.convert_indentation(true)
+    assert after.text() == "        x\n"
+    assert after.caret().0 == 0 && after.caret().1 == 8
+    let after_tabs = Buffer.from_text("        x\n")
+    after_tabs.set_caret(0, 9, false)
+    assert after_tabs.convert_indentation(false)
+    assert after_tabs.text() == "\t\tx\n"
+    assert after_tabs.caret().0 == 0 && after_tabs.caret().1 == 3
+    // Caret inside the leading run maps to the converted
+    // length of its prefix: after one of two tabs -> column
+    // 4; after two of eight spaces -> 2, after four -> 1
+    // (one tab), after six -> 3 (tab + two spaces).
+    let inside = Buffer.from_text("\t\tx\n")
+    inside.set_caret(0, 1, false)
+    assert inside.convert_indentation(true)
+    assert inside.caret().0 == 0 && inside.caret().1 == 4
+    let inside2 = Buffer.from_text(" \tx\n")
+    inside2.set_caret(0, 1, false)
+    assert inside2.convert_indentation(true)
+    assert inside2.text() == "    x\n"
+    assert inside2.caret().0 == 0 && inside2.caret().1 == 1
+    let inside_tabs = Buffer.from_text("        x\n")
+    inside_tabs.set_caret(0, 2, false)
+    assert inside_tabs.convert_indentation(false)
+    assert inside_tabs.caret().0 == 0 && inside_tabs.caret().1 == 2
+    let inside_tabs4 = Buffer.from_text("        x\n")
+    inside_tabs4.set_caret(0, 4, false)
+    assert inside_tabs4.convert_indentation(false)
+    assert inside_tabs4.caret().0 == 0 && inside_tabs4.caret().1 == 1
+    let inside_tabs6 = Buffer.from_text("        x\n")
+    inside_tabs6.set_caret(0, 6, false)
+    assert inside_tabs6.convert_indentation(false)
+    assert inside_tabs6.caret().0 == 0 && inside_tabs6.caret().1 == 3
+    // A reversed selection keeps its direction: the caret
+    // stays the start end, the anchor the far end, each
+    // endpoint mapped on its own row.
+    let sel = Buffer.from_text("\ta\n        b\n")
+    sel.set_caret(1, 9, false)
+    sel.set_caret(0, 1, true)
+    assert sel.convert_indentation(true)
+    assert sel.text() == "    a\n        b\n"
+    assert sel.caret().0 == 0 && sel.caret().1 == 4
+    let range = sel.selection()
+    assert range.is_some()
+    if range is .Some(r) {
+        assert r.0.0 == 0 && r.0.1 == 4
+        assert r.1.0 == 1 && r.1.1 == 9
+    }
+    // One undo step restores text, caret and selection.
+    assert sel.undo()
+    assert sel.text() == "\ta\n        b\n"
+    assert sel.caret().0 == 0 && sel.caret().1 == 1
+    let restored = sel.selection()
+    assert restored.is_some()
+    if restored is .Some(r) {
+        assert r.0.0 == 0 && r.0.1 == 1
+        assert r.1.0 == 1 && r.1.1 == 9
+    }
+    assert !sel.dirty()
+}
+
+test "buffer: convert_indentation no-op purity" {
+    // Nothing to change in either direction: returns false,
+    // no undo step, no dirtying, caret/selection untouched,
+    // revision unchanged.
+    let spaces = Buffer.from_text("    x\n  y\nno\n")
+    spaces.set_caret(0, 2, false)
+    spaces.set_caret(1, 3, true)
+    let rev = spaces.revision()
+    assert !spaces.convert_indentation(true)
+    assert spaces.text() == "    x\n  y\nno\n"
+    assert !spaces.dirty() && !spaces.undo()
+    assert spaces.revision() == rev
+    assert spaces.caret().0 == 1 && spaces.caret().1 == 3
+    let range = spaces.selection()
+    assert range.is_some()
+    if range is .Some(r) {
+        assert r.0.0 == 0 && r.0.1 == 2
+        assert r.1.0 == 1 && r.1.1 == 3
+    }
+    let tabs = Buffer.from_text("\tx\n  \ty\n   z\n")
+    assert !tabs.convert_indentation(false)
+    assert tabs.text() == "\tx\n  \ty\n   z\n"
+    assert !tabs.dirty() && !tabs.undo()
+    // Blank / all-whitespace only, and the empty buffer:
+    // skipped lines never make a change on their own.
+    let blank = Buffer.from_text("\t \n    \n\n")
+    assert !blank.convert_indentation(true)
+    assert !blank.convert_indentation(false)
+    assert blank.text() == "\t \n    \n\n"
+    assert !blank.dirty() && !blank.undo()
+    let empty = Buffer.from_text("")
+    assert !empty.convert_indentation(true)
+    assert !empty.convert_indentation(false)
+    assert empty.text() == "" && !empty.dirty() && !empty.undo()
+    // Converting after an undo invalidates redo.
+    let redo = Buffer.from_text("\tx\n")
+    redo.insert("y")
+    assert redo.undo()
+    assert redo.convert_indentation(true)
+    assert !redo.redo()
+    assert redo.text() == "    x\n"
 }
 
 test "buffer: select_lines caret line, expand downward, buffer end" {
