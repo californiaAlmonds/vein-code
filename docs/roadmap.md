@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  the test count is now 275.)
+  the test count is now 286.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -105,10 +105,14 @@ architecture.md intact.
   agent search tool, and render virtualization (visible editor
   window, sliced find matches, capped tree/transcript/diff).
 - **Multi-root workspaces** and workspace trust prompts.
-- **Themes + settings UI:** colour themes, font size/family, keybindings
+- **Themes + settings UI:** colour themes, font family, keybindings
   file. Settings stay plain files outside the repo. (Editor
-  font zoom landed in-memory, unreleased: Ctrl/Cmd+= / - / 0,
-  9-24pt; persisting the size is part of this item.)
+  font zoom landed, unreleased: Ctrl/Cmd+= / - / 0, 9-24pt,
+  and the size now persists across restarts in the plain
+  settings file — `editor_font_pt` in
+  `$XDG_CONFIG_HOME/vein/settings`, `~/.config/vein/settings`,
+  or `%APPDATA%\vein\settings`, separate from the agent
+  config; themes, font family and a settings UI remain.)
 - **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
@@ -130,7 +134,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (the test count is now 275). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (the test count is now 286). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -222,12 +226,14 @@ architecture.md intact.
   around the 13pt default, editor surface and gutter only,
   line height font+5 with click mapping, wheel, rendered
   window and visible-line count all deriving from it;
-  view-only, in-memory only (resets on restart — persisting
-  it waits for the settings file under Themes + settings
-  UI above). Like the Alt move/copy parity
+  view-only, and the size persists across restarts in the
+  settings file (`editor_font_pt`, merged into existing
+  text so unknown keys/comments survive; see Themes +
+  settings UI above for what remains). Like the Alt
+  move/copy parity
   above, join lines, sort lines, select line(s), jump
-  to matching bracket, transform case and editor zoom are
-  unreleased
+  to matching bracket, transform case, editor zoom and
+  settings persistence are unreleased
   for the next prerelease and are not
   in the downloadable v0.2.0-dev binaries (the 244-test
   build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,

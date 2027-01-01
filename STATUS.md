@@ -1,6 +1,6 @@
 # Vein — project status
 
-Updated: 2026-12-31. Version: **0.2.0-dev** (development prerelease).
+Updated: 2027-01-01. Version: **0.2.0-dev** (development prerelease).
 
 Vein (brand **vein.code**) is a lightweight agentic IDE being built in
 [Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#22 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#26 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -25,8 +25,10 @@ word motion/deletion (PR #15), insert line below/above
 (PR #16), the v0.2.0-dev release (PR #17), Alt/Option
 move/copy line(s) (PR #18), join lines (PR #19), sort
 lines (PR #20), the scrolling palette/quick-open window
-(PR #21), and run-panel command-history recall (PR #22) are on
-`main`, CI is green on Linux, macOS (Apple Silicon), and
+(PR #21), run-panel command-history recall (PR #22), select
+line(s) (PR #23), jump to matching bracket (PR #24),
+transform case (PR #25), and editor font zoom (PR #26) are
+on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
 A **v0.2.0-dev development prerelease is live** at
@@ -46,7 +48,8 @@ unreleased for the next prerelease; jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
 to uppercase/lowercase/title case (command palette), editor
 font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
-and the 275-test count below are likewise unreleased, and the
+settings persistence for the editor font size (below), and
+the 286-test count below are likewise unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
 
@@ -156,9 +159,23 @@ What exists:
   view-only (never dirties,
   never disarms an armed confirm, no overlay/bar/confirm
   guard — while help is open no global chord is registered,
-  so it cannot zoom behind help), in-memory only and reset
-  on restart until a settings file lands, bounds named in
-  the status line instead of a silent no-op;
+  so it cannot zoom behind help), bounds named in
+  the status line instead of a silent no-op, and the size
+  persists across restarts: loaded at startup and saved
+  whenever it actually changes, in a plain settings file
+  (`$XDG_CONFIG_HOME/vein/settings`,
+  `~/.config/vein/settings`, or `%APPDATA%\vein\settings`
+  on Windows — first readable wins, and a save writes back
+  to the file that was loaded rather than splitting state
+  across candidates) under the `editor_font_pt` key,
+  separate from the agent config file that holds the API
+  key, which settings code never reads or writes; saving
+  merges into existing text (unknown keys, comments and
+  CRLF preserved, duplicate font lines collapsed), a
+  symlinked settings file or `vein` directory is refused
+  rather than followed, reads are capped at 64 KiB, writes
+  are atomic, and a failed save is silent (the zoom still
+  applies in memory);
   command palette and quick-open render a 14-row window that
   follows the selection with minimal scrolling (stored window
   top, reset on open/query change, defensively re-clamped in
@@ -193,7 +210,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **275 tests pass in this tree** (170 core + 105 app, headless;
+- **286 tests pass in this tree** (176 core + 110 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

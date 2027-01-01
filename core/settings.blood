@@ -1,0 +1,459 @@
+/// Editor settings file logic: parse and render the plain
+/// key=value settings file that persists the editor font size
+/// across restarts. Pure logic only (package caps: []); the host
+/// layer (app/host.blood load_settings_font / save_settings_font)
+/// owns where the file lives and all filesystem effects.
+///
+/// The settings file is deliberately SEPARATE from the agent
+/// config file (core/agent_core.blood parse_config): that file
+/// holds an API key, and nothing here ever reads or writes it.
+/// The format mirrors it, though: `key = value` lines, blank
+/// lines and `#` comment lines ignored, `[section]` headers
+/// ignored, unknown keys ignored, values may be wrapped in
+/// single or double quotes, later lines win over earlier ones.
+///
+/// Only one key is recognised so far: `editor_font_pt`. Future
+/// settings add keys here; unknown keys already in a user's file
+/// survive a font-size save (render_settings_font preserves
+/// every line it does not own). A UTF-8 BOM (Windows Notepad's
+/// default save) before the first key is tolerated, as are
+/// LF, CRLF and CR-only line endings and a trailing
+/// `# comment` on the font line.
+namespace vein.core
+
+/// Editor font bounds/default (points). 13 is the original fixed
+/// size; the range keeps the gutter and a usable number of lines
+/// on screen at both ends. These constants are the single source
+/// of truth: the shell (app/main.blood) reads them from here
+/// instead of keeping its own copies.
+pub const EDITOR_FONT_DEFAULT: u64 = 13
+pub const EDITOR_FONT_MIN: u64 = 9
+pub const EDITOR_FONT_MAX: u64 = 24
+
+/// Largest numeric value parse_settings_font accepts before
+/// clamping. A value past this (or 0, or negative, or
+/// non-numeric) is treated as garbage and ignored rather than
+/// clamped: `editor_font_pt = 100` clamps to 24, but
+/// `editor_font_pt = 99999999999999999999` is a typo/corruption,
+/// not a request for the maximum size.
+priv const SETTINGS_FONT_PARSE_MAX: u64 = 100
+
+/// Clamp a font size to EDITOR_FONT_MIN..EDITOR_FONT_MAX.
+pub fn clamp_editor_font_pt(pt: u64) -> u64 {
+    if pt < EDITOR_FONT_MIN { EDITOR_FONT_MIN }
+    else if pt > EDITOR_FONT_MAX { EDITOR_FONT_MAX }
+    else { pt }
+}
+
+/// Split one line into (key, value) at the first `=`, both
+/// trimmed. ("", "") for blank lines, `#` comments, `[section]`
+/// headers, and lines with no `=` — the same lines parse_config
+/// ignores. The value is returned raw (still quoted, if it was);
+/// callers unquote.
+priv fn settings_split(line: str) -> (str, str) {
+    let trimmed = line.trim()
+    // Tolerate a UTF-8 BOM before the first key (Notepad).
+    // Only key detection strips it; render preserves the
+    // original line verbatim when it is not the font line.
+    let trimmed = if trimmed.starts_with("\u{feff}") {
+        trimmed[3..trimmed.len()].trim()
+    } else {
+        trimmed
+    }
+    if trimmed.is_empty() || trimmed.starts_with("#")
+        || trimmed.starts_with("[") {
+        return ("", "")
+    }
+    let eq = trimmed.find("=") ?? trimmed.len()
+    if eq >= trimmed.len() { return ("", "") }
+    (trimmed[0..eq].trim(), trimmed[(eq + 1)..trimmed.len()].trim())
+}
+
+/// Strip one pair of matching single/double quotes, like
+/// parse_config's values. Kept local instead of reusing
+/// agent_core's private helper: settings must stay independent
+/// of the agent config that holds the API key.
+priv fn settings_unquote(value: str) -> str {
+    let v = value.trim()
+    if v.len() >= 2 {
+        let first = v.byte(0)
+        let last = v.byte(v.len() - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return v[1..(v.len() - 1)].trim()
+        }
+    }
+    v.clone()
+}
+
+/// One `editor_font_pt` value: decimal digits only (quotes
+/// tolerated, surrounding whitespace tolerated), 1..=
+/// SETTINGS_FONT_PARSE_MAX, clamped to the font bounds. None
+/// for anything else — empty, signed (`-5`, `+14`), decimal
+/// (`13.5`), suffixed (`14pt`), spaced (`1 4`), zero, or huge —
+/// so the caller ignores the line instead of guessing.
+priv fn settings_parse_pt(value: str) -> Option<u64> {
+    // A trailing comment (whitespace, then `#`) is not part
+    // of the value: `editor_font_pt = 18 # bigger` means 18.
+    // A `#` glued to the value (`18# bigger`) is not a
+    // comment, so that line is invalid like any other suffix.
+    let cut = settings_comment_cut(value)
+    let v = settings_unquote(value[0..cut].trim())
+    if v.is_empty() { return .None }
+    let n: u64 = 0
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+        // Bail out as soon as the value is certainly garbage;
+        // this also keeps absurdly long digit strings from
+        // overflowing u64 (n never exceeds ~1009 here).
+        if n > SETTINGS_FONT_PARSE_MAX { return .None }
+    }
+    if n == 0 { return .None }
+    .Some(clamp_editor_font_pt(n))
+}
+
+/// Index where a trailing comment starts in `value` (the
+/// whitespace before `#`), or value.len() when there is none.
+/// Only a `#` preceded by a space or tab counts, matching
+/// what render preserves, so parse and render agree on what
+/// a comment is.
+priv fn settings_comment_cut(value: str) -> u64 {
+    let cut = value.len()
+    for needle in [" #", "\t#"] {
+        let at = value.find(needle) ?? value.len()
+        if at < cut { cut = at }
+    }
+    cut
+}
+
+/// The trailing inline comment of a settings line as a
+/// canonical suffix (" # text"), or "" when the line has
+/// none. A `#` inside a quoted value is not a comment, so
+/// `editor_font_pt = "14 # x"` has no comment to preserve.
+priv fn settings_inline_comment(line: str) -> str {
+    let eq = line.find("=") ?? line.len()
+    if eq >= line.len() { return "" }
+    let value = line[(eq + 1)..line.len()].trim()
+    let search_in = value.clone()
+    if value.len() >= 2
+        && (value.byte(0) == '"' || value.byte(0) == '\'') {
+        // Skip past the closing quote before looking for a
+        // comment; an unterminated quote has none.
+        let quote = value.byte(0)
+        let close = value.len()
+        for i in 1..value.len() {
+            if value.byte(i) == quote { close = i; break }
+        }
+        if close >= value.len() { return "" }
+        search_in = value[(close + 1)..value.len()].clone()
+    }
+    let cut = settings_comment_cut(search_in)
+    if cut >= search_in.len() { return "" }
+    let comment = search_in[(cut + 1)..search_in.len()].trim()
+    if comment.is_empty() { "" } else { " ${comment}" }
+}
+
+/// Lines of `text` without terminators, splitting on LF,
+/// CRLF, or CR alone (a CR-only file is one line to
+/// str.lines(), which would hide every key after the first).
+priv fn settings_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() && text.byte(i) != '\n'
+            && text.byte(i) != '\r' { i += 1 }
+        lines.push(text[start..i].clone())
+        if i < text.len() {
+            // CRLF is one terminator; lone CR or LF is one too.
+            if text.byte(i) == '\r' && i + 1 < text.len()
+                && text.byte(i + 1) == '\n' {
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+    }
+    lines
+}
+
+/// The persisted editor font size in settings `text`, or
+/// EDITOR_FONT_DEFAULT when no valid `editor_font_pt` line is
+/// present. Later valid lines win over earlier ones; an invalid
+/// line is ignored entirely (it does not reset an earlier valid
+/// value back to the default). Unknown keys, comments, blank
+/// lines and section headers are ignored, CRLF is tolerated,
+/// and the result is always within EDITOR_FONT_MIN..MAX.
+pub fn parse_settings_font(text: str) -> u64 {
+    let result = EDITOR_FONT_DEFAULT
+    for raw in settings_lines(text) {
+        let (key, value) = settings_split(raw)
+        if key == "editor_font_pt" {
+            match settings_parse_pt(value) {
+                .Some(pt) => result = pt
+                .None => {}
+            }
+        }
+    }
+    result
+}
+
+/// Settings text with `editor_font_pt` set to `pt` (clamped),
+/// merged into `existing` instead of replacing it wholesale:
+/// - every other line — unknown keys, comments, blank lines,
+///   section headers — is preserved verbatim, including its
+///   original line ending;
+/// - the first `editor_font_pt` line is replaced in place with
+///   the canonical `editor_font_pt = N` (a trailing
+///   `# comment` on that line is kept), and any later duplicate
+///   `editor_font_pt` lines are dropped, so the file ends up
+///   with exactly one;
+/// - if there is no such line, one is appended;
+/// - the result always ends with a line ending. The appended
+///   or replaced line uses the file's own line-ending style
+///   (CRLF stays CRLF, CR stays CR); a file with no line
+///   ending yet gets LF.
+/// Rendering "" yields just `editor_font_pt = N\n`.
+pub fn render_settings_font(existing: str, pt: u64) -> str {
+    let replacement = "editor_font_pt = ${clamp_editor_font_pt(pt)}"
+    // The first inline comment on any editor_font_pt line
+    // (including a duplicate that will be dropped) is kept
+    // on the surviving line.
+    let kept_comment = ""
+    for raw in settings_lines(existing) {
+        let (key, _value) = settings_split(raw)
+        if key == "editor_font_pt" && kept_comment.is_empty() {
+            kept_comment = settings_inline_comment(raw)
+        }
+    }
+    let out: str = ""
+    let replaced = false
+    let last_term = "\n"
+    let i: u64 = 0
+    while i < existing.len() {
+        // One line plus its terminator ("\r\n", "\n", "\r", or
+        // "" at end of file without a trailing line ending).
+        let start = i
+        while i < existing.len() && existing.byte(i) != '\n'
+            && existing.byte(i) != '\r' { i += 1 }
+        let line_end = i
+        let term = ""
+        if i < existing.len() {
+            if existing.byte(i) == '\r' && i + 1 < existing.len()
+                && existing.byte(i + 1) == '\n' {
+                term = "\r\n"
+                i += 2
+            } else if existing.byte(i) == '\r' {
+                term = "\r"
+                i += 1
+            } else {
+                term = "\n"
+                i += 1
+            }
+        }
+        if !term.is_empty() { last_term = term.clone() }
+        let line = existing[start..line_end]
+        let (key, _value) = settings_split(line)
+        if key == "editor_font_pt" {
+            if !replaced {
+                out.push(replacement)
+                out.push(kept_comment)
+                // At EOF without a terminator, end the line
+                // in the file's own style (last_term), not
+                // always LF.
+                out.push(if term.is_empty() { last_term } else { term })
+                replaced = true
+            }
+            // Later duplicates are dropped with their terminator.
+        } else {
+            out.push(line)
+            out.push(term)
+        }
+    }
+    if !replaced {
+        if !out.is_empty() && !out.ends_with("\n")
+            && !out.ends_with("\r") {
+            out.push(last_term)
+        }
+        out.push(replacement)
+        out.push(last_term)
+    }
+    if !out.ends_with("\n") && !out.ends_with("\r") {
+        out.push("\n")
+    }
+    out
+}
+
+// ---------------------------------------------------------------- tests
+
+test "settings: parse defaults on empty and garbage text" {
+    assert parse_settings_font("") == EDITOR_FONT_DEFAULT
+    assert parse_settings_font("\n\n   \n") == 13
+    assert parse_settings_font("not a settings file\n") == 13
+    assert parse_settings_font("editor_font_pt\n") == 13
+    assert parse_settings_font("editor_font_pt =\n") == 13
+    assert parse_settings_font("editor_font_pt = abc\n") == 13
+    assert parse_settings_font("editor_font_pt = 14pt\n") == 13
+    assert parse_settings_font("editor_font_pt = 13.5\n") == 13
+    assert parse_settings_font("editor_font_pt = 1 4\n") == 13
+    assert parse_settings_font("editor_font_pt = -5\n") == 13
+    assert parse_settings_font("editor_font_pt = +14\n") == 13
+    assert parse_settings_font("editor_font_pt = 0\n") == 13
+    // Huge values are garbage, not a request for the maximum:
+    // past the parse cap, and far past u64, both default.
+    assert parse_settings_font("editor_font_pt = 101\n") == 13
+    assert parse_settings_font("editor_font_pt = 99999999999999999999\n") == 13
+    // A key that merely resembles the real one does not count.
+    assert parse_settings_font("editor_font_pt_extra = 20\n") == 13
+    assert parse_settings_font("Editor_Font_Pt = 20\n") == 13
+}
+
+test "settings: parse valid values, quotes, clamp, later wins" {
+    assert parse_settings_font("editor_font_pt = 14\n") == 14
+    assert parse_settings_font("editor_font_pt=9") == 9
+    assert parse_settings_font("  editor_font_pt  =  24  \n") == 24
+    assert parse_settings_font("editor_font_pt = \"16\"\n") == 16
+    assert parse_settings_font("editor_font_pt = '17'\n") == 17
+    assert parse_settings_font("editor_font_pt = \" 18 \"\n") == 18
+    // Numeric but out of range clamps to the bounds.
+    assert parse_settings_font("editor_font_pt = 1\n") == EDITOR_FONT_MIN
+    assert parse_settings_font("editor_font_pt = 8\n") == 9
+    assert parse_settings_font("editor_font_pt = 25\n") == EDITOR_FONT_MAX
+    assert parse_settings_font("editor_font_pt = 100\n") == 24
+    // Later valid lines win; an invalid later line is ignored
+    // and does not reset the earlier valid value.
+    assert parse_settings_font(
+        "editor_font_pt = 14\neditor_font_pt = 20\n") == 20
+    assert parse_settings_font(
+        "editor_font_pt = 20\neditor_font_pt = nope\n") == 20
+    assert parse_settings_font(
+        "editor_font_pt = nope\neditor_font_pt = 15\n") == 15
+    // clamp_editor_font_pt itself, at and past both bounds.
+    assert clamp_editor_font_pt(0) == 9
+    assert clamp_editor_font_pt(9) == 9
+    assert clamp_editor_font_pt(13) == 13
+    assert clamp_editor_font_pt(24) == 24
+    assert clamp_editor_font_pt(400) == 24
+}
+
+test "settings: parse ignores comments, unknown keys, sections, CRLF" {
+    let text = "# vein settings\n# editor_font_pt = 99\n\n[editor]\ntheme = dark\neditor_font_pt = 18\nunknown = a=b=c\nno-equals-line\n"
+    assert parse_settings_font(text) == 18
+    // CRLF line endings, and a final line with no ending at all.
+    assert parse_settings_font(
+        "# c\r\neditor_font_pt = 19\r\ntheme = dark\r\n") == 19
+    assert parse_settings_font("editor_font_pt = 21") == 21
+    // A tab-indented line still counts (trimmed like parse_config).
+    assert parse_settings_font("\teditor_font_pt\t=\t22\n") == 22
+    // A UTF-8 BOM before the first key (Notepad) is tolerated,
+    // as is a trailing inline comment and leading zeros.
+    assert parse_settings_font("\u{feff}editor_font_pt = 18\n") == 18
+    assert parse_settings_font("editor_font_pt = 19 # bigger\n") == 19
+    assert parse_settings_font("editor_font_pt = 19\t# bigger\n") == 19
+    assert parse_settings_font("editor_font_pt = \"19\" # bigger\n") == 19
+    // A `#` glued to the value is not a comment: invalid.
+    assert parse_settings_font("editor_font_pt = 19# bigger\n") == 13
+    assert parse_settings_font("editor_font_pt = 0014\n") == 14
+    assert parse_settings_font("editor_font_pt = 000\n") == 13
+    // CR-only line endings: every key is still seen.
+    assert parse_settings_font(
+        "theme = dark\reditor_font_pt = 20\r") == 20
+}
+
+test "settings: render appends to empty and existing text, preserving lines" {
+    assert render_settings_font("", 14) == "editor_font_pt = 14\n"
+    // Unknown keys, comments and blank lines survive verbatim;
+    // the new key is appended after them.
+    let existing = "# my settings\ntheme = dark\n\nfuture_key = keep me\n"
+    assert render_settings_font(existing, 15)
+        == "# my settings\ntheme = dark\n\nfuture_key = keep me\neditor_font_pt = 15\n"
+    // No trailing newline on the existing text: one is added
+    // before the appended line, and the result ends with one.
+    assert render_settings_font("theme = dark", 15)
+        == "theme = dark\neditor_font_pt = 15\n"
+    assert render_settings_font("# only a comment", 9)
+        == "# only a comment\neditor_font_pt = 9\n"
+    // The rendered size is clamped, never written out of range.
+    assert render_settings_font("", 400) == "editor_font_pt = 24\n"
+    assert render_settings_font("", 0) == "editor_font_pt = 9\n"
+}
+
+test "settings: render replaces in place and drops duplicates" {
+    let existing = "# head\neditor_font_pt = 14\ntheme = dark\neditor_font_pt = 20\n# tail\n"
+    let rendered = render_settings_font(existing, 16)
+    assert rendered
+        == "# head\neditor_font_pt = 16\ntheme = dark\n# tail\n"
+    assert parse_settings_font(rendered) == 16
+    // Replacement keeps its position even when it is the only
+    // line, with or without a trailing newline.
+    assert render_settings_font("editor_font_pt = 14\n", 17)
+        == "editor_font_pt = 17\n"
+    assert render_settings_font("editor_font_pt = 14", 17)
+        == "editor_font_pt = 17\n"
+    // A commented-out key is a comment, not the setting: it is
+    // preserved and a real line is appended.
+    assert render_settings_font("# editor_font_pt = 99\n", 14)
+        == "# editor_font_pt = 99\neditor_font_pt = 14\n"
+    // Quoted/spaced spellings of the key line are still owned
+    // by the setting and replaced canonically.
+    assert render_settings_font("  editor_font_pt = \"14\"\n", 15)
+        == "editor_font_pt = 15\n"
+    // A trailing inline comment on the replaced line is kept
+    // (space- or tab-separated, normalised to one space), and
+    // a comment on a dropped duplicate survives on the
+    // surviving line. A `#` inside quotes is not a comment.
+    assert render_settings_font("editor_font_pt = 14 # mine\n", 15)
+        == "editor_font_pt = 15 # mine\n"
+    assert render_settings_font("editor_font_pt = 14\t# mine\n", 15)
+        == "editor_font_pt = 15 # mine\n"
+    assert render_settings_font(
+        "editor_font_pt = 14\neditor_font_pt = 20 # dup\n", 15)
+        == "editor_font_pt = 15 # dup\n"
+    assert render_settings_font("editor_font_pt = \"14 # x\"\n", 15)
+        == "editor_font_pt = 15\n"
+    // An invalid first duplicate does not survive either: the
+    // file ends up with exactly one font line.
+    assert render_settings_font(
+        "editor_font_pt = nope\neditor_font_pt = 20\n", 16)
+        == "editor_font_pt = 16\n"
+    // A BOM before an unknown key is preserved verbatim; a BOM
+    // before the font key is owned by the replaced line.
+    assert render_settings_font("\u{feff}theme = dark\n", 14)
+        == "\u{feff}theme = dark\neditor_font_pt = 14\n"
+    assert render_settings_font("\u{feff}editor_font_pt = 14\n", 15)
+        == "editor_font_pt = 15\n"
+}
+
+test "settings: render preserves CRLF and round-trips through parse" {
+    // CRLF file: preserved lines keep CRLF, the appended line
+    // uses CRLF too.
+    assert render_settings_font("# c\r\ntheme = dark\r\n", 18)
+        == "# c\r\ntheme = dark\r\neditor_font_pt = 18\r\n"
+    // Replacing inside a CRLF file keeps CRLF everywhere.
+    assert render_settings_font(
+        "editor_font_pt = 14\r\ntheme = dark\r\n", 19)
+        == "editor_font_pt = 19\r\ntheme = dark\r\n"
+    // CRLF file whose last line has no terminator.
+    assert render_settings_font("theme = dark\r\nfuture = x", 20)
+        == "theme = dark\r\nfuture = x\r\neditor_font_pt = 20\r\n"
+    // CR-only file: other lines survive and CR endings stay.
+    assert render_settings_font("editor_font_pt = 14\rtheme = dark\r", 19)
+        == "editor_font_pt = 19\rtheme = dark\r"
+    assert render_settings_font("theme = dark\r", 20)
+        == "theme = dark\reditor_font_pt = 20\r"
+    // Replaced line last with no terminator: it ends in the
+    // file's own style, not always LF.
+    assert render_settings_font("theme = dark\reditor_font_pt = 14", 19)
+        == "theme = dark\reditor_font_pt = 19\r"
+    assert render_settings_font(
+        "theme = dark\r\neditor_font_pt = 14", 19)
+        == "theme = dark\r\neditor_font_pt = 19\r\n"
+    // Round-trip: render then parse returns the clamped size,
+    // and rendering again is stable (idempotent).
+    for pt in [9u64, 13, 24] {
+        let once = render_settings_font("# keep\ntheme = dark\n", pt)
+        assert parse_settings_font(once) == pt
+        assert render_settings_font(once, pt) == once
+    }
+}

@@ -36,6 +36,7 @@
 namespace vein
 
 priv const HOST_READ_CAP: u64 = 2097152 // 2 MiB
+priv const HOST_SETTINGS_CAP: u64 = 65536 // 64 KiB settings file
 priv const HOST_OUTPUT_CAP: u64 = 65536 // 64 KiB combined command output
 priv const HOST_DIFF_CAP: u64 = 262144 // 256 KiB git diff
 /// Default run-panel / approved-command budget. The call is still
@@ -401,17 +402,7 @@ pub fn git_diff(root: str, rel: str) -> str needs { std.sys.Process, std.sys.Env
 /// The config file lives outside any repo and is never committed.
 pub fn load_agent_config() -> vein.core.AgentConfig needs { std.sys.Env, std.sys.Fs } {
     let cfg = vein.core.AgentConfig {}
-    let candidates: Vec<str> = []
-    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.is_empty() {
-        candidates.push(host_join(host_join(xdg, "vein"), "config"))
-    }
-    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
-        candidates.push(host_join(host_join(host_join(home, ".config"), "vein"), "config"))
-    }
-    if std.sys.Env.var("APPDATA") is .Some(appdata) && !appdata.is_empty() {
-        candidates.push(host_join(host_join(appdata, "vein"), "config"))
-    }
-    for path in candidates {
+    for path in host_config_candidates("config") {
         let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
         let from_file = vein.core.parse_config(text)
         cfg.base_url = from_file.base_url
@@ -429,6 +420,353 @@ pub fn load_agent_config() -> vein.core.AgentConfig needs { std.sys.Env, std.sys
         cfg.api_key = v.trim()
     }
     cfg
+}
+
+/// Candidate paths for a file in Vein's config directory, in
+/// priority order: $XDG_CONFIG_HOME/vein/<name>,
+/// ~/.config/vein/<name>, %APPDATA%\vein\<name> (Windows).
+/// Empty, whitespace-only, and relative env values are
+/// skipped (the XDG spec says relative XDG_CONFIG_HOME must
+/// be ignored; a relative base would otherwise make the
+/// settings save create ./vein/settings in the workspace and
+/// the agent config load workspace-controlled values). Shared
+/// by the agent config ("config", holds the API key) and the
+/// settings file ("settings", never holds secrets) so both
+/// resolve locations identically; the two files are never read
+/// or written in place of each other.
+priv fn host_config_candidates(file_name: str) -> Vec<str> needs { std.sys.Env } {
+    let candidates: Vec<str> = []
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg)
+        && host_config_base_usable(xdg) {
+        candidates.push(host_join(host_join(xdg, "vein"), file_name))
+    }
+    if std.sys.Env.var("HOME") is .Some(home)
+        && host_config_base_usable(home) {
+        candidates.push(
+            host_join(host_join(host_join(home, ".config"), "vein"), file_name))
+    }
+    if std.sys.Env.var("APPDATA") is .Some(appdata)
+        && host_config_base_usable(appdata) {
+        candidates.push(host_join(host_join(appdata, "vein"), file_name))
+    }
+    candidates
+}
+
+/// True when an env config base is an absolute path on THIS
+/// platform: POSIX `/...`, or on Windows a drive path
+/// `C:\...` / `C:/...` or a rooted `\...` (incl. UNC).
+/// Flavor-gated because the other platform's absolute form
+/// is cwd-relative here (`C:/vein/settings` is a relative
+/// path on Linux; `/Users/me` is drive-rooted on Windows and
+/// moves with the cwd drive) — accepting it would reopen
+/// the workspace-planted-config hole. Relative and
+/// whitespace-only values are refused (see
+/// host_config_candidates).
+priv fn host_config_base_usable(base: str) -> bool {
+    if base.trim().is_empty() { return false }
+    if std.path.host_flavor() != std.path.PathFlavor.Windows {
+        return base.starts_with("/")
+    }
+    if base.starts_with("\\") { return true }
+    if base.len() >= 3 {
+        let drive = base.byte(0)
+        let is_alpha = (drive >= 'A' && drive <= 'Z')
+            || (drive >= 'a' && drive <= 'z')
+        if is_alpha && base.byte(1) == ':'
+            && (base.byte(2) == '/' || base.byte(2) == '\\') {
+            return true
+        }
+    }
+    false
+}
+
+/// Load the persisted editor font size from the settings file
+/// (first readable candidate wins, same locations as the agent
+/// config but the separate `settings` file — see
+/// host_config_candidates). Returns the 13pt default on any
+/// failure: no file, unreadable/oversize/invalid-UTF-8 file, a
+/// symlinked settings file or `vein` config directory (skipped,
+/// never followed — see host_read_settings), or no valid
+/// `editor_font_pt` line in the file that was read. A readable
+/// file with no valid line still wins over later candidates,
+/// so load and save always agree on which file is live.
+pub fn load_settings_font() -> u64 needs { std.sys.Env, std.sys.Fs } {
+    for path in host_config_candidates("settings") {
+        match host_read_settings(path) {
+            .Some(text) => return vein.core.parse_settings_font(text)
+            .None => {}
+        }
+    }
+    vein.core.EDITOR_FONT_DEFAULT
+}
+
+/// Persist the editor font size (`pt` clamped to 9..24) to the
+/// settings file, merging into existing text so unknown keys
+/// and comments survive (vein.core.render_settings_font).
+/// Returns false on any failure; the caller keeps the size in
+/// memory and stays silent, so a read-only config directory
+/// never breaks zooming.
+///
+/// Which candidate is written, in order:
+/// 1. If a settings file is already readable at some candidate
+///    (the same file load_settings_font would read, including
+///    one at a later candidate), it is rewritten in place —
+///    and only it. If that write fails, false is returned
+///    instead of falling through to another candidate: load
+///    would keep reading the first file, so writing a second
+///    one would split state into a file that is never read.
+/// 2. Otherwise the first candidate whose `vein` directory can
+///    be created or already exists as a real directory (see
+///    host_ensure_settings_dir) gets a fresh settings file.
+///    Candidates load would skip anyway — symlinked `vein`
+///    directory, or something already standing at the settings
+///    path that is not a readable regular file (symlink,
+///    directory, oversize, invalid UTF-8) — are skipped here
+///    too and left untouched, so the file written is the file
+///    the next load reads.
+///
+/// Writes go through Fs.write (sibling temp + fsync + atomic
+/// rename; a new file gets mode 0600 masked by umask, an
+/// existing file keeps its mode bits). Nothing is ever written
+/// through a symlinked settings file or `vein` directory, and
+/// the agent config file is never touched. Residual risks, as
+/// elsewhere in this layer: the symlink checks are
+/// check-then-act, so a concurrent local process swapping a
+/// checked directory/file for a symlink between the last check
+/// and the rename could redirect the write (the rename itself
+/// replaces a swapped-in final-component symlink rather than
+/// following it); the merge is read-modify-write, so an
+/// external edit landing between the read and the rename is
+/// clobbered (atomicity prevents torn files, not lost
+/// updates); and the 64 KiB read cap is checked by lstat
+/// before and length after Fs.read — the Fs API has no
+/// bounded read, so a file swapped/grown by a concurrent
+/// local process between the last lstat and the read could be
+/// read past the cap (a symlink to /dev/zero would be an
+/// unbounded read) or, if swapped for a FIFO/device, block
+/// the read (the same pattern as read_file's 2 MiB cap).
+pub fn save_settings_font(pt: u64) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let want = vein.core.clamp_editor_font_pt(pt)
+    let candidates = host_config_candidates("settings")
+    for path in candidates {
+        match host_read_settings(path) {
+            .Some(text) => {
+                return host_write_settings(
+                    path, vein.core.render_settings_font(text, want), true)
+            }
+            .None => {}
+        }
+    }
+    for path in candidates {
+        if host_ensure_settings_dir(path)
+            && host_write_settings(
+                path, vein.core.render_settings_font("", want), false) {
+            return true
+        }
+        // A readable settings file may have appeared at this
+        // candidate since phase 1 scanned it (another Vein
+        // instance's first save, a sync tool): it is the live
+        // file load will read, so merge into it instead of
+        // advancing to a later candidate and splitting state
+        // into a file that is never read. (The remaining race
+        // — a file appearing after this recheck, while a later
+        // candidate is written — needs two instances saving
+        // in the same instant on a first run; the earlier
+        // candidate still wins on load.)
+        match host_read_settings(path) {
+            .Some(text) => {
+                return host_write_settings(
+                    path, vein.core.render_settings_font(text, want), true)
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+/// Read a settings file candidate, or None when it must not be
+/// used: `vein` directory missing/not a real directory (a
+/// symlink or Windows junction named `vein` is refused, never
+/// followed), settings path missing/not a regular file (a
+/// symlink file is refused even when its target is a regular
+/// file), size over HOST_SETTINGS_CAP, unreadable, or invalid
+/// UTF-8. The resolved-path comparison catches links lstat
+/// alone might report as ordinary files/directories (junctions)
+/// while still allowing symlinked ancestors above `vein`
+/// (a symlinked ~/.config or /tmp keeps working: only the
+/// `vein` component and the file itself must be real).
+priv fn host_read_settings(path: str) -> Option<str> needs { std.sys.Fs } {
+    let vein_dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if vein_dir.is_empty() || !host_settings_dir_real(vein_dir) {
+        return .None
+    }
+    let st = try { std.sys.Fs.lstat(path)? } catch { _ => return .None }
+    if st.kind != std.sys.FileKind.File || st.len > HOST_SETTINGS_CAP {
+        return .None
+    }
+    if !host_settings_file_real(vein_dir, path) { return .None }
+    // Re-stat immediately before reading, so a file that grew
+    // past the cap or stopped being a regular file since the
+    // first check is refused before Fs.read, not after.
+    let st2 = try { std.sys.Fs.lstat(path)? } catch { _ => return .None }
+    if st2.kind != std.sys.FileKind.File
+        || st2.len > HOST_SETTINGS_CAP {
+        return .None
+    }
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => return .None }
+    if bytes.len() > HOST_SETTINGS_CAP { return .None }
+    let text = try { std.text.from_utf8_slice(bytes.view_of())? }
+        catch { _ => return .None }
+    .Some(text)
+}
+
+/// True when `vein_dir` exists as a real directory: lstat says
+/// Dir (a POSIX symlink fails this) and it resolves to exactly
+/// <resolved parent>/vein (a Windows junction, which lstat may
+/// report as Dir, fails this). Fail-closed on any error.
+priv fn host_settings_dir_real(vein_dir: str) -> bool needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.lstat(vein_dir)? } catch { _ => return false }
+    if st.kind != std.sys.FileKind.Dir { return false }
+    let parent = std.path.parent_in(std.path.host_flavor(), vein_dir) ?? ""
+    if parent.is_empty() { return false }
+    let real = try { std.sys.Fs.resolve(vein_dir)? } catch { _ => return false }
+    let real_parent = try { std.sys.Fs.resolve(parent)? }
+        catch { _ => return false }
+    let expected = host_join(real_parent, vein.core.base_name(vein_dir))
+    host_settings_norm(real) == host_settings_norm(expected)
+}
+
+/// Path comparison form for settings realness checks:
+/// host_norm plus ASCII case folding on every platform.
+/// Default macOS APFS is case-insensitive like Windows, so a
+/// pre-existing `Vein`/`Settings` (created on Windows, synced,
+/// by hand) must compare equal to the expected lowercase name
+/// or persistence silently never works there. Trade-off: on a
+/// case-sensitive filesystem a link to a case-variant sibling
+/// (`vein` -> `VEIN` in the same config base) counts as real;
+/// the target is still inside the same config base.
+priv fn host_settings_norm(p: str) -> str {
+    host_lower_ascii(host_norm(p))
+}
+
+/// True when the settings file at `path` resolves to exactly
+/// <resolved vein dir>/<file name> — i.e. it is the real file
+/// in the real directory, not a link to somewhere else.
+/// Fail-closed on any error. (A hardlink is indistinguishable
+/// from the original file by path and counts as real: if
+/// `settings` were hardlinked to the agent `config`, load
+/// would parse that inode and save would merge its lines
+/// into the new settings file — the rename breaks the link
+/// and the config inode itself is never written, but the
+/// separation guarantee holds only absent such aliasing,
+/// which needs local write access to the config directory.)
+priv fn host_settings_file_real(vein_dir: str, path: str) -> bool
+    needs { std.sys.Fs }
+{
+    let real = try { std.sys.Fs.resolve(path)? } catch { _ => return false }
+    let real_dir = try { std.sys.Fs.resolve(vein_dir)? }
+        catch { _ => return false }
+    let expected = host_join(real_dir, vein.core.base_name(path))
+    host_settings_norm(real) == host_settings_norm(expected)
+}
+
+/// Make sure the `vein` directory for settings candidate `path`
+/// exists as a real directory and nothing stands at the
+/// settings path itself, creating directories (mode 0o755,
+/// masked by umask) where needed. At most two levels are
+/// created — the `vein` directory and its parent (the
+/// .config / XDG / APPDATA base) — and only when the level
+/// above already exists, so a bogus deep env path cannot make
+/// Vein create a whole tree. False when the candidate must be
+/// skipped: something already stands at the settings path
+/// (save_settings_font phase 1 handled the readable-regular
+/// case; anything else standing there is left untouched), the
+/// `vein` path exists but is not a real directory (symlink,
+/// junction, regular file), the base exists as a regular file,
+/// a needed parent is missing, or creation fails.
+priv fn host_ensure_settings_dir(path: str) -> bool needs { std.sys.Fs } {
+    let vein_dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if vein_dir.is_empty() { return false }
+    let standing = try { std.sys.Fs.lstat(path)?; true } catch { _ => false }
+    if standing { return false }
+    let vein_standing = try { std.sys.Fs.lstat(vein_dir)?; true }
+        catch { _ => false }
+    if vein_standing { return host_settings_dir_real(vein_dir) }
+    let base = std.path.parent_in(std.path.host_flavor(), vein_dir) ?? ""
+    if base.is_empty() { return false }
+    let base_kind = host_settings_lstat_kind(base)
+    if base_kind == "file" {
+        // A regular file where the config base should be can
+        // never hold the vein directory. A symlinked base
+        // (dotfiles-style ~/.config) is fine: only the vein
+        // component itself must be real, which is verified
+        // after creation below.
+        return false
+    }
+    if base_kind.is_empty() {
+        let above = std.path.parent_in(std.path.host_flavor(), base) ?? ""
+        if above.is_empty() { return false }
+        let above_exists = try { std.sys.Fs.exists(above)? }
+            catch { _ => return false }
+        if !above_exists { return false }
+        let created = try {
+            std.sys.Fs.create_dir_mode(base, 493)? // 0o755, masked by umask
+            true
+        } catch { _ => false }
+        if !created {
+            // Lost a race, or no permission: only proceed when
+            // a usable directory is there now.
+            let now_kind = host_settings_lstat_kind(base)
+            if now_kind.is_empty() || now_kind == "file" { return false }
+        }
+    }
+    let created = try {
+        std.sys.Fs.create_dir_mode(vein_dir, 493)? // 0o755, masked by umask
+        true
+    } catch { _ => false }
+    if !created && !host_settings_dir_real(vein_dir) { return false }
+    // Re-verify after creation (a level could have been swapped
+    // for a link since the checks above) and that the settings
+    // path is still clear.
+    if !host_settings_dir_real(vein_dir) { return false }
+    let standing_now = try { std.sys.Fs.lstat(path)?; true }
+        catch { _ => false }
+    !standing_now
+}
+
+/// Atomically write settings `text` to `path` via Fs.write,
+/// re-verifying immediately before the write that the `vein`
+/// directory is still a real directory and the settings path
+/// is either absent (allow_existing false: anything standing
+/// there refuses) or a real regular file (allow_existing true,
+/// the merge-into-existing case). Never writes through a
+/// symlink. False on any refusal or IO error.
+priv fn host_write_settings(path: str, text: str, allow_existing: bool) -> bool
+    needs { std.sys.Fs }
+{
+    let vein_dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if vein_dir.is_empty() || !host_settings_dir_real(vein_dir) {
+        return false
+    }
+    let kind = host_settings_lstat_kind(path)
+    if !kind.is_empty() {
+        if !allow_existing || kind != "file" { return false }
+        if !host_settings_file_real(vein_dir, path) { return false }
+    }
+    try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true }
+        catch { _ => false }
+}
+
+/// lstat kind of `path` as a plain word — "file", "dir",
+/// "symlink", "other" — or "" when nothing stands there (or it
+/// cannot be stat'ed). A word instead of an Option because the
+/// lstat result type has no nameable form in this codebase.
+priv fn host_settings_lstat_kind(path: str) -> str needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.lstat(path)? } catch { _ => return "" }
+    if st.kind == std.sys.FileKind.File { "file" }
+    else if st.kind == std.sys.FileKind.Dir { "dir" }
+    else if st.kind == std.sys.FileKind.Symlink { "symlink" }
+    else { "other" }
 }
 
 /// Ask the configured OpenAI-compatible endpoint. Synchronous

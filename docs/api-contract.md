@@ -93,6 +93,13 @@ agent owner implements to this contract:
 - `pub fn git_status(root: str) -> str` needs Process (branch + porcelain; "" if not a repo)
 - `pub fn git_diff(root: str, rel: str) -> str` needs Process
 - `pub fn load_agent_config() -> vein.core.AgentConfig` needs Env+Fs (env overrides config file)
+- `pub fn load_settings_font() -> u64` needs Env+Fs (persisted editor font
+  size from the separate `settings` file; 13pt default on any failure)
+- `pub fn save_settings_font(pt: u64) -> bool` needs Env+Fs (merge-save the
+  clamped size; symlinked settings file/`vein` dir refused; false on failure)
+- core/settings.blood: `EDITOR_FONT_DEFAULT/MIN/MAX` (13/9/24),
+  `clamp_editor_font_pt(pt)`, `parse_settings_font(text) -> u64`,
+  `render_settings_font(existing, pt) -> str` (merge, preserves other lines)
 - `pub fn agent_ask(c: vein.core.AgentConfig, system: str, user: str) -> vein.core.AgentReply`
   needs Process+Fs — system curl; request body and a curl config file carrying the
   Authorization header are written to OS temp files and deleted after the call.
