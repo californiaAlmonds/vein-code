@@ -1,8 +1,9 @@
 /// Editor settings file logic: parse and render the plain
 /// key=value settings file that persists the editor font size
-/// across restarts. Pure logic only (package caps: []); the host
-/// layer (app/host.blood load_settings_font / save_settings_font)
-/// owns where the file lives and all filesystem effects.
+/// and the light/dark theme across restarts. Pure logic only
+/// (package caps: []); the host layer (app/host.blood
+/// load/save_settings_font and load/save_settings_theme) owns
+/// where the file lives and all filesystem effects.
 ///
 /// The settings file is deliberately SEPARATE from the agent
 /// config file (core/agent_core.blood parse_config): that file
@@ -12,10 +13,11 @@
 /// ignored, unknown keys ignored, values may be wrapped in
 /// single or double quotes, later lines win over earlier ones.
 ///
-/// Only one key is recognised so far: `editor_font_pt`. Future
-/// settings add keys here; unknown keys already in a user's file
-/// survive a font-size save (render_settings_font preserves
-/// every line it does not own). A UTF-8 BOM (Windows Notepad's
+/// Two keys are recognised: `editor_font_pt` and `theme`
+/// (`light` or `dark`). Future settings add keys here; unknown
+/// keys already in a user's file survive either save (each
+/// render preserves every line it does not own, including the
+/// other recognised key). A UTF-8 BOM (Windows Notepad's
 /// default save) before the first key is tolerated, as are
 /// LF, CRLF and CR-only line endings and a trailing
 /// `# comment` on the font line.
@@ -216,14 +218,67 @@ pub fn parse_settings_font(text: str) -> u64 {
 ///   ending yet gets LF.
 /// Rendering "" yields just `editor_font_pt = N\n`.
 pub fn render_settings_font(existing: str, pt: u64) -> str {
-    let replacement = "editor_font_pt = ${clamp_editor_font_pt(pt)}"
-    // The first inline comment on any editor_font_pt line
+    render_settings_key(existing, "editor_font_pt",
+        "editor_font_pt = ${clamp_editor_font_pt(pt)}")
+}
+
+/// Settings text with `theme` set to `light` or `dark`, merged
+/// into `existing` with exactly the render_settings_font rules:
+/// other lines (including `editor_font_pt`) preserved verbatim,
+/// first `theme` line replaced in place keeping its inline
+/// comment, later duplicates dropped, appended when absent,
+/// file's own line-ending style kept.
+pub fn render_settings_theme(existing: str, light: bool) -> str {
+    render_settings_key(existing, "theme",
+        if light { "theme = light" } else { "theme = dark" })
+}
+
+/// The persisted theme in settings `text`: true for light,
+/// false for dark (the default when no valid `theme` line is
+/// present). The value is `light` or `dark`, ASCII
+/// case-insensitive, quotes and a trailing inline comment
+/// tolerated like the font value. Later valid lines win; an
+/// invalid line is ignored and does not reset an earlier
+/// valid value.
+pub fn parse_settings_theme(text: str) -> bool {
+    let result = false
+    for raw in settings_lines(text) {
+        let (key, value) = settings_split(raw)
+        if key == "theme" {
+            let cut = settings_comment_cut(value)
+            let v = settings_unquote(value[0..cut].trim())
+            if settings_ascii_eq(v, "light") {
+                result = true
+            } else if settings_ascii_eq(v, "dark") {
+                result = false
+            }
+        }
+    }
+    result
+}
+
+/// ASCII case-insensitive equality against a lowercase literal.
+priv fn settings_ascii_eq(value: str, literal: str) -> bool {
+    if value.len() != literal.len() { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let lower = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if lower != literal.byte(i) { return false }
+    }
+    true
+}
+
+/// Merge one canonical `key = value` line into settings text;
+/// the shared body behind render_settings_font/theme (see
+/// their docs for the rules).
+priv fn render_settings_key(existing: str, key_name: str, replacement: str) -> str {
+    // The first inline comment on any owned line
     // (including a duplicate that will be dropped) is kept
     // on the surviving line.
     let kept_comment = ""
     for raw in settings_lines(existing) {
         let (key, _value) = settings_split(raw)
-        if key == "editor_font_pt" && kept_comment.is_empty() {
+        if key == key_name && kept_comment.is_empty() {
             kept_comment = settings_inline_comment(raw)
         }
     }
@@ -255,7 +310,7 @@ pub fn render_settings_font(existing: str, pt: u64) -> str {
         if !term.is_empty() { last_term = term.clone() }
         let line = existing[start..line_end]
         let (key, _value) = settings_split(line)
-        if key == "editor_font_pt" {
+        if key == key_name {
             if !replaced {
                 out.push(replacement)
                 out.push(kept_comment)
@@ -455,5 +510,56 @@ test "settings: render preserves CRLF and round-trips through parse" {
         let once = render_settings_font("# keep\ntheme = dark\n", pt)
         assert parse_settings_font(once) == pt
         assert render_settings_font(once, pt) == once
+    }
+}
+
+test "settings: theme parse defaults dark, light wins, invalid ignored" {
+    assert !parse_settings_theme("")
+    assert !parse_settings_theme("theme = dark\n")
+    assert parse_settings_theme("theme = light\n")
+    assert parse_settings_theme("theme=light")
+    assert parse_settings_theme("  theme  =  Light  \n")
+    assert parse_settings_theme("theme = \"LIGHT\" # daytime\n")
+    assert parse_settings_theme("theme = 'light'\n")
+    // Later valid lines win; invalid lines never reset.
+    assert !parse_settings_theme("theme = light\ntheme = dark\n")
+    assert parse_settings_theme("theme = light\ntheme = blue\n")
+    assert parse_settings_theme("theme = blue\ntheme = light\n")
+    assert !parse_settings_theme("theme = \n")
+    assert !parse_settings_theme("theme\n")
+    assert !parse_settings_theme("# theme = light\n")
+    assert !parse_settings_theme("theme_extra = light\n")
+    assert !parse_settings_theme("Theme = light\n")
+    assert !parse_settings_theme("theme = lightx\n")
+    assert !parse_settings_theme("theme = light# glued\n")
+    assert parse_settings_theme("\u{feff}theme = light\r\n")
+    assert parse_settings_theme("editor_font_pt = 18\rtheme = light\r")
+}
+
+test "settings: theme render preserves font and other lines" {
+    assert render_settings_theme("", true) == "theme = light\n"
+    assert render_settings_theme("", false) == "theme = dark\n"
+    // Saving the theme keeps the font line and unknown lines;
+    // saving the font keeps the theme line (both directions).
+    let existing = "# mine\neditor_font_pt = 18 # big\nfuture = keep\n"
+    assert render_settings_theme(existing, true)
+        == "# mine\neditor_font_pt = 18 # big\nfuture = keep\ntheme = light\n"
+    let themed = render_settings_theme(existing, true)
+    assert render_settings_font(themed, 20)
+        == "# mine\neditor_font_pt = 20 # big\nfuture = keep\ntheme = light\n"
+    // Replace in place, drop duplicates, keep inline comment.
+    assert render_settings_theme(
+        "theme = dark # night\neditor_font_pt = 14\ntheme = light\n", true)
+        == "theme = light # night\neditor_font_pt = 14\n"
+    assert render_settings_theme("# theme = light\n", false)
+        == "# theme = light\ntheme = dark\n"
+    // Line-ending style is kept, and render round-trips.
+    assert render_settings_theme("editor_font_pt = 14\r\n", true)
+        == "editor_font_pt = 14\r\ntheme = light\r\n"
+    for light in [true, false] {
+        let once = render_settings_theme("# keep\neditor_font_pt = 15\n", light)
+        assert parse_settings_theme(once) == light
+        assert parse_settings_font(once) == 15
+        assert render_settings_theme(once, light) == once
     }
 }
