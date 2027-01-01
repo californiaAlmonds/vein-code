@@ -61,8 +61,16 @@ in the command palette, on by default, persisted as
 close (Close other tabs / Close saved tabs in the command
 palette; unsaved tabs are never closed silently — they stay
 open and the status line reports how many were kept, the
-active tab keeps its identity when it survives), and
-the 311-test count below are likewise
+active tab keeps its identity when it survives), reopen
+closed tab (Ctrl/Cmd+Shift+T, also Reopen closed tab in the
+command palette; the last 10 closed tabs are snapshotted
+in memory only — a discarded unsaved tab reopens dirty
+with its unsaved text, caret/selection, scroll and
+save-guard baseline, bulk closes record in tab order so
+the rightmost closed tab reopens first, an already-open
+path switches instead of duplicating, and a workspace
+switch clears the stack), and
+the 317-test count below are likewise
 unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
@@ -261,7 +269,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (43 today — the result limit is the command count,
+  query (44 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -290,7 +298,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **311 tests pass in this tree** (192 core + 119 app, headless;
+- **317 tests pass in this tree** (193 core + 124 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

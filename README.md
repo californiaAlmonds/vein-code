@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 311 tests pass in this tree
-(192 core + 119 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 317 tests pass in this tree
+(193 core + 124 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 192 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 193 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -88,6 +88,9 @@ numbers / Toggle auto-closing brackets in the command
 palette, all persisted in the same settings file),
 bulk tab close (Close other tabs / Close saved tabs in the
 command palette; unsaved tabs are never closed silently),
+reopen closed tab (Ctrl/Cmd+Shift+T, also in the command
+palette; a discarded unsaved tab reopens with its unsaved
+text, in-memory only, last 10 closed tabs),
 the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
@@ -210,13 +213,19 @@ v0.2.0-dev binaries.
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 43 commands are
+  selection through longer result lists (all 44 commands are
   listed on an empty query, reverse-lines, convert-indentation, transform,
-  zoom, theme, line-numbers, auto-closing and bulk tab-close
-  commands included). The bulk tab-close commands
+  zoom, theme, line-numbers, auto-closing, bulk tab-close
+  and reopen-closed-tab commands included). The bulk tab-close commands
   (Close other tabs / Close saved tabs, unreleased) never
   close an unsaved tab silently — unsaved tabs stay open
-  and the status line says how many were kept. Up/Down step, PageUp/PageDown jump one window, and
+  and the status line says how many were kept. Reopen closed
+  tab (Ctrl/Cmd+Shift+T, unreleased) restores the most
+  recently closed tab — unsaved text, caret/selection and
+  scroll included — from an in-memory stack of the last 10
+  closed tabs (never persisted, cleared on workspace
+  switch); reopening a path that is already open switches
+  to that tab instead of duplicating it. Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
   VS Code; position shown in the hint line).
