@@ -234,6 +234,8 @@ pub enum Msg {
     EditorWheel { dy: f32, rect_h: f32 }
     Save
     CloseActive
+    CloseOtherTabs
+    CloseSavedTabs
     ToggleTree
     ToggleBottom
     ToggleAgent
@@ -683,6 +685,90 @@ priv fn do_close_tab(mut s: State, ix: u64) {
     s.tabs = move kept
     if s.active >= s.tabs.len() && s.tabs.len() > 0 { s.active = s.tabs.len() - 1 }
     s.confirm_close = -1
+}
+
+/// Bulk tab close behind the palette's "Close other tabs"
+/// (keep_active = true) and "Close saved tabs" (false).
+/// Dirty tabs are never closed silently: they stay open and
+/// the status line says how many unsaved tabs were kept, so
+/// the user closes those one by one through the existing
+/// unsaved-changes confirm. The active tab's identity is
+/// preserved when it survives (its index is remapped as
+/// earlier tabs close); when "Close saved tabs" closes the
+/// active tab, the tab at the old active index (clamped to
+/// the last remaining tab) becomes active,
+/// and closing every tab leaves the clean empty state. A
+/// no-op (nothing closable) changes nothing and keeps an
+/// armed sensitive-context confirm valid; an actual close
+/// disarms it, exactly like do_close_tab.
+priv fn apply_close_tabs_bulk(mut s: State, keep_active: bool) {
+    let label = if keep_active {
+        "Close other tabs"
+    } else {
+        "Close saved tabs"
+    }
+    if s.tabs.len() == 0 {
+        s.status = "${label}: no file open"
+        return
+    }
+    // Counting pass first, so a no-op mutates nothing.
+    let closable: u64 = 0
+    let kept_dirty: u64 = 0
+    for i in 0..s.tabs.len() {
+        let is_active = i == s.active
+        if s.tabs[i].buf.dirty() {
+            if !(keep_active && is_active) { kept_dirty += 1 }
+        } else if !(keep_active && is_active) {
+            closable += 1
+        }
+    }
+    if closable == 0 {
+        s.status = if keep_active && s.tabs.len() == 1 {
+            "No other tabs to close"
+        } else if kept_dirty == 1 {
+            "No saved tabs to close — 1 unsaved tab kept"
+        } else {
+            "No saved tabs to close — ${kept_dirty} unsaved tabs kept"
+        }
+        return
+    }
+    disarm_agent_context(mut s)
+    let old_active = s.active
+    let old = std.mem.replace(mut s.tabs, [])
+    let kept: Vec<Tab> = []
+    let new_active: u64 = 0
+    let active_kept = false
+    let i = 0
+    for tab in move old {
+        let is_active = i == old_active
+        if tab.buf.dirty() || (keep_active && is_active) {
+            if is_active {
+                new_active = kept.len()
+                active_kept = true
+            }
+            kept.push(move tab)
+        }
+        i += 1
+    }
+    s.tabs = move kept
+    if active_kept {
+        s.active = new_active
+    } else if s.tabs.len() == 0 {
+        s.active = 0
+    } else if old_active < s.tabs.len() {
+        s.active = old_active
+    } else {
+        s.active = s.tabs.len() - 1
+    }
+    s.confirm_close = -1
+    let closed_word = if closable == 1 { "tab" } else { "tabs" }
+    s.status = if kept_dirty == 0 {
+        "Closed ${closable} ${closed_word}"
+    } else if kept_dirty == 1 {
+        "Closed ${closable} ${closed_word} — kept 1 unsaved tab"
+    } else {
+        "Closed ${closable} ${closed_word} — kept ${kept_dirty} unsaved tabs"
+    }
 }
 
 priv fn request_close(mut s: State, ix: u64) {
@@ -1169,7 +1255,8 @@ priv fn palette_commands_list() -> Vec<str> {
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset",
         "Toggle theme", "Toggle line numbers",
-        "Toggle auto-closing brackets", "Quit Vein",
+        "Toggle auto-closing brackets",
+        "Close other tabs", "Close saved tabs", "Quit Vein",
     ]
 }
 
@@ -1177,7 +1264,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (40 today) in the scrolling window instead of
+        // all (42 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1187,7 +1274,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (40 today) or up to 30 files, so
+/// return every command (42 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -2375,6 +2462,26 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_convert_indentation(mut s, to_spaces)
             }
         }
+        .CloseOtherTabs => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like sort lines. The palette path closes the
+            // palette before this message is handled, so it
+            // is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Close other tabs: close the current panel first (Esc)"
+            } else {
+                apply_close_tabs_bulk(mut s, true)
+            }
+        }
+        .CloseSavedTabs => {
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Close saved tabs: close the current panel first (Esc)"
+            } else {
+                apply_close_tabs_bulk(mut s, false)
+            }
+        }
         .SelectLines => {
             // Refuse behind an overlay/bar/confirm, exactly
             // like sort lines. The palette path closes the
@@ -3246,6 +3353,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.ToggleLineNumbers)
     } else if name == "Toggle auto-closing brackets" {
         cmds.send(.ToggleAutoClose)
+    } else if name == "Close other tabs" {
+        cmds.send(.CloseOtherTabs)
+    } else if name == "Close saved tabs" {
+        cmds.send(.CloseSavedTabs)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }

@@ -3296,6 +3296,206 @@ test "main: convert indentation palette commands, guards, armed context" {
     }
 }
 
+test "main: close other tabs keeps active and unsaved, remaps active" {
+    provide { std.sys.Host } {
+        // Palette entries exist by their exact names.
+        let found_other = false
+        let found_saved = false
+        for name in palette_commands_list() {
+            if name == "Close other tabs" { found_other = true }
+            if name == "Close saved tabs" { found_saved = true }
+        }
+        assert found_other && found_saved
+        assert palette_commands_list().len() == 42
+        // No file open.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .CloseOtherTabs, move c0)
+        assert empty.status == "Close other tabs: no file open"
+        // a saved, b dirty, c active saved, d saved: closing
+        // others closes a and d, keeps b (unsaved) and c, and
+        // c stays active at its remapped index.
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab { path: "a.txt",
+            buf: vein.core.Buffer.from_text("a\n") })
+        s.tabs.push(Tab { path: "b.txt",
+            buf: vein.core.Buffer.from_text("b\n") })
+        s.tabs[1].buf.insert("!")
+        s.tabs.push(Tab { path: "c.txt",
+            buf: vein.core.Buffer.from_text("c\n") })
+        s.tabs.push(Tab { path: "d.txt",
+            buf: vein.core.Buffer.from_text("d\n") })
+        s.active = 2
+        s.agent_context_armed_path = "c.txt"
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Close other tabs", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs.len() == 2
+        assert s.tabs[0].path == "b.txt" && s.tabs[0].buf.dirty()
+        assert s.tabs[1].path == "c.txt"
+        assert s.active == 1
+        assert s.status == "Closed 2 tabs — kept 1 unsaved tab"
+        assert s.agent_context_armed_path == ""
+        // Again: the only other tab is unsaved, so it is a
+        // no-op that keeps an armed confirm armed.
+        s.agent_context_armed_path = "c.txt"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseOtherTabs, move c1)
+        assert s.tabs.len() == 2 && s.active == 1
+        assert s.status
+            == "No saved tabs to close — 1 unsaved tab kept"
+        assert s.agent_context_armed_path == "c.txt"
+        // A dirty active tab is kept as the active tab, and
+        // saved others still close around it.
+        s.tabs[1].buf.insert("!")
+        s.tabs.push(Tab { path: "e.txt",
+            buf: vein.core.Buffer.from_text("e\n") })
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseOtherTabs, move c2)
+        assert s.tabs.len() == 2
+        assert s.tabs[s.active].path == "c.txt"
+        assert s.status == "Closed 1 tab — kept 1 unsaved tab"
+        // Single tab: clean no-op.
+        let one = State { root: ".", workspace_input: "." }
+        one.tabs.push(Tab { path: "only.txt",
+            buf: vein.core.Buffer.from_text("x\n") })
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut one, .CloseOtherTabs, move c3)
+        assert one.tabs.len() == 1
+        assert one.status == "No other tabs to close"
+        // Refuses behind a confirm, tabs untouched.
+        s.confirm_close = 0
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseOtherTabs, move c4)
+        assert s.status
+            == "Close other tabs: close the current panel first (Esc)"
+        assert s.tabs.len() == 2
+        s.confirm_close = -1
+        maintest_render(s)
+    }
+}
+
+test "main: close saved tabs keeps unsaved, activation slides" {
+    provide { std.sys.Host } {
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .CloseSavedTabs, move c0)
+        assert empty.status == "Close saved tabs: no file open"
+        // a saved, b dirty, c active saved, d dirty: closing
+        // saved closes a and the active c; the last remaining
+        // tab (d, after the old active slot) becomes active.
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab { path: "a.txt",
+            buf: vein.core.Buffer.from_text("a\n") })
+        s.tabs.push(Tab { path: "b.txt",
+            buf: vein.core.Buffer.from_text("b\n") })
+        s.tabs[1].buf.insert("!")
+        s.tabs.push(Tab { path: "c.txt",
+            buf: vein.core.Buffer.from_text("c\n") })
+        s.tabs.push(Tab { path: "d.txt",
+            buf: vein.core.Buffer.from_text("d\n") })
+        s.tabs[3].buf.insert("!")
+        s.active = 2
+        s.agent_context_armed_path = "c.txt"
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Close saved tabs", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs.len() == 2
+        assert s.tabs[0].path == "b.txt"
+        assert s.tabs[1].path == "d.txt"
+        assert s.active == 1
+        assert s.tabs[s.active].path == "d.txt"
+        assert s.status == "Closed 2 tabs — kept 2 unsaved tabs"
+        assert s.agent_context_armed_path == ""
+        // All remaining tabs unsaved: no-op, armed stays.
+        s.agent_context_armed_path = "d.txt"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .CloseSavedTabs, move c1)
+        assert s.tabs.len() == 2
+        assert s.status
+            == "No saved tabs to close — 2 unsaved tabs kept"
+        assert s.agent_context_armed_path == "d.txt"
+        // Active dirty tab survives close-saved and stays
+        // active; saved tabs around it close.
+        let s2 = State { root: ".", workspace_input: "." }
+        s2.tabs.push(Tab { path: "a.txt",
+            buf: vein.core.Buffer.from_text("a\n") })
+        s2.tabs.push(Tab { path: "b.txt",
+            buf: vein.core.Buffer.from_text("b\n") })
+        s2.tabs[1].buf.insert("!")
+        s2.tabs.push(Tab { path: "c.txt",
+            buf: vein.core.Buffer.from_text("c\n") })
+        s2.active = 1
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s2, .CloseSavedTabs, move c2)
+        assert s2.tabs.len() == 1
+        assert s2.active == 0
+        assert s2.tabs[0].path == "b.txt"
+        assert s2.status == "Closed 2 tabs — kept 1 unsaved tab"
+        // Every tab saved: all close, clean empty state.
+        let s3 = State { root: ".", workspace_input: "." }
+        s3.tabs.push(Tab { path: "a.txt",
+            buf: vein.core.Buffer.from_text("a\n") })
+        s3.tabs.push(Tab { path: "b.txt",
+            buf: vein.core.Buffer.from_text("b\n") })
+        s3.active = 1
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s3, .CloseSavedTabs, move c3)
+        assert s3.tabs.len() == 0 && s3.active == 0
+        assert s3.status == "Closed 2 tabs"
+        maintest_render(s3)
+        // Activation rule pinned: a saved, b active saved,
+        // c dirty, d dirty — the tab at the old active index
+        // (d), not the first survivor (c), becomes active.
+        let s4 = State { root: ".", workspace_input: "." }
+        s4.tabs.push(Tab { path: "a.txt",
+            buf: vein.core.Buffer.from_text("a\n") })
+        s4.tabs.push(Tab { path: "b.txt",
+            buf: vein.core.Buffer.from_text("b\n") })
+        s4.tabs.push(Tab { path: "c.txt",
+            buf: vein.core.Buffer.from_text("c\n") })
+        s4.tabs[2].buf.insert("!")
+        s4.tabs.push(Tab { path: "d.txt",
+            buf: vein.core.Buffer.from_text("d\n") })
+        s4.tabs[3].buf.insert("!")
+        s4.active = 1
+        let c5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s4, .CloseSavedTabs, move c5)
+        assert s4.tabs.len() == 2
+        assert s4.active == 1
+        assert s4.tabs[s4.active].path == "d.txt"
+        // Refuses behind the quit confirm, tabs untouched.
+        s2.quit_confirm = true
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s2, .CloseSavedTabs, move c4)
+        assert s2.status
+            == "Close saved tabs: close the current panel first (Esc)"
+        assert s2.tabs.len() == 1
+    }
+}
+
 test "main: select line(s) palette command, guards, armed context" {
     provide { std.sys.Host } {
         // Palette entry exists by its exact name (there is no
@@ -3846,11 +4046,12 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        // All 40 commands are listed on an empty query,
+        // All 42 commands are listed on an empty query,
         // convert-indentation, transform, zoom, theme,
-        // line-numbers and auto-closing commands and Quit
+        // line-numbers, auto-closing and bulk tab-close
+        // commands and Quit
         // included — none dropped past a fixed cap.
-        assert results.len() == 40
+        assert results.len() == 42
         assert results[22] == "Convert indentation to spaces"
         assert results[23] == "Convert indentation to tabs"
         assert results[26] == "Transform to Uppercase"
@@ -3858,7 +4059,9 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert results[36] == "Toggle theme"
         assert results[37] == "Toggle line numbers"
         assert results[38] == "Toggle auto-closing brackets"
-        assert results[39] == "Quit Vein"
+        assert results[39] == "Close other tabs"
+        assert results[40] == "Close saved tabs"
+        assert results[41] == "Quit Vein"
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3875,20 +4078,20 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert s.palette_top <= s.palette_sel
             && s.palette_sel < s.palette_top + PALETTE_WINDOW
         // Down clamps at the last result; the window ends flush.
-        for i in 0..19 {
+        for i in 0..21 {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 39 && s.palette_top == 26
+        assert s.palette_sel == 41 && s.palette_top == 28
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 25 && s.palette_top == 25
+        assert s.palette_sel == 27 && s.palette_top == 27
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 11 && s.palette_top == 11
+        assert s.palette_sel == 13 && s.palette_top == 13
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3906,17 +4109,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 39 && s.palette_top == 26
+        assert s.palette_sel == 41 && s.palette_top == 28
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 39 && s.palette_top == 26
+        assert s.palette_sel == 41 && s.palette_top == 28
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 39 && s.palette_top == 26
+        assert s.palette_sel == 41 && s.palette_top == 28
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3967,7 +4170,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 39 && s.palette_top == 26
+        assert s.palette_sel == 41 && s.palette_top == 28
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
@@ -4627,7 +4830,7 @@ test "main: toggle auto-closing brackets flips, persists only when enabled" {
                 }
             }
             assert listed
-            assert palette_commands_list().len() == 40
+            assert palette_commands_list().len() == 42
 
             // Palette dispatch by exact name routes to the
             // toggle (a dispatch-string typo would otherwise
