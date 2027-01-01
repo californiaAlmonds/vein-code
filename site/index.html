@@ -181,7 +181,7 @@
       </div>
       <ul class="pills" aria-label="Project facts">
         <li><b>Development prerelease</b> — 0.2.0-dev, unsigned builds on GitHub</li>
-        <li>272 tests, unreleased · CI green on main (Linux, macOS, Windows*)</li>
+        <li>275 tests, unreleased · CI green on main (Linux, macOS, Windows*)</li>
         <li>Blood 0.0.23 · pre-alpha</li>
         <li>MIT licensed</li>
       </ul>
@@ -190,14 +190,16 @@
       screenshot-verified on Linux; unsigned prerelease builds are on GitHub,
       documented security residuals block a production claim, and the builds
       are not signed or notarized. *Windows CI is continue-on-error while upstream Blood
-      <code>ui</code> is experimental there. The 272-test count is
+      <code>ui</code> is experimental there. The 275-test count is
       unreleased for the next prerelease, together
       with Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy
       line(s), join lines (Ctrl/Cmd+Shift+J), sort lines
       (command palette), select line(s) (command palette),
       jump to matching bracket (Ctrl/Cmd+Shift+\, also in the
       command palette), transform to uppercase/lowercase/title
-      case (command palette),
+      case (command palette), editor font zoom
+      (Ctrl/Cmd+= / - / 0, also in the command palette;
+      in-memory only, resets on restart),
       the scrolling palette/quick-open
       window (14 visible rows following the selection,
       PageUp/PageDown/Home/End navigation), and run-panel
@@ -282,7 +284,7 @@
           <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state done">✓ working; synchronous, no streaming yet</td></tr>
           <tr><td>Run panel + git panel</td><td class="state done">✓ working; 60s run deadline; Up/Down command-history recall on main, unreleased</td></tr>
           <tr><td>Find in files, dirty-quit guard</td><td class="state done">✓ working</td></tr>
-          <tr><td>Tests</td><td class="state done">✓ 272 passing (170 core + 102 app), unreleased — downloadable binaries are the 244-test build</td></tr>
+          <tr><td>Tests</td><td class="state done">✓ 275 passing (170 core + 105 app), unreleased — downloadable binaries are the 244-test build</td></tr>
           <tr><td>CI: Linux / macOS / Windows</td><td class="state done">✓ green on all three (Windows experimental upstream, continue-on-error)</td></tr>
           <tr><td>Editor clipboard, async agent/run</td><td class="state building">blocked on upstream Blood <code>ui</code></td></tr>
           <tr><td>Latest prerelease</td><td class="state done">0.2.0-dev on GitHub (unsigned) — security residuals block a production claim</td></tr>
@@ -445,7 +447,7 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
         <ul>
           <li>Editor, command palette, agent diffs</li>
           <li>Run + git panels, find in files, dirty-quit guard</li>
-          <li>272 tests, unreleased (binaries: 244-test build), 3-OS CI</li>
+          <li>275 tests, unreleased (binaries: 244-test build), 3-OS CI</li>
         </ul>
       </article>
       <article class="card">

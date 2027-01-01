@@ -3741,12 +3741,13 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        // All 32 commands are listed on an empty query,
-        // transform commands and Quit included — none are
-        // dropped past a fixed result cap.
-        assert results.len() == 32
+        // All 35 commands are listed on an empty query,
+        // transform and zoom commands and Quit included —
+        // none are dropped past a fixed result cap.
+        assert results.len() == 35
         assert results[24] == "Transform to Uppercase"
-        assert results[31] == "Quit Vein"
+        assert results[31] == "Zoom In"
+        assert results[34] == "Quit Vein"
         assert results[20] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
@@ -3767,16 +3768,16 @@ test "main: palette page/home/end navigation clamps and scrolls" {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 31 && s.palette_top == 18
+        assert s.palette_sel == 34 && s.palette_top == 21
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 17 && s.palette_top == 17
+        assert s.palette_sel == 20 && s.palette_top == 20
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 3 && s.palette_top == 3
+        assert s.palette_sel == 6 && s.palette_top == 6
         // PageUp again clamps at the first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
@@ -3794,17 +3795,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 31 && s.palette_top == 18
+        assert s.palette_sel == 34 && s.palette_top == 21
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 31 && s.palette_top == 18
+        assert s.palette_sel == 34 && s.palette_top == 21
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 31 && s.palette_top == 18
+        assert s.palette_sel == 34 && s.palette_top == 21
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -3855,7 +3856,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 31 && s.palette_top == 18
+        assert s.palette_sel == 34 && s.palette_top == 21
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
@@ -3890,5 +3891,270 @@ test "main: palette query/open resets window, scrolled palette renders" {
         assert s.palette_sel == 0 && s.palette_top == 0
         assert s.palette_query == ""
         maintest_render(s)
+    }
+}
+
+test "main: editor zoom palette commands, clamp, reset, view-only" {
+    provide { std.sys.Host } {
+        // Palette entries exist by their exact names.
+        let found_in = false
+        let found_out = false
+        let found_reset = false
+        for name in palette_commands_list() {
+            if name == "Zoom In" { found_in = true }
+            if name == "Zoom Out" { found_out = true }
+            if name == "Zoom Reset" { found_reset = true }
+        }
+        assert found_in && found_out && found_reset
+        // Default is the original 13pt / 18pt line height,
+        // and zoom works with no file open.
+        let s = State { root: ".", workspace_input: "." }
+        assert editor_font_pt(s) == 13
+        assert editor_line_h(s) == 18.0
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ZoomIn, move c0)
+        assert s.editor_font_pt == 14
+        assert editor_line_h(s) == 19.0
+        assert s.status == "Editor font: 14pt"
+        // Palette dispatch by exact name routes to the message.
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Zoom Out", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.editor_font_pt == 13
+        // Clamp at the maximum; the bound is named, not silent.
+        for i in 0..20 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ZoomIn, move c)
+        }
+        assert s.editor_font_pt == 24
+        assert editor_line_h(s) == 29.0
+        assert s.status == "Editor font: 24pt (maximum)"
+        // Reset returns to the default from any size.
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ZoomReset, move c1)
+        assert s.editor_font_pt == 13
+        assert s.status == "Editor font: 13pt"
+        // Clamp at the minimum likewise.
+        for i in 0..20 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ZoomOut, move c)
+        }
+        assert s.editor_font_pt == 9
+        assert editor_line_h(s) == 14.0
+        assert s.status == "Editor font: 9pt (minimum)"
+        // A directly-constructed out-of-range size is clamped
+        // for rendering, and zooming from it steps from the
+        // clamped value, never from the raw one.
+        s.editor_font_pt = 400
+        assert editor_font_pt(s) == 24
+        assert editor_line_h(s) == 29.0
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ZoomOut, move c2)
+        assert s.editor_font_pt == 23
+        s.editor_font_pt = 0
+        assert editor_font_pt(s) == 9
+        // View-only: zooming never dirties the buffer, moves
+        // the caret, or disarms an armed sensitive-context
+        // confirm (the text it named is unchanged).
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ZoomReset, move c3)
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("hello\nworld"),
+        })
+        s.tabs[0].buf.set_caret(1, 3, false)
+        s.tabs[0].buf.mark_saved()
+        s.agent_context_armed_path = "a.txt"
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ZoomIn, move c4)
+        assert !s.tabs[0].buf.dirty()
+        assert s.tabs[0].buf.caret() == (1, 3)
+        assert s.agent_context_armed_path == "a.txt"
+        // Renders at both extremes and with help open (the
+        // zoom row is in the shortcuts overlay).
+        s.editor_font_pt = 24
+        maintest_render(s)
+        s.editor_font_pt = 9
+        maintest_render(s)
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
+test "main: Ctrl/Cmd zoom chords routing, modified chords no-op" {
+    provide { std.sys.Host } {
+        // Args to maintest_editor_key are (shift, cmd, ctrl,
+        // opt, mac) in delivered form. '=' and the shifted
+        // '+' both zoom in; '-' out; '0' resets.
+        let s = State { root: ".", workspace_input: "." }
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '=' }, false, true, false, false, false) == 1
+        assert s.editor_font_pt == 14
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '+' }, true, true, false, false, false) == 1
+        assert s.editor_font_pt == 15
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '-' }, false, true, false, false, false) == 1
+        assert s.editor_font_pt == 14
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '0' }, false, true, false, false, false) == 1
+        assert s.editor_font_pt == 13
+        // macOS Command is the same `cmd` delivery.
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '=' }, false, true, false, false, true) == 1
+        assert s.editor_font_pt == 14
+        // A `ctrl` chord (Super/Win, or macOS Control) and
+        // Alt/Option combinations never zoom, and plain
+        // typing of the characters is not a chord at all.
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '=' }, false, false, true, false, false) == 0
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '=' }, false, true, true, false, false) == 0
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '-' }, false, true, false, true, false) == 0
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '0' }, false, false, false, true, false) == 0
+        assert maintest_editor_key(mut s, ui.KeyIn.Char { ch: '=' }, false, false, false, false, false) == 0
+        assert s.editor_font_pt == 14
+    }
+}
+
+test "main: zoom geometry click, wheel, visible lines follow line height" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        let text = ""
+        for i in 0..100 {
+            text = "${text}line ${i}\n"
+        }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text(move text),
+        })
+        // At the default 18pt line height a 360pt rect shows
+        // 20 lines; zooming to 24pt (29pt lines) recomputes
+        // from the last rect at once: 360 / 29 = 12.
+        note_rect(mut s, 360.0)
+        assert s.visible_lines == 20
+        for i in 0..11 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ZoomIn, move c)
+        }
+        assert s.editor_font_pt == 24
+        assert s.visible_lines == 12
+        // Gutter width scales with the font (52pt at 13pt,
+        // 96pt at 24pt) so line numbers keep their capacity.
+        assert editor_gutter_w(s) == 96.0
+        // Click mapping divides by the zoomed line height:
+        // y=58 is line 2 at 29pt (it would be line 3 at 18pt).
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EditorClick {
+            x: 60.0, y: 58.0, shift: false, char_w: 10.0,
+            rect_h: 360.0,
+        }, move c0)
+        assert s.tabs[0].buf.caret().0 == 2
+        // Wheel: 58pt of delta is exactly 2 lines at 29pt.
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EditorWheel { dy: 58.0, rect_h: 360.0 }, move c1)
+        assert s.tabs[0].scroll == 2
+        // Zooming back out restores the default geometry.
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .ZoomReset, move c2)
+        assert s.visible_lines == 20
+        assert editor_gutter_w(s) == 52.0
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .EditorClick {
+            x: 60.0, y: 54.0, shift: false, char_w: 10.0,
+            rect_h: 360.0,
+        }, move c3)
+        // Scroll is still 2, so y=54 (3 lines at 18pt) lands
+        // on line 5.
+        assert s.tabs[0].buf.caret().0 == 5
+        // Zooming in with the caret near the bottom keeps it
+        // visible under the smaller visible-line count.
+        s.tabs[0].buf.set_caret(50, 0, false)
+        s.tabs[0].scroll = 31
+        for i in 0..11 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .ZoomIn, move c)
+        }
+        assert s.visible_lines == 12
+        assert s.tabs[0].scroll == 39
+        assert s.tabs[0].scroll <= 50
+            && 50 < s.tabs[0].scroll + s.visible_lines
+        // Zooming before any editor key/click/wheel has
+        // reported a rect (palette-first flow): visible_lines
+        // is estimated from the default geometry, not left
+        // at 40 while the drawn window shrinks, so the caret
+        // stays inside the rendered rows.
+        let s2 = State { root: ".", workspace_input: "." }
+        let text2 = ""
+        for i in 0..100 {
+            text2 = "${text2}line ${i}\n"
+        }
+        s2.tabs.push(Tab {
+            path: "b.txt",
+            buf: vein.core.Buffer.from_text(move text2),
+        })
+        s2.tabs[0].buf.set_caret(50, 0, false)
+        s2.tabs[0].scroll = 20
+        assert s2.editor_rect_h == 0.0
+        assert s2.visible_lines == 40
+        for i in 0..11 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s2, .ZoomIn, move c)
+        }
+        assert s2.editor_font_pt == 24
+        // (800pt default window - 100pt chrome) / 29pt
+        // lines = 24 rows, matching the drawn window.
+        assert s2.visible_lines == 24
+        assert s2.tabs[0].scroll == 27
+        assert s2.tabs[0].scroll <= 50
+            && 50 < s2.tabs[0].scroll + s2.visible_lines
+        // Reset restores the default count exactly (no
+        // cumulative scaling drift), and a partial wheel
+        // delta rescales with the line height instead of
+        // becoming extra lines.
+        s2.wheel_acc = 14.5
+        let c4 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s2, .ZoomReset, move c4)
+        // 700pt / 18pt = 38 drawn rows at the default size.
+        assert s2.visible_lines == 38
+        assert s2.wheel_acc == 9.0
+        // One step in from the default, no rect, caret on
+        // the last drawn row: 700 / 19 = 36 rows (0-35), so
+        // a caret on line 36 must scroll into view, not sit
+        // one row below the window.
+        let s3 = State { root: ".", workspace_input: "." }
+        let text3 = ""
+        for i in 0..41 {
+            text3 = "${text3}line ${i}\n"
+        }
+        s3.tabs.push(Tab {
+            path: "c.txt",
+            buf: vein.core.Buffer.from_text(move text3),
+        })
+        s3.tabs[0].buf.set_caret(36, 0, false)
+        s3.tabs[0].scroll = 0
+        let c5 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s3, .ZoomIn, move c5)
+        assert s3.visible_lines == 36
+        assert s3.tabs[0].scroll == 1
+        // Bottom panel open before any rect: the estimate
+        // subtracts its 224pt too (476 / 29 = 16 rows).
+        let s4 = State { root: ".", workspace_input: "." }
+        s4.show_bottom = true
+        s4.tabs.push(Tab {
+            path: "d.txt",
+            buf: vein.core.Buffer.from_text("x\n"),
+        })
+        s4.tabs[0].buf.set_caret(0, 0, false)
+        for i in 0..11 {
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s4, .ZoomIn, move c)
+        }
+        assert s4.editor_font_pt == 24
+        assert s4.visible_lines == 16
     }
 }

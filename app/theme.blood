@@ -127,6 +127,17 @@ pub fn th_mono_font() -> ui.Font {
     f
 }
 
+/// Editor-surface mono font at the zoomed size: `pt` points
+/// with line height pt + 5 (13 -> 18, the original fixed
+/// geometry). Chrome/palette/panel styles keep th_mono_font;
+/// only the editor text and gutter scale. The caller clamps
+/// `pt` (editor_font_pt in main.blood).
+pub fn th_editor_font(pt: u64) -> ui.Font {
+    let f = ui.Font.sized(pt.to_f32(), ui.FACE_MONO)
+    f.line_height = (pt + 5).to_f32()
+    f
+}
+
 priv fn th_btn_font() -> ui.Font { ui.Font.sized(12.0, ui.FACE_MONO) }
 
 /// Build every shared style for this frame. Cheap: styles are interned

@@ -121,6 +121,22 @@ pub struct State {
     confirm_close: i64 = -1
     visible_lines: u64 = 40
     wheel_acc: f32 = 0.0
+    // Editor font size in points (Ctrl/Cmd+= / - / 0, or the
+    // Zoom palette commands). Editor surface only — chrome,
+    // palette and panels keep their sizes. In-memory only for
+    // now: it resets to 13pt on restart until a settings file
+    // lands (themes/settings UI on the roadmap). Line height
+    // is always font + 5pt (13 -> 18, the original geometry),
+    // and every editor geometry consumer (draw window, click
+    // mapping, wheel, visible-line count) derives from it via
+    // editor_line_h (the visible-line count is estimated from
+    // the default window until the first measured rect).
+    editor_font_pt: u64 = 13
+    // Last editor rect height seen (note_rect), so a zoom can
+    // recompute visible_lines for the new line height at once
+    // instead of waiting for the next key/click/wheel. 0 =
+    // no rect seen yet (visible_lines keeps its default).
+    editor_rect_h: f32 = 0.0
     replace_query: str = ""
     // Agent-apply safety (captured when a proposal arrives; see
     // capture_proposal_base / agent_apply_flow). base = buffer text if
@@ -240,6 +256,9 @@ pub enum Msg {
     SelectLines
     JumpToBracket
     TransformCase { mode: vein.core.CaseTransform }
+    ZoomIn
+    ZoomOut
+    ZoomReset
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -298,10 +317,116 @@ priv fn ensure_visible(mut s: State) {
     }
 }
 
+/// Editor font bounds/default (points). 13 is the original
+/// fixed size; the range keeps the gutter and a usable number
+/// of lines on screen at both ends.
+priv const EDITOR_FONT_DEFAULT: u64 = 13
+priv const EDITOR_FONT_MIN: u64 = 9
+priv const EDITOR_FONT_MAX: u64 = 24
+
+/// The editor font size, defensively clamped: state is only
+/// ever set through apply_zoom, but a directly-constructed
+/// state (tests, future settings load) must not be able to
+/// hand the renderer a 0pt or 400pt font.
+priv fn editor_font_pt(s: State) -> u64 {
+    if s.editor_font_pt < EDITOR_FONT_MIN { EDITOR_FONT_MIN }
+    else if s.editor_font_pt > EDITOR_FONT_MAX { EDITOR_FONT_MAX }
+    else { s.editor_font_pt }
+}
+
+/// Editor line height in points: font + 5 (13pt -> 18pt, the
+/// geometry every consumer used before zoom existed).
+priv fn editor_line_h(s: State) -> f32 {
+    (editor_font_pt(s) + 5).to_f32()
+}
+
+/// Gutter width in points: 4pt per font point (52pt at the
+/// 13pt default), so the line-number capacity the gutter had
+/// before zoom is preserved at every size instead of numbers
+/// clipping at large sizes. The text origin is gutter + 8pt
+/// gap; draw_line and EditorClick both derive from this, so
+/// click columns cannot drift from the rendered text.
+priv fn editor_gutter_w(s: State) -> f32 {
+    (editor_font_pt(s) * 4).to_f32()
+}
+
 priv fn note_rect(mut s: State, rect_h: f32) {
     if rect_h > 36.0 {
-        let n = (rect_h / 18.0).to_u64()
+        s.editor_rect_h = rect_h
+        let n = (rect_h / editor_line_h(s)).to_u64()
         if n >= 5 && n <= 400 { s.visible_lines = n }
+    }
+}
+
+/// Height of everything around the editor surface in the
+/// center column (top bar, tab bar, status bar, plus any
+/// open panel/bar/confirm rows). draw_editor subtracts this
+/// from the window height to get the rendered row count;
+/// apply_zoom subtracts it from the default window height
+/// to estimate that count before any editor rect has been
+/// measured. One definition, so the two cannot drift.
+priv fn editor_chrome_h(s: State) -> f32 {
+    38.0 + 36.0 + 26.0
+        + (if s.show_bottom { 224.0 } else { 0.0 })
+        + (if s.find_open { 40.0 } else { 0.0 })
+        + (if s.goto_open { 40.0 } else { 0.0 })
+        + (if s.search_open { 220.0 } else { 0.0 })
+        + (if s.quit_confirm { 40.0 } else { 0.0 })
+        + (if s.confirm_close >= 0 { 40.0 } else { 0.0 })
+}
+
+/// Zoom the editor font by `delta` points (0 = reset to the
+/// default), clamped to EDITOR_FONT_MIN..MAX. View-only: it
+/// never edits, dirties, or disarms an armed sensitive-context
+/// confirm, and it works with no file open. There is no
+/// overlay/bar/confirm guard, unlike the line ops: zooming
+/// cannot change text, and VS Code zooms from anywhere (the
+/// palette path closes the palette first anyway; while help
+/// is open no global chord is registered, so the editor
+/// behind it cannot be zoomed until it closes). At a bound
+/// the status says so instead of silently doing nothing.
+priv fn apply_zoom(mut s: State, delta: i64) {
+    let cur = editor_font_pt(s)
+    let next = if delta == 0 {
+        EDITOR_FONT_DEFAULT
+    } else if delta > 0 {
+        if cur >= EDITOR_FONT_MAX { EDITOR_FONT_MAX } else { cur + 1 }
+    } else {
+        if cur <= EDITOR_FONT_MIN { EDITOR_FONT_MIN } else { cur - 1 }
+    }
+    let old_line_h = editor_line_h(s)
+    s.editor_font_pt = next
+    // Recompute the visible-line count for the new line
+    // height, then keep the caret on screen (zooming in
+    // fits fewer lines). From the last rect seen when there
+    // is one; before any editor key/click/wheel has reported
+    // a rect (zooming from the palette first), estimate the
+    // editor height from the default 800pt window minus the
+    // chrome currently open (editor_chrome_h, the same terms
+    // draw_editor subtracts) instead of leaving visible_lines
+    // at 40 while the drawn window shrinks — that desync
+    // left the caret below the rendered rows. Exact at the
+    // default window size; a resized window makes it an
+    // estimate until the next note_rect replaces it with the
+    // measured rect.
+    let rect_h = if s.editor_rect_h > 36.0 {
+        s.editor_rect_h
+    } else {
+        800.0 - editor_chrome_h(s)
+    }
+    let n = (rect_h / editor_line_h(s)).to_u64()
+    if n >= 5 && n <= 400 { s.visible_lines = n }
+    // Rescale any partial wheel delta by the line-height
+    // ratio, so a leftover just under the old line height
+    // does not become extra lines at the new size.
+    s.wheel_acc = s.wheel_acc * editor_line_h(s) / old_line_h
+    ensure_visible(mut s)
+    s.status = if delta > 0 && next == EDITOR_FONT_MAX && cur == EDITOR_FONT_MAX {
+        "Editor font: ${next}pt (maximum)"
+    } else if delta < 0 && next == EDITOR_FONT_MIN && cur == EDITOR_FONT_MIN {
+        "Editor font: ${next}pt (minimum)"
+    } else {
+        "Editor font: ${next}pt"
     }
 }
 
@@ -869,7 +994,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Transform to Uppercase", "Transform to Lowercase",
         "Transform to Title Case",
         "Run command", "Git status", "Open workspace folder",
-        "Keyboard shortcuts", "Quit Vein",
+        "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset", "Quit Vein",
     ]
 }
 
@@ -877,7 +1002,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (32 today) in the scrolling window instead of
+        // all (35 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -887,7 +1012,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (32 today) or up to 30 files, so
+/// return every command (35 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -1474,9 +1599,9 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .EditorClick { x, y, shift, char_w, rect_h } => {
             note_rect(mut s, rect_h)
             if has_tab(s) {
-                let line_off = if y > 0.0 { (y / 18.0).to_u64() } else { 0 }
+                let line_off = if y > 0.0 { (y / editor_line_h(s)).to_u64() } else { 0 }
                 let line = s.tabs[s.active].scroll + line_off
-                let text_x = x - 60.0
+                let text_x = x - (editor_gutter_w(s) + 8.0)
                 let col = if text_x <= 0.0 || char_w <= 0.0 {
                     0
                 } else {
@@ -1489,9 +1614,10 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             note_rect(mut s, rect_h)
             if has_tab(s) {
                 s.wheel_acc = s.wheel_acc + dy
-                let lines = (s.wheel_acc / 18.0).to_i64()
+                let line_h = editor_line_h(s)
+                let lines = (s.wheel_acc / line_h).to_i64()
                 if lines != 0 {
-                    s.wheel_acc = s.wheel_acc - lines.to_f32() * 18.0
+                    s.wheel_acc = s.wheel_acc - lines.to_f32() * line_h
                     let max_scroll = s.tabs[s.active].buf.line_count()
                     if lines > 0 {
                         let next = s.tabs[s.active].scroll + lines.to_u64()
@@ -2086,6 +2212,9 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_transform_case(mut s, mode)
             }
         }
+        .ZoomIn => apply_zoom(mut s, 1)
+        .ZoomOut => apply_zoom(mut s, -1)
+        .ZoomReset => apply_zoom(mut s, 0)
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -2897,6 +3026,12 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
     } else if name == "Open workspace folder" {
         s.show_tree = true
         cmds.focus(workspace_field_id())
+    } else if name == "Zoom In" {
+        cmds.send(.ZoomIn)
+    } else if name == "Zoom Out" {
+        cmds.send(.ZoomOut)
+    } else if name == "Zoom Reset" {
+        cmds.send(.ZoomReset)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }
@@ -3033,6 +3168,21 @@ priv fn handle_editor_key(
                 // dispatched message refuses behind
                 // overlays/bars/confirms like the other ops.
                 else if (ch == 92 || ch == 124) && shift && cmd && !ctrl && !opt { cmds.send(.JumpToBracket) }
+                // Ctrl/Cmd+= zoom in, Ctrl/Cmd+- out,
+                // Ctrl/Cmd+0 reset (VS Code). `cmd` is
+                // physical Ctrl off macOS and Command on it;
+                // a `ctrl` chord (Super/Win, or macOS
+                // Control) and any Alt/Option combination are
+                // not this chord and stay no-ops. The shifted
+                // spelling of '=' is '+' on US layouts (and
+                // the delivered character for the physical
+                // chord varies by platform, like the bracket
+                // jump above), so both zoom in. Zoom is
+                // view-only; the dispatched message has no
+                // overlay/bar/confirm guard (see apply_zoom).
+                else if (ch == 61 || ch == 43) && cmd && !ctrl && !opt { cmds.send(.ZoomIn) }
+                else if ch == 45 && cmd && !ctrl && !opt { cmds.send(.ZoomOut) }
+                else if ch == 48 && cmd && !ctrl && !opt { cmds.send(.ZoomReset) }
                 else if ch == 108 { cmds.send(.ToggleAgent) }
                 else if ch == 47 { cmds.send(.ToggleComment) }
                 else if ch == 100 && shift { cmds.send(.DuplicateLines) }
@@ -3240,10 +3390,12 @@ priv fn draw_line(
     let sel = s.tabs[tab].buf.selection()
     // gap 0: highlight segments must butt together exactly, or the
     // line reads "def greet ( name )" and click columns drift.
-    // The 8pt gutter gap is an explicit spacer (52 + 8 = the 60pt
-    // text origin EditorClick maps against).
-    v.row_at("line", vis_ix, ui.Box { h: .Fixed { pt: 18.0 }, gap: 0.0, align: .Center }) { mut v =>
-        v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: 52.0 }, .Fixed { pt: 18.0 }, st.gutter)
+    // The 8pt gutter gap is an explicit spacer (gutter width
+    // + 8 = the text origin EditorClick maps against; both
+    // scale with the zoomed font via editor_gutter_w).
+    let line_h = editor_line_h(s)
+    v.row_at("line", vis_ix, ui.Box { h: .Fixed { pt: line_h }, gap: 0.0, align: .Center }) { mut v =>
+        v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: editor_gutter_w(s) }, .Fixed { pt: line_h }, st.gutter)
         v.spacer("guttergap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         // Boundary-split rendering: span edges + caret + selection + find
         // + bracket-pair edges on this line, so each segment has
@@ -3307,14 +3459,14 @@ priv fn draw_line(
             let piece = text[a..bb].clone().replace("\t", "    ")
             let (style, bg) = segment_style(st, spans, a, line_ix, caret_line, caret_col,
                 has_sel, sel_lo, sel_hi, matches, s.find_query.len(), pair)
-            draw_segment(mut v, seg, piece, style, bg)
+            draw_segment(mut v, seg, piece, style, bg, line_h)
             seg += 1
         }
         if caret_line == line_ix && caret_col >= text.len() {
-            draw_segment(mut v, seg, " ", st.caret, .Some(st.caret_bg))
+            draw_segment(mut v, seg, " ", st.caret, .Some(st.caret_bg), line_h)
         } else if text.is_empty() && has_sel {
             // Selected empty line still shows the selection block.
-            draw_segment(mut v, seg, " ", st.selection, .Some(st.selection_bg))
+            draw_segment(mut v, seg, " ", st.selection, .Some(st.selection_bg), line_h)
         } else if text.is_empty() {
             v.text("empty", " ", st.plain)
         }
@@ -3329,11 +3481,11 @@ priv fn draw_line(
 /// colour and vanished. The wrapper row is the surface.
 priv fn draw_segment(
     mut v: ui.View<Msg>, seg: u64, piece: str,
-    style: ui.StyleId, bg: Option<ui.StyleId>,
+    style: ui.StyleId, bg: Option<ui.StyleId>, line_h: f32,
 ) {
     if bg is .Some(bg_style) {
         v.row_at("hl", seg, ui.Box {
-            w: .Hug, h: .Fixed { pt: 18.0 }, gap: 0.0, align: .Center,
+            w: .Hug, h: .Fixed { pt: line_h }, gap: 0.0, align: .Center,
             style: bg_style,
         }) { mut v =>
             v.text("t", piece, style)
@@ -3404,12 +3556,20 @@ priv fn segment_style(
 
 priv fn draw(s: State, mut v: ui.View<Msg>) {
     let th = vein_styles(mut v)
-    let mono = th_mono_font()
+    let mono = th_editor_font(editor_font_pt(s))
     let measured = v.measure_text("MMMMMMMMMM", mono)
-    let char_w = if measured > 10.0 { measured / 10.0 } else { 7.8 }
+    // Fallback only if measuring fails: 0.6em is the mono
+    // advance at the current size (7.8pt at the 13pt default).
+    let char_w = if measured > 10.0 {
+        measured / 10.0
+    } else {
+        editor_font_pt(s).to_f32() * 0.6
+    }
     let win_h = v.height()
 
-    let gutter_font = ui.Font.aligned(12.0, ui.FACE_MONO, .Right)
+    let gutter_font = ui.Font.aligned(
+        (editor_font_pt(s) - 1).to_f32(), ui.FACE_MONO, .Right)
+    gutter_font.line_height = editor_line_h(s)
     let st = Styles {
         plain: v.style(ui.Style { color: .Some(th_syn_plain()), font: mono, pad: ui.Insets.zero() })
         keyword: v.style(ui.Style {
@@ -3508,6 +3668,24 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         // Alt/Option or plain Ctrl/Cmd+\ never matches.
         v.key(ui.KeyIn.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .JumpToBracket)
         v.key(ui.KeyIn.Char { ch: '|' }, ui.Mods { cmd: true, shift: true }, .JumpToBracket)
+        // Ctrl/Cmd+= / - / 0 editor zoom (VS Code), exact
+        // mods like the other chords. Alt/Option combinations
+        // match none of these registrations.
+        v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods { cmd: true }, .ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, .ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods { cmd: true }, .ZoomOut)
+        v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true }, .ZoomReset)
+        // The other delivered spellings of the same physical
+        // chords, mirroring the editor path: numpad '+' with
+        // no Shift, and the unshifted base key some platforms
+        // report for the shifted chord ('=' for Ctrl/Cmd+
+        // Shift+=, '-'/'0' likewise). Exact-mods matching
+        // means each physical chord matches exactly one of
+        // these registrations on a given platform.
+        v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods { cmd: true }, .ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '=' }, ui.Mods { cmd: true, shift: true }, .ZoomIn)
+        v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods { cmd: true, shift: true }, .ZoomOut)
+        v.key(ui.KeyIn.Char { ch: '0' }, ui.Mods { cmd: true, shift: true }, .ZoomReset)
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, .ToggleAgent)
         v.key(ui.KeyIn.Char { ch: '/' }, ui.Mods { cmd: true }, .ToggleComment)
         v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true }, .DuplicateLines)
@@ -3883,15 +4061,10 @@ priv fn draw_editor(
                 }
             }
         } else {
-            let chrome = 38.0 + 36.0 + 26.0
-                + (if s.show_bottom { 224.0 } else { 0.0 })
-                + (if s.find_open { 40.0 } else { 0.0 })
-                + (if s.goto_open { 40.0 } else { 0.0 })
-                + (if s.search_open { 220.0 } else { 0.0 })
-                + (if s.quit_confirm { 40.0 } else { 0.0 })
-                + (if s.confirm_close >= 0 { 40.0 } else { 0.0 })
-            let avail = win_h - chrome
-            let count = if avail > 90.0 { (avail / 18.0).to_u64() } else { 10 }
+            let avail = win_h - editor_chrome_h(s)
+            let count = if avail > editor_line_h(s) * 5.0 {
+                (avail / editor_line_h(s)).to_u64()
+            } else { 10 }
             let tab = s.active
             let scroll = s.tabs[tab].scroll
             let total = s.tabs[tab].buf.line_count()
@@ -4118,8 +4291,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
     v.col("help", ui.Box {
         w: .Fill, h: .Fill, align: .Center, style: th.overlay,
     }) { mut v =>
-        // Gap 2, not 4: 34 mono rows (16pt natural line height
-        // at 13pt) + 35 gaps + header/button/box padding must fit
+        // Gap 2, not 4: 35 mono rows (16pt natural line height
+        // at 13pt) + 36 gaps + header/button/box padding must fit
         // the 800pt default window under the overlay's 64pt top
         // pad (736pt available); gap 4 overflowed it, and the two
         // longest rows below are kept short enough not to wrap
@@ -4159,6 +4332,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
                 "Cmd/Ctrl+`        toggle run panel",
                 "Cmd/Ctrl+L        toggle agent panel",
                 "Cmd/Ctrl+A/Z/Y    select all / undo / redo",
+                "Cmd/Ctrl+= / - / 0  editor font zoom in/out/reset",
                 "Cmd/Ctrl+? / F1   this help",
                 "Arrows/Home/End/PageUp/PageDown, Shift extends selection",
                 "Click places caret, Shift+click extends, wheel scrolls",
