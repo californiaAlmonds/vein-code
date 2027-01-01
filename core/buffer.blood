@@ -1587,6 +1587,71 @@ pub fn Buffer.sort_lines(mut b: Buffer, descending: bool) -> bool {
     true
 }
 
+
+/// Reverse the order of lines, palette-only (no chord, like
+/// sort). Scope matches sort_lines: the lines touched by the
+/// selection (a selection ending at column 0 excludes that
+/// final line); with no selection, or a selection touching a
+/// single line, the whole buffer reverses, excluding the
+/// trailing-newline final empty line so the trailing newline
+/// is preserved. A UTF-8 BOM at byte 0 is never displaced:
+/// when the block includes line 0 the BOM is stripped from
+/// that line and reattached to the line that lands first.
+/// Caret/selection endpoints keep their rows (they do not
+/// follow the moved text) with columns clamped to the line
+/// now at that row, floored to a char boundary; direction is
+/// preserved. A block that reads the same reversed (fewer
+/// than two lines, or palindromic content) is a clean no-op:
+/// returns false, no undo step, no dirtying, caret/selection
+/// untouched. A change is exactly one undo step.
+pub fn Buffer.reverse_lines(mut b: Buffer) -> bool {
+    let (range_first, range_last) = buf_line_range(b)
+    let first = range_first
+    let last = range_last
+    if first == last {
+        first = 0
+        last = b.lines.len() - 1
+        if last > 0 && b.lines[last].is_empty() { last -= 1 }
+    }
+    if last <= first { return false }
+    let bom: bool = first == 0 && b.lines[0].starts_with("\u{feff}")
+    let reversed: Vec<str> = []
+    for pos in 0..last - first + 1 {
+        let src = last - pos
+        let line = if src == 0 && bom {
+            b.lines[0][3..b.lines[0].len].clone()
+        } else {
+            b.lines[src].clone()
+        }
+        if pos == 0 && bom {
+            let with_bom: str = "\u{feff}"
+            with_bom.push(line)
+            reversed.push(move with_bom)
+        } else {
+            reversed.push(move line)
+        }
+    }
+    let changed = false
+    for pos in 0..reversed.len() {
+        if reversed[pos] != b.lines[first + pos] { changed = true }
+    }
+    if !changed { return false }
+    buf_push_undo(mut b)
+    for pos in 0..reversed.len() {
+        b.lines[first + pos] = reversed[pos].clone()
+    }
+    let caret = buf_clamp_pos(b.lines, b.caret_line, b.caret_col)
+    b.caret_line = caret.0
+    b.caret_col = caret.1
+    b.goal_col = caret.1
+    if b.has_anchor {
+        let anchor = buf_clamp_pos(b.lines, b.anchor_line, b.anchor_col)
+        b.anchor_line = anchor.0
+        b.anchor_col = anchor.1
+    }
+    true
+}
+
 /// Convert one leading-whitespace run (spaces/tabs only) for
 /// Buffer.convert_indentation. To spaces: existing spaces stay
 /// and each tab expands to spaces up to the next multiple-of-4
@@ -3755,6 +3820,129 @@ test "buffer: sort_lines BOM pinned at byte 0" {
     sel.set_caret(3, 1, true)
     assert sel.sort_lines(false)
     assert sel.text() == "\u{feff}zebra\na\nb\nc\n"
+}
+
+test "buffer: reverse_lines whole buffer, trailing newline, undo/redo" {
+    let buf = Buffer.from_text("one\ntwo\nthree\n")
+    assert buf.reverse_lines()
+    assert buf.text() == "three\ntwo\none\n"
+    assert buf.dirty()
+    // Reversing again restores the original order.
+    assert buf.reverse_lines()
+    assert buf.text() == "one\ntwo\nthree\n"
+    // One undo step per reversal.
+    assert buf.undo()
+    assert buf.text() == "three\ntwo\none\n"
+    assert buf.undo()
+    assert buf.text() == "one\ntwo\nthree\n"
+    assert !buf.dirty() && !buf.undo()
+    assert buf.redo()
+    assert buf.text() == "three\ntwo\none\n"
+    // No trailing newline invented; last content line moves.
+    let noeol = Buffer.from_text("a\nb")
+    assert noeol.reverse_lines()
+    assert noeol.text() == "b\na"
+    // A blank line before the trailing newline participates;
+    // only the final empty artifact is excluded.
+    let blanktail = Buffer.from_text("a\nb\n\n")
+    assert blanktail.reverse_lines()
+    assert blanktail.text() == "\nb\na\n"
+    // Reversal after an undo invalidates redo.
+    let redo = Buffer.from_text("a\nb\n")
+    redo.insert("x")
+    assert redo.undo()
+    assert redo.reverse_lines()
+    assert !redo.redo()
+    assert redo.text() == "b\na\n"
+}
+
+test "buffer: reverse_lines selection scope, col-0 end, clamp, no-ops" {
+    // Multi-line selection reverses only the touched lines;
+    // endpoints keep their rows, columns clamp.
+    let sel = Buffer.from_text("top\ncherry\nbanana\napple\nbottom\n")
+    sel.set_caret(1, 6, false)
+    sel.set_caret(3, 5, true)
+    assert sel.reverse_lines()
+    assert sel.text() == "top\napple\nbanana\ncherry\nbottom\n"
+    assert sel.caret().0 == 3 && sel.caret().1 == 5
+    let range = sel.selection()
+    assert range.is_some()
+    if range is .Some(r) {
+        assert r.0.0 == 1 && r.0.1 == 5
+        assert r.1.0 == 3 && r.1.1 == 5
+    }
+    assert sel.undo()
+    assert sel.text() == "top\ncherry\nbanana\napple\nbottom\n"
+    assert !sel.dirty()
+    // Reversed selection addresses the same block.
+    let rev = Buffer.from_text("x\na\nb\ny\n")
+    rev.set_caret(2, 1, false)
+    rev.set_caret(1, 0, true)
+    assert rev.reverse_lines()
+    assert rev.text() == "x\nb\na\ny\n"
+    // Selection ending at column 0 excludes that final line.
+    let col0 = Buffer.from_text("a\nb\nc\n")
+    col0.set_caret(0, 0, false)
+    col0.set_caret(2, 0, true)
+    assert col0.reverse_lines()
+    assert col0.text() == "b\na\nc\n"
+    assert col0.caret().0 == 2 && col0.caret().1 == 0
+    // Single-line selection reverses the whole buffer.
+    let single = Buffer.from_text("longer-line\nb\na\n")
+    single.set_caret(0, 4, false)
+    single.set_caret(0, 8, true)
+    assert single.reverse_lines()
+    assert single.text() == "a\nb\nlonger-line\n"
+    assert single.caret().0 == 0 && single.caret().1 == 1
+    // Palindromic block, single line, lone line plus trailing
+    // newline, and empty buffer: clean no-ops.
+    let pal = Buffer.from_text("a\nb\na\n")
+    let pal_rev = pal.revision()
+    assert !pal.reverse_lines()
+    assert pal.text() == "a\nb\na\n"
+    assert !pal.dirty() && !pal.undo()
+    assert pal.revision() == pal_rev
+    let one = Buffer.from_text("only")
+    assert !one.reverse_lines()
+    assert one.text() == "only" && !one.dirty() && !one.undo()
+    let onetail = Buffer.from_text("only\n")
+    assert !onetail.reverse_lines()
+    assert onetail.text() == "only\n" && !onetail.dirty() && !onetail.undo()
+    let empty = Buffer.from_text("")
+    assert !empty.reverse_lines()
+    assert empty.text() == "" && !empty.dirty() && !empty.undo()
+    // Clamped caret column floors to a char boundary.
+    let uni = Buffer.from_text("zzzz\néé\n")
+    uni.set_caret(0, 3, false)
+    assert uni.reverse_lines()
+    assert uni.text() == "éé\nzzzz\n"
+    assert uni.caret().0 == 0 && uni.caret().1 == 2
+}
+
+test "buffer: reverse_lines BOM pinned at byte 0" {
+    let buf = Buffer.from_text("\u{feff}one\ntwo\nthree\n")
+    assert buf.reverse_lines()
+    assert buf.text() == "\u{feff}three\ntwo\none\n"
+    assert buf.reverse_lines()
+    assert buf.text() == "\u{feff}one\ntwo\nthree\n"
+    assert buf.undo()
+    assert buf.text() == "\u{feff}three\ntwo\none\n"
+    // BOM-only first line: empty content moves last, BOM pinned
+    // to the new first line.
+    let bomonly = Buffer.from_text("\u{feff}\napple\n")
+    assert bomonly.reverse_lines()
+    assert bomonly.text() == "\u{feff}apple\n\n"
+    // Palindromic post-BOM content is a clean no-op.
+    let pal = Buffer.from_text("\u{feff}a\nb\na\n")
+    assert !pal.reverse_lines()
+    assert pal.text() == "\u{feff}a\nb\na\n"
+    assert !pal.dirty() && !pal.undo()
+    // Selection not including line 0 leaves the BOM line alone.
+    let sel = Buffer.from_text("\u{feff}zebra\na\nb\nc\n")
+    sel.set_caret(1, 0, false)
+    sel.set_caret(3, 1, true)
+    assert sel.reverse_lines()
+    assert sel.text() == "\u{feff}zebra\nc\nb\na\n"
 }
 
 test "buffer: convert_indentation to spaces, tab-stops, blanks, interior" {
