@@ -97,15 +97,19 @@ agent owner implements to this contract:
   size from the separate `settings` file; 13pt default on any failure)
 - `pub fn save_settings_font(pt: u64) -> bool` needs Env+Fs (merge-save the
   clamped size; symlinked settings file/`vein` dir refused; false on failure)
-- `pub fn load_settings_theme() -> bool` / `save_settings_theme(light)`
-  and `load_settings_line_numbers() -> bool` /
-  `save_settings_line_numbers(on)` needs Env+Fs (same settings
-  file and merge/symlink rules; dark / line numbers on by default)
+- `pub fn load_settings_theme() -> bool` / `save_settings_theme(light)`,
+  `load_settings_line_numbers() -> bool` /
+  `save_settings_line_numbers(on)` and
+  `load_settings_auto_close() -> bool` /
+  `save_settings_auto_close(on)` needs Env+Fs (same settings
+  file and merge/symlink rules; dark / line numbers on /
+  auto-close on by default)
 - core/settings.blood: `EDITOR_FONT_DEFAULT/MIN/MAX` (13/9/24),
   `clamp_editor_font_pt(pt)`, `parse_settings_font(text) -> u64`,
   `render_settings_font(existing, pt) -> str` (merge, preserves other
   lines), `parse_settings_theme` / `render_settings_theme`,
-  `parse_settings_line_numbers` / `render_settings_line_numbers`
+  `parse_settings_line_numbers` / `render_settings_line_numbers`,
+  `parse_settings_auto_close` / `render_settings_auto_close`
 - `pub fn agent_ask(c: vein.core.AgentConfig, system: str, user: str) -> vein.core.AgentReply`
   needs Process+Fs — system curl; request body and a curl config file carrying the
   Authorization header are written to OS temp files and deleted after the call.

@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  the test count is now 293.)
+  the test count is now 299.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -119,8 +119,20 @@ architecture.md intact.
   line numbers in the command palette, on by default, off
   collapses the gutter to a small left padding with click
   mapping following, persisted as `line_numbers = on|off`
-  in the same settings file; custom colour themes, font
-  family, keybindings and a settings UI remain.)
+  in the same settings file. Auto-closing brackets/quotes
+  landed, unreleased: typing `(`/`[`/`{` or a quote pairs
+  with the caret between the halves, a typed closer/quote
+  overtypes, an opener/quote over a selection wraps it,
+  Backspace between a pair deletes both halves; quotes
+  pair only between non-word neighbours (a non-ASCII
+  neighbour counts as a word neighbour; `don't` keeps
+  its apostrophe) and not in prose files, angle brackets
+  never pair, no Enter-expansion or string/comment
+  awareness yet; Toggle auto-closing brackets in the
+  command palette, on by default, persisted as
+  `auto_close = on|off` in the same settings file; custom
+  colour themes, font family, keybindings and a settings
+  UI remain.)
 - **Editor depth:** soft wrap, multi-cursor, minimap
   (only if it stays lightweight), IME composition display, revisit
   `v.editor` if upstream adds a `SharedDocument` text accessor.
@@ -142,7 +154,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (the test count is now 293). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (the test count is now 299). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -226,9 +238,9 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (37,
-  transform, zoom, theme and line-numbers commands
-  included) instead of capping
+  palette now lists every command on an empty query (38,
+  transform, zoom, theme, line-numbers and auto-closing
+  commands included) instead of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
   (also Zoom In/Out/Reset in the command palette), 9-24pt
@@ -242,8 +254,9 @@ architecture.md intact.
   move/copy parity
   above, join lines, sort lines, select line(s), jump
   to matching bracket, transform case, editor zoom and
-  settings persistence, the light/dark theme toggle and
-  the line-numbers toggle are unreleased
+  settings persistence, the light/dark theme toggle, the
+  line-numbers toggle and auto-closing brackets/quotes
+  (below) are unreleased
   for the next prerelease and are not
   in the downloadable v0.2.0-dev binaries (the 244-test
   build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
