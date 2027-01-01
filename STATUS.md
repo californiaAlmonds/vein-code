@@ -40,8 +40,9 @@ documented security residuals below remain blocking for any
 production or security-hardened claim.
 
 Alt/Option+Up/Down move line(s), Shift+Alt/Option+Up/Down copy
-line(s), join lines (Ctrl/Cmd+Shift+J), sort lines (command
-palette), select line(s) (command palette), the scrolling
+line(s), join lines (Ctrl/Cmd+Shift+J), sort lines and
+convert indentation to spaces/tabs (command palette),
+select line(s) (command palette), the scrolling
 palette/quick-open window, and run-panel
 command-history recall (plain Up/Down) are on `main` but
 unreleased for the next prerelease; jump to matching bracket
@@ -57,7 +58,7 @@ as `line_numbers = on|off` in the same settings file),
 auto-closing brackets/quotes (Toggle auto-closing brackets
 in the command palette, on by default, persisted as
 `auto_close = on|off` in the same settings file), and
-the 299-test count below are likewise
+the 305-test count below are likewise
 unreleased, and the
 downloadable v0.2.0-dev binaries
 predate all of them and are the earlier 244-test build.
@@ -93,6 +94,20 @@ What exists:
   blank lines first ascending, stable, trailing newline never
   moved, BOM pinned at byte 0, already-sorted is a clean
   no-op, caret/selection keep their rows with columns clamped),
+  convert indentation to spaces/tabs (whole buffer; only
+  each line's leading whitespace run converts — to spaces,
+  each tab expands to the next multiple-of-4 column counting
+  preceding leading spaces/tabs; to tabs, every group of
+  four consecutive spaces becomes one tab, leftover spaces
+  and existing tabs stay and an existing tab resets the
+  consecutive-space count; blank/all-whitespace lines are
+  skipped entirely, interior/trailing whitespace untouched,
+  a BOM pinned at byte 0 and never counted as indentation
+  with the indentation after it still converting,
+  caret/selection rows unchanged with columns mapped
+  through the conversion and direction preserved, unchanged
+  indentation a clean no-op with no undo step or dirtying,
+  one undo step per change),
   select line(s) (caret line, or the lines a selection
   touches, selected whole with the newline included;
   repeating expands one line downward to the end of the
@@ -155,6 +170,9 @@ What exists:
   run/git panel) is likewise in the command palette behind the
   same guard; sort lines ascending/descending is palette-only
   (no keyboard chord, like VS Code) behind the same guard;
+  convert indentation to spaces/tabs is likewise palette-only
+  behind the same guard, with a status-note no-op when the
+  indentation is unchanged;
   select line(s) is likewise palette-only behind the same
   guard (Ctrl/Cmd+L toggles the agent panel, so there is
   no chord for it) and expands the whole-line selection
@@ -233,7 +251,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (38 today — the result limit is the command count,
+  query (40 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -262,7 +280,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **299 tests pass in this tree** (184 core + 115 app, headless;
+- **305 tests pass in this tree** (189 core + 116 app, headless;
   unreleased — downloadable v0.2.0-dev binaries are the 244-test
   build).
 - Linux release build produced locally: **2.5 MB** binary,

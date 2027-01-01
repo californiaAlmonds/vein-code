@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 299 tests pass in this tree
-(184 core + 115 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 305 tests pass in this tree
+(189 core + 116 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 184 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, convert indentation, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 189 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -75,6 +75,7 @@ workspace shown is a throwaway test folder.
 
 Alt/Option+Up/Down move, Shift+Alt/Option+Up/Down copy, join
 lines (Ctrl/Cmd+Shift+J), sort lines (command palette),
+convert indentation to spaces/tabs (command palette),
 select line(s) (command palette), jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
 to uppercase/lowercase/title case (command palette), editor
@@ -124,7 +125,20 @@ v0.2.0-dev binaries.
   single line is selected, in plain case-sensitive lexicographic
   order with indentation in the key, blank lines first ascending,
   the trailing newline never moved, a BOM pinned at byte 0,
-  already-sorted is a clean no-op), select line(s)
+  already-sorted is a clean no-op), convert indentation
+  to spaces/tabs (command palette only, no keyboard chord;
+  the whole buffer, and only each line's leading whitespace
+  converts — to spaces, each tab expands to the next
+  multiple-of-4 column counting what precedes it; to tabs,
+  every group of four consecutive spaces becomes one tab,
+  leftover spaces and existing tabs stay and an existing
+  tab resets the space count — blank/all-whitespace lines
+  are skipped entirely, interior/trailing whitespace is
+  untouched, a BOM stays pinned at byte 0 with the
+  indentation after it still converting, caret/selection
+  rows are unchanged with columns mapped through the
+  conversion, unchanged indentation is a clean no-op, and
+  a change is one undo step), select line(s)
   (command palette only — Ctrl/Cmd+L toggles the agent
   panel; selects the caret line or widens the selection to
   whole lines, repeating expands one line downward, a BOM
@@ -188,9 +202,10 @@ v0.2.0-dev binaries.
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 38 commands are
-  listed on an empty query, transform, zoom, theme,
-  line-numbers and auto-closing commands included);
+  selection through longer result lists (all 40 commands are
+  listed on an empty query, convert-indentation, transform,
+  zoom, theme, line-numbers and auto-closing commands
+  included);
   Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
