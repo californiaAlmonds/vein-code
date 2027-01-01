@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 289 tests pass in this tree
-(178 core + 111 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 293 tests pass in this tree
+(180 core + 113 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case, settings file parse/render | Done; 178 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case, settings file parse/render | Done; 180 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -80,6 +80,9 @@ select line(s) (command palette), jump to matching bracket
 to uppercase/lowercase/title case (command palette), editor
 font zoom (Ctrl/Cmd+= / - / 0, also in the command palette)
 with the size persisted across restarts in a settings file,
+the light/dark theme toggle and the line-numbers toggle
+(Toggle theme / Toggle line numbers in the command palette,
+both persisted in the same settings file),
 the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
@@ -158,16 +161,21 @@ v0.2.0-dev binaries.
   rather than followed), a light/dark theme toggle (Toggle
   theme in the command palette; dark is the default, the
   choice persists as `theme = light|dark` in the same
-  settings file, and saving either key preserves the other),
-  syntax
+  settings file, and saving any key preserves the others),
+  a line-numbers toggle (Toggle line numbers in the
+  command palette; on by default, off collapses the gutter
+  to a small left padding with click mapping following, and
+  the choice persists as `line_numbers = on|off` in the
+  same settings file), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 36 commands are
-  listed on an empty query, transform, zoom and theme commands included);
+  selection through longer result lists (all 37 commands are
+  listed on an empty query, transform, zoom, theme and
+  line-numbers commands included);
   Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
@@ -298,8 +306,8 @@ in the repo or the site.
   async agent/run with cancellation (both wait on upstream Blood `ui`);
   streaming agent replies.
 - **Later** — LSP support, real terminal, custom themes/settings UI
-  (light/dark toggle landed, unreleased), extensions,
-  debugger, multi-root workspaces, signed/notarized releases.
+  (light/dark and line-numbers toggles landed, unreleased),
+  extensions, debugger, multi-root workspaces, signed/notarized releases.
 
 ## Independent project
 

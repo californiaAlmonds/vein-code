@@ -143,6 +143,14 @@ pub struct State {
     // main() loads it at startup via load_persisted_settings,
     // apply_toggle_theme saves it on toggle. View-only.
     theme_light: bool = false
+    // Line numbers on/off (palette Toggle line numbers).
+    // Default true = the original gutter. Persisted across
+    // restarts in the settings file (`line_numbers = off`)
+    // under the same settings_persist gate as the font size
+    // and theme: main() loads it at startup via
+    // load_persisted_settings, apply_toggle_line_numbers
+    // saves it on toggle. View-only.
+    line_numbers: bool = true
     // Whether apply_zoom may write the settings file. Only
     // main() turns this on (load_persisted_settings, after the
     // startup load): a directly-constructed State — every test
@@ -279,6 +287,7 @@ pub enum Msg {
     ZoomOut
     ZoomReset
     ToggleTheme
+    ToggleLineNumbers
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -348,8 +357,9 @@ priv fn editor_font_pt(s: State) -> u64 {
 }
 
 /// Startup settings load, called by main() before ui.run:
-/// adopt the persisted editor font size (13pt default on any
-/// failure — see host.load_settings_font) and enable
+/// adopt the persisted editor font size, theme and
+/// line-numbers toggle (defaults on any failure — see
+/// host.load_settings_font) and enable
 /// persistence for later zooms. This is the only place
 /// settings_persist is turned on; see the State field.
 priv fn load_persisted_settings(mut s: State)
@@ -357,6 +367,7 @@ priv fn load_persisted_settings(mut s: State)
 {
     s.editor_font_pt = load_settings_font()
     s.theme_light = load_settings_theme()
+    s.line_numbers = load_settings_line_numbers()
     s.settings_persist = true
 }
 
@@ -367,13 +378,21 @@ priv fn editor_line_h(s: State) -> f32 {
 }
 
 /// Gutter width in points: 4pt per font point (52pt at the
-/// 13pt default), so the line-number capacity the gutter had
-/// before zoom is preserved at every size instead of numbers
-/// clipping at large sizes. The text origin is gutter + 8pt
-/// gap; draw_line and EditorClick both derive from this, so
-/// click columns cannot drift from the rendered text.
+/// 13pt default) when line numbers are on, so the
+/// line-number capacity the gutter had before zoom is
+/// preserved at every size instead of numbers clipping at
+/// large sizes; 0 when they are off, so no wide empty gutter
+/// remains. The text origin is gutter + 8pt in both states
+/// (the 8pt is the gutter gap when on, a small left padding
+/// when off); draw_line and EditorClick both derive from
+/// this, so click columns cannot drift from the rendered
+/// text at any zoom size.
 priv fn editor_gutter_w(s: State) -> f32 {
-    (editor_font_pt(s) * 4).to_f32()
+    if s.line_numbers {
+        (editor_font_pt(s) * 4).to_f32()
+    } else {
+        0.0
+    }
 }
 
 priv fn note_rect(mut s: State, rect_h: f32) {
@@ -1046,6 +1065,28 @@ priv fn apply_toggle_theme(mut s: State)
     s.status = if s.theme_light { "Theme: light" } else { "Theme: dark" }
 }
 
+/// Toggle editor line numbers (palette Toggle line numbers).
+/// View-only, like the theme toggle: never edits, dirties, or
+/// disarms an armed sensitive-context confirm, and works
+/// with no file open. Persists under the settings_persist
+/// gate (main() only) via host.save_settings_line_numbers;
+/// a failed save is silent and the toggle still applies in
+/// memory. Palette-only (no keyboard chord), so the help
+/// overlay (keyboard shortcuts only) has no row for it.
+priv fn apply_toggle_line_numbers(mut s: State)
+    needs { std.sys.Env, std.sys.Fs }
+{
+    s.line_numbers = !s.line_numbers
+    if s.settings_persist {
+        let _saved = save_settings_line_numbers(s.line_numbers)
+    }
+    s.status = if s.line_numbers {
+        "Line numbers: on"
+    } else {
+        "Line numbers: off"
+    }
+}
+
 priv fn palette_commands_list() -> Vec<str> {
     [
         "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
@@ -1061,7 +1102,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Transform to Title Case",
         "Run command", "Git status", "Open workspace folder",
         "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset",
-        "Toggle theme", "Quit Vein",
+        "Toggle theme", "Toggle line numbers", "Quit Vein",
     ]
 }
 
@@ -1069,7 +1110,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (36 today) in the scrolling window instead of
+        // all (37 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1079,7 +1120,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (36 today) or up to 30 files, so
+/// return every command (37 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -2283,6 +2324,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .ZoomOut => apply_zoom(mut s, -1)
         .ZoomReset => apply_zoom(mut s, 0)
         .ToggleTheme => apply_toggle_theme(mut s)
+        .ToggleLineNumbers => apply_toggle_line_numbers(mut s)
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -3102,6 +3144,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.ZoomReset)
     } else if name == "Toggle theme" {
         cmds.send(.ToggleTheme)
+    } else if name == "Toggle line numbers" {
+        cmds.send(.ToggleLineNumbers)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }
@@ -3460,12 +3504,16 @@ priv fn draw_line(
     let sel = s.tabs[tab].buf.selection()
     // gap 0: highlight segments must butt together exactly, or the
     // line reads "def greet ( name )" and click columns drift.
-    // The 8pt gutter gap is an explicit spacer (gutter width
-    // + 8 = the text origin EditorClick maps against; both
-    // scale with the zoomed font via editor_gutter_w).
+    // The 8pt spacer is explicit in both states: gutter width
+    // + 8 = the text origin EditorClick maps against (gutter
+    // scales with the zoomed font via editor_gutter_w when
+    // line numbers are on, and is 0 when off, leaving just
+    // the 8pt left padding — no numbers, no empty gutter).
     let line_h = editor_line_h(s)
     v.row_at("line", vis_ix, ui.Box { h: .Fixed { pt: line_h }, gap: 0.0, align: .Center }) { mut v =>
-        v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: editor_gutter_w(s) }, .Fixed { pt: line_h }, st.gutter)
+        if s.line_numbers {
+            v.text_box("gutter", "${line_ix + 1}", .Fixed { pt: editor_gutter_w(s) }, .Fixed { pt: line_h }, st.gutter)
+        }
         v.spacer("guttergap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
         // Boundary-split rendering: span edges + caret + selection + find
         // + bracket-pair edges on this line, so each segment has
