@@ -1431,6 +1431,253 @@ pub fn Buffer.select_lines(mut b: Buffer) -> bool {
     true
 }
 
+/// Case transform for Buffer.transform_case (the palette's
+/// "Transform to Uppercase / Lowercase / Title Case").
+@derive(Copy, Eq)
+pub enum CaseTransform { Upper, Lower, Title }
+
+priv fn buf_is_ascii_letter(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Word at the caret as (line, start_col, end_col), or .None
+/// when the caret is not on or beside a word. A word is a run
+/// of word-class characters (see buf_word_class: ASCII
+/// letters/digits, underscore, and non-ASCII characters),
+/// with one addition: an apostrophe flanked by word
+/// characters on both sides joins the runs around it, so
+/// "don't" and "o'brien" are one word here even though word
+/// motion stops at the apostrophe; a leading or trailing
+/// apostrophe ("'tis", "dogs'") is not part of the word. The
+/// character at the caret names the word when it is a word
+/// character, so a caret at a word's start transforms that
+/// word; otherwise the character before the caret does, so a
+/// caret at a word's end (or on its internal apostrophe)
+/// still transforms it. A caret with whitespace or
+/// punctuation on both sides, on a blank line, or in an empty
+/// buffer names no word. The word never crosses a line. A
+/// caret before a UTF-8 BOM at byte 0 acts as if it sat right
+/// after the BOM, and the BOM itself is never part of the
+/// word (its class is whitespace, so expansion stops at it).
+priv fn buf_word_at_caret(b: Buffer) -> Option<(u64, u64, u64)> {
+    let line: u64 = b.caret_line
+    let text: str = b.lines[line].clone()
+    let col: u64 = b.caret_col
+    if line == 0 && col < 3 && text.starts_with("\u{feff}") { col = 3 }
+    let probe: u64 = 0
+    let found: bool = false
+    if col < text.len && buf_word_class(b, line, col) == 1 {
+        probe = col
+        found = true
+    } else if col > 0 {
+        let prev: u64 = text.floor_char_boundary(col - 1)
+        if buf_word_class(b, line, prev) == 1 {
+            probe = prev
+            found = true
+        }
+    }
+    if !found { return .None }
+    // Expand left over word characters, crossing an internal
+    // apostrophe only when a word character precedes it (the
+    // character after it is the run already included).
+    let start: u64 = probe
+    while start > 0 {
+        let prev: u64 = text.floor_char_boundary(start - 1)
+        if buf_word_class(b, line, prev) == 1 {
+            start = prev
+        } else if text.byte(prev) == '\'' && prev > 0 {
+            let before: u64 = text.floor_char_boundary(prev - 1)
+            if buf_word_class(b, line, before) != 1 { break }
+            start = before
+        } else {
+            break
+        }
+    }
+    // Expand right the same way: an apostrophe joins only
+    // when a word character follows it.
+    let end: u64 = probe
+    while end < text.len {
+        if buf_word_class(b, line, end) == 1 {
+            end += 1
+            while end < text.len && !text.is_char_boundary(end) { end += 1 }
+        } else if text.byte(end) == '\'' && end + 1 < text.len
+            && buf_word_class(b, line, end + 1) == 1 {
+            end += 1
+        } else {
+            break
+        }
+    }
+    .Some((line, start, end))
+}
+
+/// Transform one line segment (no newline in `text`) to the
+/// requested case. Only ASCII letters change: every other
+/// byte, non-ASCII characters included, passes through
+/// unchanged, so the result is always the same byte length.
+/// Title case capitalizes each word's first letter and
+/// lowercases the word's remaining ASCII letters, where a
+/// word is a run of word-class characters (letters, digits,
+/// underscore, non-ASCII — the buf_word_class set) plus an
+/// apostrophe flanked by word characters on both sides —
+/// the same word definition buf_word_at_caret uses, so the
+/// scope a transform reaches and the title boundaries
+/// inside it always agree. So "don't" titles to "Don't"
+/// (not "Don'T"), "o'brien" to "O'brien", and a quoted
+/// "'hello'" to "'Hello'"; digits and underscores do not
+/// consume the capital ("123abc" -> "123Abc", "_hello" ->
+/// "_Hello") but do not start a new word either
+/// ("hello_world" -> "Hello_world", "abc123def" ->
+/// "Abc123def"); any other ASCII punctuation or whitespace
+/// is a boundary ("hello-world" -> "Hello-World"). A
+/// non-ASCII character counts as a word character and as
+/// the word's letter for title purposes, so "ÉLAN" titles
+/// to "Élan" and "élan" is already titled, but it is never
+/// itself case-mapped — there is no Unicode case mapping
+/// here. That word-class reuse has a visible edge:
+/// non-ASCII punctuation is a word character too, so curly
+/// quotes and an em dash do not start a new title word
+/// ("“hello”" stays "“hello”", "hello—world" titles to
+/// "Hello—world"), unlike their ASCII equivalents.
+priv fn buf_transform_segment(text: str, mode: CaseTransform) -> str {
+    let out: str = ""
+    let upper: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let lower: str = "abcdefghijklmnopqrstuvwxyz"
+    let in_word: bool = false
+    let letter_seen: bool = false
+    let prev_is_word: bool = false
+    let i: u64 = 0
+    while i < text.len {
+        let byte: u8 = text.byte(i)
+        if byte >= 128 {
+            let j: u64 = i + 1
+            while j < text.len && !text.is_char_boundary(j) { j += 1 }
+            out.push(text[i..j])
+            in_word = true
+            letter_seen = true
+            prev_is_word = true
+            i = j
+        } else if buf_is_ascii_letter(byte) {
+            let want_upper: bool = mode == .Upper
+                || (mode == .Title && !letter_seen)
+            if want_upper && byte >= 'a' && byte <= 'z' {
+                let k: u64 = (byte - 'a').to_u64()
+                out.push(upper[k..k + 1])
+            } else if !want_upper && byte >= 'A' && byte <= 'Z' {
+                let k: u64 = (byte - 'A').to_u64()
+                out.push(lower[k..k + 1])
+            } else {
+                out.push(text[i..i + 1])
+            }
+            in_word = true
+            letter_seen = true
+            prev_is_word = true
+            i += 1
+        } else {
+            out.push(text[i..i + 1])
+            if (byte >= '0' && byte <= '9') || byte == '_' {
+                in_word = true
+                prev_is_word = true
+            } else if byte == '\'' && in_word && prev_is_word
+                && i + 1 < text.len
+                && (buf_is_ascii_letter(text.byte(i + 1))
+                    || (text.byte(i + 1) >= '0' && text.byte(i + 1) <= '9')
+                    || text.byte(i + 1) == '_'
+                    || text.byte(i + 1) >= 128) {
+                // Internal apostrophe: the word continues, so
+                // "don't" keeps its lowercase t. The join rule
+                // matches buf_word_at_caret's word scope.
+                prev_is_word = false
+            } else {
+                in_word = false
+                letter_seen = false
+                prev_is_word = false
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// Transform case, VS Code "Transform to Uppercase /
+/// Lowercase / Title Case" style (palette-only there by
+/// default, and here). Scope: a non-empty selection
+/// transforms exactly the selected text, in either selection
+/// direction, across lines (each line segment is transformed
+/// on its own, so a newline is a title-case boundary and a
+/// selection ending at column 0 leaves that final line
+/// untouched). With no selection, the word at the caret
+/// transforms instead (see buf_word_at_caret for what counts
+/// as the word and which side of the caret wins at a
+/// boundary) — the better-UX fallback, so the palette
+/// command still does something useful without a selection;
+/// a caret on or beside no word is a clean no-op. Only
+/// ASCII letters are case-mapped; non-ASCII bytes pass
+/// through unchanged (no Unicode case mapping), and title
+/// case follows buf_transform_segment's word rules. A UTF-8
+/// BOM at byte 0 is never altered or included: a selection
+/// starting before it transforms from just after it (a
+/// selection of the BOM alone is a no-op), and the
+/// word-at-caret fallback starts after it; a BOM anywhere
+/// else is ordinary non-ASCII content. CRLF/CR was
+/// normalized to LF at load, so no carriage return is
+/// introduced or transformed. The byte length never changes,
+/// so caret and selection are preserved exactly, direction
+/// included. Already in the requested case (or nothing to
+/// transform) is a clean no-op: returns false, records no
+/// undo step, does not dirty, and leaves caret/selection
+/// untouched. A change is exactly one undo step, restoring
+/// the pre-transform text and caret/selection.
+pub fn Buffer.transform_case(mut b: Buffer, mode: CaseTransform) -> bool {
+    let first_line: u64 = 0
+    let first_col: u64 = 0
+    let last_line: u64 = 0
+    let last_col: u64 = 0
+    let range = buf_range(b)
+    if range is .Some(r) {
+        first_line = r.0.0
+        first_col = r.0.1
+        last_line = r.1.0
+        last_col = r.1.1
+        // The BOM at byte 0 is never part of the transform.
+        if first_line == 0 && first_col < 3
+            && b.lines[0].starts_with("\u{feff}") {
+            first_col = 3
+        }
+        if first_line == last_line && first_col >= last_col {
+            return false
+        }
+    } else {
+        let word = buf_word_at_caret(b)
+        if word is .Some(w) {
+            first_line = w.0
+            first_col = w.1
+            last_line = w.0
+            last_col = w.2
+        } else {
+            return false
+        }
+    }
+    let new_lines: Vec<str> = []
+    let changed: bool = false
+    for line in first_line..last_line + 1 {
+        let text: str = b.lines[line].clone()
+        let seg_start: u64 = if line == first_line { first_col } else { 0 }
+        let seg_end: u64 = if line == last_line { last_col } else { text.len }
+        let out: str = text[0..seg_start].clone()
+        out.push(buf_transform_segment(
+            text[seg_start..seg_end].clone(), mode))
+        out.push(text[seg_end..text.len])
+        if out != text { changed = true }
+        new_lines.push(move out)
+    }
+    if !changed { return false }
+    buf_push_undo(mut b)
+    for pos in 0..new_lines.len() {
+        b.lines[first_line + pos] = new_lines[pos].clone()
+    }
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -3334,4 +3581,326 @@ test "buffer: select_lines BOM, final line and empty buffers" {
     assert uni.select_lines()
     assert uni.selected_text() == "éé\n"
     assert uni.caret().0 == 1 && uni.caret().1 == 0
+}
+
+test "buffer: transform_case selection upper/lower/title, one undo" {
+    // A selection transforms exactly the selected text; the
+    // selection and caret are preserved (byte length never
+    // changes) and the change is one undo step.
+    let buf = Buffer.from_text("hello brave world")
+    buf.set_caret(0, 6, false)
+    buf.set_caret(0, 11, true)
+    assert buf.transform_case(.Upper)
+    assert buf.text() == "hello BRAVE world"
+    assert buf.selected_text() == "BRAVE"
+    assert buf.caret().0 == 0 && buf.caret().1 == 11
+    assert buf.dirty()
+    assert buf.undo()
+    assert buf.text() == "hello brave world"
+    assert buf.selected_text() == "brave"
+    assert !buf.dirty()
+    assert buf.redo()
+    assert buf.text() == "hello BRAVE world"
+    // Lowercase and title case over the same selection.
+    assert buf.transform_case(.Lower)
+    assert buf.text() == "hello brave world"
+    assert buf.transform_case(.Title)
+    assert buf.text() == "hello Brave world"
+    // A reversed selection transforms the same range and
+    // keeps its direction (anchor after the caret).
+    let rev = Buffer.from_text("one two three")
+    rev.set_caret(0, 7, false)
+    rev.set_caret(0, 4, true)
+    assert rev.transform_case(.Upper)
+    assert rev.text() == "one TWO three"
+    assert rev.caret().1 == 4
+    assert rev.selected_text() == "TWO"
+    // Multi-line selection: each line segment transforms on
+    // its own, so the newline is a title boundary; a
+    // selection ending at column 0 leaves that line alone.
+    let multi = Buffer.from_text("hello world\nfoo bar\nbaz qux")
+    multi.set_caret(0, 6, false)
+    multi.set_caret(2, 0, true)
+    assert multi.transform_case(.Title)
+    assert multi.text() == "hello World\nFoo Bar\nbaz qux"
+    assert multi.caret().0 == 2 && multi.caret().1 == 0
+    // Already in the requested case is a clean no-op: no
+    // dirty, no undo step, no revision change, selection
+    // untouched.
+    let done = Buffer.from_text("HELLO world")
+    done.set_caret(0, 0, false)
+    done.set_caret(0, 5, true)
+    let done_rev = done.revision()
+    assert !done.transform_case(.Upper)
+    assert done.text() == "HELLO world"
+    assert done.selected_text() == "HELLO"
+    assert !done.dirty() && !done.undo()
+    assert done.revision() == done_rev
+    // A selection with no ASCII letters at all is likewise a
+    // no-op in every mode.
+    let punct = Buffer.from_text("a 123 ! b")
+    punct.set_caret(0, 2, false)
+    punct.set_caret(0, 7, true)
+    assert !punct.transform_case(.Upper)
+    assert !punct.transform_case(.Lower)
+    assert !punct.transform_case(.Title)
+    assert punct.text() == "a 123 ! b"
+    assert !punct.dirty() && !punct.undo()
+    // Transforming after an undo invalidates redo.
+    let redo = Buffer.from_text("abc def")
+    redo.set_caret(0, 1, false)
+    assert redo.transform_case(.Upper)
+    assert redo.undo()
+    redo.set_caret(0, 5, false)
+    assert redo.transform_case(.Upper)
+    assert redo.text() == "abc DEF"
+    assert !redo.redo()
+    // A no-op leaves the redo stack alone: undo, transform
+    // an already-uppercase word (no-op), redo still works.
+    let keep = Buffer.from_text("ABC def")
+    keep.set_caret(0, 5, false)
+    assert keep.transform_case(.Upper)
+    assert keep.undo()
+    keep.set_caret(0, 1, false)
+    assert !keep.transform_case(.Upper)
+    assert keep.redo()
+    assert keep.text() == "ABC DEF"
+}
+
+test "buffer: transform_case word at caret when nothing selected" {
+    // No selection: the word at the caret transforms whole,
+    // wherever in the word the caret sits, and the caret
+    // does not move.
+    let buf = Buffer.from_text("hello brave world")
+    buf.set_caret(0, 8, false)
+    assert buf.transform_case(.Upper)
+    assert buf.text() == "hello BRAVE world"
+    assert buf.caret().1 == 8
+    assert buf.selection().is_none()
+    assert buf.undo()
+    assert buf.text() == "hello brave world"
+    assert buf.caret().1 == 8
+    // Caret at a word's start names that word; at a word's
+    // end (space or punctuation after it) it names the word
+    // before it.
+    let start = Buffer.from_text("foo bar")
+    start.set_caret(0, 4, false)
+    assert start.transform_case(.Upper)
+    assert start.text() == "foo BAR"
+    let end = Buffer.from_text("foo bar")
+    end.set_caret(0, 3, false)
+    assert end.transform_case(.Upper)
+    assert end.text() == "FOO bar"
+    let dot = Buffer.from_text("foo.bar")
+    dot.set_caret(0, 3, false)
+    assert dot.transform_case(.Upper)
+    assert dot.text() == "FOO.bar"
+    let after_dot = Buffer.from_text("foo.bar")
+    after_dot.set_caret(0, 4, false)
+    assert after_dot.transform_case(.Upper)
+    assert after_dot.text() == "foo.BAR"
+    // An internal apostrophe joins the word, from either
+    // side and from on the apostrophe itself; a leading or
+    // trailing apostrophe is not part of it.
+    let dont = Buffer.from_text("don't stop")
+    dont.set_caret(0, 1, false)
+    assert dont.transform_case(.Upper)
+    assert dont.text() == "DON'T stop"
+    let dont2 = Buffer.from_text("don't stop")
+    dont2.set_caret(0, 3, false)
+    assert dont2.transform_case(.Title)
+    assert dont2.text() == "Don't stop"
+    let quoted = Buffer.from_text("'hello' dogs'")
+    quoted.set_caret(0, 2, false)
+    assert quoted.transform_case(.Upper)
+    assert quoted.text() == "'HELLO' dogs'"
+    quoted.set_caret(0, 10, false)
+    assert quoted.transform_case(.Upper)
+    assert quoted.text() == "'HELLO' DOGS'"
+    // Digits and underscore are word characters, so the
+    // whole identifier-like run transforms as one word.
+    let ident = Buffer.from_text("x foo_bar2 y")
+    ident.set_caret(0, 5, false)
+    assert ident.transform_case(.Upper)
+    assert ident.text() == "x FOO_BAR2 y"
+    // No word at the caret: whitespace or punctuation on
+    // both sides, a blank line, and an empty buffer are all
+    // clean no-ops.
+    let gap = Buffer.from_text("foo  bar")
+    gap.set_caret(0, 4, false)
+    let gap_rev = gap.revision()
+    assert !gap.transform_case(.Upper)
+    assert gap.text() == "foo  bar"
+    assert !gap.dirty() && !gap.undo()
+    assert gap.revision() == gap_rev
+    let punct = Buffer.from_text("foo . bar")
+    punct.set_caret(0, 4, false)
+    assert !punct.transform_case(.Upper)
+    assert punct.text() == "foo . bar"
+    assert !punct.dirty() && !punct.undo()
+    let blank = Buffer.from_text("one\n\ntwo")
+    blank.set_caret(1, 0, false)
+    assert !blank.transform_case(.Upper)
+    assert blank.text() == "one\n\ntwo"
+    let empty = Buffer.from_text("")
+    assert !empty.transform_case(.Upper)
+    assert !empty.transform_case(.Lower)
+    assert !empty.transform_case(.Title)
+    assert !empty.dirty() && !empty.undo()
+    // A word already in the requested case is a no-op, not
+    // an undo step.
+    let done = Buffer.from_text("HELLO world")
+    done.set_caret(0, 2, false)
+    assert !done.transform_case(.Upper)
+    assert !done.dirty() && !done.undo()
+    // A caret just after a trailing apostrophe (or before a
+    // leading one) names no word: the apostrophe is not part
+    // of the word and the character on the other side of the
+    // caret is not a word character either.
+    let poss = Buffer.from_text("dogs' toys")
+    poss.set_caret(0, 5, false)
+    assert !poss.transform_case(.Upper)
+    assert poss.text() == "dogs' toys"
+    assert !poss.dirty() && !poss.undo()
+    let tis = Buffer.from_text("'tis")
+    tis.set_caret(0, 0, false)
+    assert !tis.transform_case(.Upper)
+    assert tis.text() == "'tis"
+    // A digits/underscore-only word has nothing to map.
+    let digits = Buffer.from_text("x 123_ y")
+    digits.set_caret(0, 3, false)
+    assert !digits.transform_case(.Upper)
+    assert !digits.transform_case(.Title)
+    assert digits.text() == "x 123_ y"
+    assert !digits.dirty() && !digits.undo()
+    // The word never crosses a line boundary.
+    let lines = Buffer.from_text("foo\nbar")
+    lines.set_caret(0, 3, false)
+    assert lines.transform_case(.Upper)
+    assert lines.text() == "FOO\nbar"
+}
+
+test "buffer: transform_case title-case word boundaries" {
+    // One selection covering every boundary rule: spaces,
+    // apostrophes (internal joins, quoted does not),
+    // underscores and digits (inside the word, capital not
+    // consumed), and other punctuation as a boundary.
+    let buf = Buffer.from_text(
+        "hello WORLD don't STOP o'brien 'tis 'hello' hello_world _foo 123abc abc123DEF hello-world foo.bar")
+    buf.select_all()
+    assert buf.transform_case(.Title)
+    assert buf.text()
+        == "Hello World Don't Stop O'brien 'Tis 'Hello' Hello_world _Foo 123Abc Abc123def Hello-World Foo.Bar"
+    // Title over a partial selection treats the selection as
+    // its own text: its first letter capitalizes even
+    // mid-word.
+    let part = Buffer.from_text("hello")
+    part.set_caret(0, 1, false)
+    part.set_caret(0, 5, true)
+    assert part.transform_case(.Title)
+    assert part.text() == "hEllo"
+    // Slash is a boundary like hyphen/dot; a possessive
+    // trailing apostrophe does not start a new word. An
+    // apostrophe flanked by word characters joins the word
+    // for title purposes exactly as it does for word-at-caret
+    // scope, digits and underscore included.
+    let more = Buffer.from_text("foo/bar dogs' toys hello'_world a'1b 123'abc")
+    more.select_all()
+    assert more.transform_case(.Title)
+    assert more.text() == "Foo/Bar Dogs' Toys Hello'_world A'1b 123'Abc"
+    // Already titled is a clean no-op.
+    let done = Buffer.from_text("Hello World")
+    done.select_all()
+    assert !done.transform_case(.Title)
+    assert done.text() == "Hello World"
+    assert !done.dirty() && !done.undo()
+}
+
+test "buffer: transform_case BOM, CRLF and non-ASCII pass through" {
+    // A BOM at byte 0 is never altered or included: select
+    // all transforms from just after it, in every mode, and
+    // the first word still titles.
+    let bom = Buffer.from_text("\u{feff}hello world")
+    bom.select_all()
+    assert bom.transform_case(.Title)
+    assert bom.text() == "\u{feff}Hello World"
+    assert bom.transform_case(.Upper)
+    assert bom.text() == "\u{feff}HELLO WORLD"
+    assert bom.undo()
+    assert bom.text() == "\u{feff}Hello World"
+    // A selection of the BOM alone has nothing to transform.
+    let bomonly = Buffer.from_text("\u{feff}hello")
+    bomonly.set_caret(0, 0, false)
+    bomonly.set_caret(0, 3, true)
+    assert !bomonly.transform_case(.Upper)
+    assert bomonly.text() == "\u{feff}hello"
+    assert !bomonly.dirty() && !bomonly.undo()
+    // Word at caret works from before the BOM, right after
+    // it, and inside the first word; the BOM stays put and
+    // the caret does not move.
+    let before = Buffer.from_text("\u{feff}hello world")
+    before.set_caret(0, 0, false)
+    assert before.transform_case(.Upper)
+    assert before.text() == "\u{feff}HELLO world"
+    assert before.caret().1 == 0
+    let after = Buffer.from_text("\u{feff}hello world")
+    after.set_caret(0, 3, false)
+    assert after.transform_case(.Upper)
+    assert after.text() == "\u{feff}HELLO world"
+    assert after.caret().1 == 3
+    // A BOM-only buffer has no word and nothing to change.
+    let bare = Buffer.from_text("\u{feff}")
+    assert !bare.transform_case(.Upper)
+    assert bare.text() == "\u{feff}"
+    assert !bare.dirty() && !bare.undo()
+    // CRLF/CR input was normalized to LF at load; the
+    // transform neither reintroduces nor transforms a
+    // carriage return, and title case still breaks at the
+    // line boundary.
+    let crlf = Buffer.from_text("hello world\r\nfoo bar\rbaz")
+    crlf.select_all()
+    assert crlf.transform_case(.Title)
+    assert crlf.text() == "Hello World\nFoo Bar\nBaz"
+    // Non-ASCII characters are never case-mapped (ASCII
+    // only): they pass through unchanged in every mode,
+    // while the ASCII letters around them transform. For
+    // title case a non-ASCII character counts as the word's
+    // letter, so the ASCII rest of its word lowercases.
+    let uni = Buffer.from_text("café ÉLAN ßeta")
+    uni.select_all()
+    assert uni.transform_case(.Upper)
+    assert uni.text() == "CAFé ÉLAN ßETA"
+    assert uni.transform_case(.Lower)
+    assert uni.text() == "café Élan ßeta"
+    let uni_title = Buffer.from_text("ÉLAN café")
+    uni_title.select_all()
+    assert uni_title.transform_case(.Title)
+    assert uni_title.text() == "Élan Café"
+    // A word whose only letter is non-ASCII is already
+    // titled as far as ASCII mapping can tell: clean no-op.
+    let elan = Buffer.from_text("élan")
+    elan.set_caret(0, 3, false)
+    assert !elan.transform_case(.Title)
+    assert elan.text() == "élan"
+    assert !elan.dirty() && !elan.undo()
+    // Word at caret includes non-ASCII letters in the word
+    // (byte columns: café is 5 bytes) without splitting or
+    // mapping them.
+    let cafe = Buffer.from_text("le café noir")
+    cafe.set_caret(0, 4, false)
+    assert cafe.transform_case(.Upper)
+    assert cafe.text() == "le CAFé noir"
+    assert cafe.caret().1 == 4
+    // Non-ASCII punctuation is a word character (the shared
+    // word class), so curly quotes and an em dash do not
+    // start a new title word, and the word at the caret
+    // spans an em dash — unlike ASCII quotes/hyphen.
+    let curly = Buffer.from_text("“hello” hello—world")
+    curly.select_all()
+    assert curly.transform_case(.Title)
+    assert curly.text() == "“hello” Hello—world"
+    let dash = Buffer.from_text("hello—world")
+    dash.set_caret(0, 2, false)
+    assert dash.transform_case(.Upper)
+    assert dash.text() == "HELLO—WORLD"
 }
