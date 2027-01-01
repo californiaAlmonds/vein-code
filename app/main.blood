@@ -136,6 +136,13 @@ pub struct State {
     // editor_line_h (the visible-line count is estimated from
     // the default window until the first measured rect).
     editor_font_pt: u64 = vein.core.EDITOR_FONT_DEFAULT
+    // Light theme on/off (palette Toggle theme). Default
+    // false = the original dark Banner A palette. Persisted
+    // across restarts in the settings file (`theme = light`)
+    // under the same settings_persist gate as the font size:
+    // main() loads it at startup via load_persisted_settings,
+    // apply_toggle_theme saves it on toggle. View-only.
+    theme_light: bool = false
     // Whether apply_zoom may write the settings file. Only
     // main() turns this on (load_persisted_settings, after the
     // startup load): a directly-constructed State — every test
@@ -271,6 +278,7 @@ pub enum Msg {
     ZoomIn
     ZoomOut
     ZoomReset
+    ToggleTheme
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -348,6 +356,7 @@ priv fn load_persisted_settings(mut s: State)
     needs { std.sys.Env, std.sys.Fs }
 {
     s.editor_font_pt = load_settings_font()
+    s.theme_light = load_settings_theme()
     s.settings_persist = true
 }
 
@@ -1021,6 +1030,22 @@ pub fn workspace_label(root: str) -> str {
     if base.is_empty() { root.clone() } else { base }
 }
 
+/// Toggle the light/dark theme (palette Toggle theme).
+/// View-only, like zoom: never edits, dirties, or disarms an
+/// armed sensitive-context confirm, and works with no file
+/// open. Persists under the settings_persist gate (main()
+/// only) via host.save_settings_theme; a failed save is
+/// silent and the theme still applies in memory.
+priv fn apply_toggle_theme(mut s: State)
+    needs { std.sys.Env, std.sys.Fs }
+{
+    s.theme_light = !s.theme_light
+    if s.settings_persist {
+        let _saved = save_settings_theme(s.theme_light)
+    }
+    s.status = if s.theme_light { "Theme: light" } else { "Theme: dark" }
+}
+
 priv fn palette_commands_list() -> Vec<str> {
     [
         "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
@@ -1035,7 +1060,8 @@ priv fn palette_commands_list() -> Vec<str> {
         "Transform to Uppercase", "Transform to Lowercase",
         "Transform to Title Case",
         "Run command", "Git status", "Open workspace folder",
-        "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset", "Quit Vein",
+        "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset",
+        "Toggle theme", "Quit Vein",
     ]
 }
 
@@ -1043,7 +1069,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (35 today) in the scrolling window instead of
+        // all (36 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1053,7 +1079,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (35 today) or up to 30 files, so
+/// return every command (36 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -2256,6 +2282,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .ZoomIn => apply_zoom(mut s, 1)
         .ZoomOut => apply_zoom(mut s, -1)
         .ZoomReset => apply_zoom(mut s, 0)
+        .ToggleTheme => apply_toggle_theme(mut s)
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -3073,6 +3100,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.ZoomOut)
     } else if name == "Zoom Reset" {
         cmds.send(.ZoomReset)
+    } else if name == "Toggle theme" {
+        cmds.send(.ToggleTheme)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }
@@ -3596,7 +3625,8 @@ priv fn segment_style(
 }
 
 priv fn draw(s: State, mut v: ui.View<Msg>) {
-    let th = vein_styles(mut v)
+    let light = s.theme_light
+    let th = vein_styles(mut v, light)
     let mono = th_editor_font(editor_font_pt(s))
     let measured = v.measure_text("MMMMMMMMMM", mono)
     // Fallback only if measuring fails: 0.6em is the mono
@@ -3612,61 +3642,61 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         (editor_font_pt(s) - 1).to_f32(), ui.FACE_MONO, .Right)
     gutter_font.line_height = editor_line_h(s)
     let st = Styles {
-        plain: v.style(ui.Style { color: .Some(th_syn_plain()), font: mono, pad: ui.Insets.zero() })
+        plain: v.style(ui.Style { color: .Some(th_syn_plain(light)), font: mono, pad: ui.Insets.zero() })
         keyword: v.style(ui.Style {
-            color: .Some(th_syn_keyword()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_syn_keyword(light)), font: mono, pad: ui.Insets.zero(),
         })
         str_: v.style(ui.Style {
-            color: .Some(th_syn_string()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_syn_string(light)), font: mono, pad: ui.Insets.zero(),
         })
         comment: v.style(ui.Style {
-            color: .Some(th_syn_comment()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_syn_comment(light)), font: mono, pad: ui.Insets.zero(),
         })
         number: v.style(ui.Style {
-            color: .Some(th_syn_number()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_syn_number(light)), font: mono, pad: ui.Insets.zero(),
         })
         type_: v.style(ui.Style {
-            color: .Some(th_syn_type()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_syn_type(light)), font: mono, pad: ui.Insets.zero(),
         })
         punct: v.style(ui.Style {
-            color: .Some(th_syn_punct()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_syn_punct(light)), font: mono, pad: ui.Insets.zero(),
         })
         // Caret: bright accent block, near-black glyph. The bg lives
         // on caret_bg (wrapper row surface, see draw_segment).
         caret: v.style(ui.Style {
-            color: .Some(th_on_bright()),
+            color: .Some(th_on_bright(light)),
             font: mono, pad: ui.Insets.zero(),
         })
         caret_bg: v.style(ui.Style {
-            bg: .Some(th_accent_bright()), pad: ui.Insets.zero(),
+            bg: .Some(th_accent_bright(light)), pad: ui.Insets.zero(),
         })
         // Selection: translucent accent over the editor bg.
         selection: v.style(ui.Style {
-            color: .Some(th_text()), font: mono, pad: ui.Insets.zero(),
+            color: .Some(th_text(light)), font: mono, pad: ui.Insets.zero(),
         })
         selection_bg: v.style(ui.Style {
-            bg: .Some(th_accent().with_alpha(0.38)), pad: ui.Insets.zero(),
+            bg: .Some(th_selection_bg(light)), pad: ui.Insets.zero(),
         })
         // Find match: amber with dark text — never confused with the
         // red selection.
         find: v.style(ui.Style {
-            color: .Some(th_on_find()),
+            color: .Some(th_on_find(light)),
             font: mono, pad: ui.Insets.zero(),
         })
         find_bg: v.style(ui.Style {
-            bg: .Some(th_find_bg()), pad: ui.Insets.zero(),
+            bg: .Some(th_find_bg(light)), pad: ui.Insets.zero(),
         })
         // Bracket pair: bright accent glyph on a weak accent tint
         // (theme.blood header has the contrast figures).
         bracket: v.style(ui.Style {
-            color: .Some(th_accent_bright()),
+            color: .Some(th_accent_bright(light)),
             font: mono, pad: ui.Insets.zero(),
         })
         bracket_bg: v.style(ui.Style {
-            bg: .Some(th_bracket_bg()), pad: ui.Insets.zero(),
+            bg: .Some(th_bracket_bg(light)), pad: ui.Insets.zero(),
         })
         gutter: v.style(ui.Style {
-            color: .Some(th_gutter()), font: gutter_font, pad: ui.Insets.zero(),
+            color: .Some(th_gutter(light)), font: gutter_font, pad: ui.Insets.zero(),
         })
     }
 
@@ -3760,7 +3790,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             v.row("topbar", ui.Box {
                 h: .Fixed { pt: 38.0 }, gap: 8.0, align: .Center, style: th.bar,
             }) { mut v =>
-                vein_logo(mut v, th)
+                vein_logo(mut v, th, light)
                 v.text("rootpath", workspace_label(s.root), th.mono_muted)
                 v.space()
                 v.button_styled("btn-tree", "Tree", th.ghost_btn, .ToggleTree)
@@ -3826,7 +3856,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 if s.show_agent {
                     v.col("agent", ui.Box { w: .Fixed { pt: 330.0 }, h: .Fill }) { mut v =>
                         v.scope("panel", { move m => .Agent(m) }, { mut v =>
-                            agent_panel_draw(s.agent, mut v)
+                            agent_panel_draw(s.agent, mut v, light)
                         })
                     }
                 }
@@ -3856,7 +3886,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             draw_palette(s, mut v, th)
         }
         if s.show_help {
-            draw_help(mut v, th)
+            draw_help(mut v, th, light)
         }
     }
 }
@@ -4081,7 +4111,7 @@ priv fn draw_editor(
                 v.spacer("wleft", .Fixed { pt: 64.0 }, .Fixed { pt: 1.0 })
                 v.col("wcol", ui.Box { w: .Fixed { pt: 480.0 }, gap: 0.0 }) { mut v =>
                     v.spacer("wtop", .Fixed { pt: 1.0 }, .Fixed { pt: 72.0 })
-                    vein_logo(mut v, th)
+                    vein_logo(mut v, th, s.theme_light)
                     v.spacer("wgap1", .Fixed { pt: 1.0 }, .Fixed { pt: 28.0 })
                     welcome_action(mut v, th, "wa-open", "Quick open file",
                         "Ctrl+P", .OpenPalette)
@@ -4259,7 +4289,7 @@ priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
             w: .Fixed { pt: 580.0 }, gap: 6.0, style: th.palette_box,
         }) { mut v =>
             v.row("palhead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                vein_branch_mark(mut v, "palmark", 14.0, 14.0)
+                vein_branch_mark(mut v, "palmark", 14.0, 14.0, s.theme_light)
                 v.text("title", if s.palette_commands { "COMMANDS" } else { "QUICK OPEN" }, th.label)
             }
             v.field("query",
@@ -4328,7 +4358,7 @@ priv fn draw_palette(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
     }
 }
 
-priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
+priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles, light: bool) {
     v.col("help", ui.Box {
         w: .Fill, h: .Fill, align: .Center, style: th.overlay,
     }) { mut v =>
@@ -4342,7 +4372,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles) {
             w: .Fixed { pt: 520.0 }, gap: 2.0, style: th.palette_box,
         }) { mut v =>
             v.row("helphead", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                vein_branch_mark(mut v, "helpmark", 14.0, 14.0)
+                vein_branch_mark(mut v, "helpmark", 14.0, 14.0, light)
                 v.text("title", "KEYBOARD SHORTCUTS  (Cmd on macOS, Ctrl on Linux/Windows)", th.label)
             }
             let rows = [
