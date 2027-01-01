@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 275 tests pass in this tree
-(170 core + 105 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 286 tests pass in this tree
+(176 core + 110 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case | Done; 170 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, select line(s), jump to matching bracket, transform case, settings file parse/render | Done; 176 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -78,7 +78,8 @@ lines (Ctrl/Cmd+Shift+J), sort lines (command palette),
 select line(s) (command palette), jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
 to uppercase/lowercase/title case (command palette), editor
-font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
+font zoom (Ctrl/Cmd+= / - / 0, also in the command palette)
+with the size persisted across restarts in a settings file,
 the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
@@ -145,8 +146,16 @@ v0.2.0-dev binaries.
   command palette; 9-24pt around the 13pt default, editor
   surface only — chrome and panels keep their sizes — with
   line height, click mapping, wheel scrolling and the
-  visible-line count following the size; in-memory only, so
-  it resets on restart until a settings file lands), syntax
+  visible-line count following the size; the size persists
+  across restarts in a plain settings file —
+  `$XDG_CONFIG_HOME/vein/settings`, `~/.config/vein/settings`,
+  or `%APPDATA%\vein\settings` on Windows, first readable
+  wins, same candidate order on every OS — under the
+  `editor_font_pt` key, separate from the agent config
+  file that holds the API key; saving merges
+  into the file so unknown keys and comments survive, and a
+  symlinked settings file or `vein` directory is refused
+  rather than followed), syntax
   highlighting, quick file switch, and a
   dirty-quit guard on Ctrl/Cmd+Q / palette Quit (save-all / discard / keep
   editing; the window close button cannot be vetoed yet — no upstream
