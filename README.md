@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 305 tests pass in this tree
-(189 core + 116 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 307 tests pass in this tree
+(189 core + 118 app, headless; unreleased — the downloadable
 v0.2.0-dev binaries are the earlier 244-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -85,6 +85,8 @@ the light/dark theme toggle, the line-numbers toggle and
 auto-closing brackets/quotes (Toggle theme / Toggle line
 numbers / Toggle auto-closing brackets in the command
 palette, all persisted in the same settings file),
+bulk tab close (Close other tabs / Close saved tabs in the
+command palette; unsaved tabs are never closed silently),
 the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are unreleased for the next prerelease; they are not in the currently downloadable
@@ -202,11 +204,13 @@ v0.2.0-dev binaries.
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 40 commands are
+  selection through longer result lists (all 42 commands are
   listed on an empty query, convert-indentation, transform,
-  zoom, theme, line-numbers and auto-closing commands
-  included);
-  Up/Down step, PageUp/PageDown jump one window, and
+  zoom, theme, line-numbers, auto-closing and bulk tab-close
+  commands included). The bulk tab-close commands
+  (Close other tabs / Close saved tabs, unreleased) never
+  close an unsaved tab silently — unsaved tabs stay open
+  and the status line says how many were kept. Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
   VS Code; position shown in the hint line).
