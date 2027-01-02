@@ -89,7 +89,11 @@ not-saved counts with the first failure, and a second run
 overwrites exactly the external states the first armed),
 Expand selection (command palette only; word, then
 line(s) content, then whole buffer, one stage per
-invoke, never dirties), the first-open star banner (Star / Dismiss, persisted as
+invoke, never dirties), Shrink selection (command
+palette only; walks the recorded expand stages back to
+the original caret, refusing and clearing its history
+unless the buffer is in exactly the state the expand left), the
+first-open star banner (Star / Dismiss, persisted as
 `star_banner = dismissed` in the settings file, never
 shown again after either), Star on GitHub / Send feedback
 / Report a bug palette commands (fixed allowlisted GitHub
@@ -108,7 +112,7 @@ outcomes; info auto-expires, errors persist until
 dismissed, capped and deduped, no OS notification
 permission; Toggle notifications in the palette, persisted
 as `notifications = on|off`, status line unaffected) are
-unreleased for the next prerelease, as is the 347-test
+unreleased for the next prerelease, as is the 352-test
 count below; they are not in the downloadable v0.3.0-dev
 binaries, which are the 317-test build.
 
@@ -178,7 +182,17 @@ What exists:
   whole buffer rather than shrinking, a BOM at byte 0 is
   never included and a BOM-including select_all already
   counts as whole, reversed selections normalize, and
-  expanding records no undo step and does not dirty),
+  expanding records no undo step and does not dirty; each
+  successful expand records its exact pre/post caret/anchor
+  state and revision, capped at 50),
+  shrink selection (walks the recorded expand stages back
+  one per invoke, restoring the exact pre-expand caret,
+  anchor direction and goal column to the original caret;
+  only recorded expands shrink, and unless the buffer is
+  back in exactly the state the expand left (same revision,
+  caret, anchor and goal) it refuses and clears the history
+  instead of restoring a stale position; shrinking records no undo step, does not dirty,
+  and leaves redo alone),
   transform case (uppercase/lowercase/title case over the
   selection exactly as selected, or the word at the caret
   when nothing is selected — an internal apostrophe joins
@@ -245,7 +259,11 @@ What exists:
   (Shift+Alt/Option+Right already extends by word) and
   widens word to line(s) content to whole buffer, one
   stage per invoke, with a status-note no-op at the whole
-  buffer; jump to matching bracket
+  buffer; shrink selection is likewise palette-only behind
+  the same guard (Shift+Alt/Option+Left already extends
+  the selection by word) and walks the recorded expand
+  stages back, with a status-note no-op when nothing
+  recorded still matches; jump to matching bracket
   (`Ctrl/Cmd+Shift+\`, also in the command palette) is
   behind the same guard, collapses the selection onto the
   matching bracket, and is navigation only — no dirtying,
@@ -320,7 +338,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (55 today — the result limit is the command count,
+  query (56 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -349,7 +367,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **347 tests pass in this tree** (205 core + 142 app, headless;
+- **352 tests pass in this tree** (209 core + 143 app, headless;
   unreleased — downloadable v0.3.0-dev binaries are the
   317-test build).
 - Linux release build produced locally: **2.5 MB** binary,
