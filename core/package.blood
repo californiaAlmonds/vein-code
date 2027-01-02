@@ -2,7 +2,7 @@
 /// headless-testable on any platform. Host effects (fs, process, env) live in `app`.
 Package {
     name: "vein.core"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: []
     test_caps: []
 }

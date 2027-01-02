@@ -1,7 +1,7 @@
 # Ship or Slop — Vein build-in-public arc (3 episodes)
 
-> Superseded premise (2026-12-31): Vein is at 0.2.0-dev development
-> prerelease with unsigned executables on GitHub. References below to
+> Superseded premise (2026-12-31, historical): Vein was then at
+> 0.2.0-dev; current version is in STATUS.md. References below to
 > "v0.1 in development, not released" are the original plan's wording;
 > verify current state in STATUS.md before scripting any episode.
 

@@ -3,9 +3,9 @@
 **Vein — the lightweight agentic IDE written in Blood** (brand: vein.code).
 Independent project, not affiliated with Anomaly or other projects named
 "Vein". Blood is pre-alpha (0.0.23); Vein is **in development** —
-a v0.2.0-dev development prerelease with unsigned binaries is
+a v0.3.0-dev development prerelease with unsigned binaries is
 published, but there is no production release yet (builds report
-version `0.2.0-dev`). This roadmap is intent, not a promise — upstream Blood
+version `0.3.0-dev`). This roadmap is intent, not a promise — upstream Blood
 capabilities decide several items below. Architecture facts:
 [architecture.md](architecture.md).
 
@@ -50,12 +50,12 @@ Scope (matches architecture.md):
   stdout/stderr/exit code. Synchronous; v0.2 adds a 60s deadline
   (git 30s) so a hanging command is killed. A command runner, not a
   PTY terminal. (Command-history recall landed on `main`,
-  unreleased: plain Up/Down in the command field walks earlier
+  plain Up/Down in the command field walks earlier
   run-panel commands, in-memory only, capped at 100, consecutive
   duplicates suppressed, in-progress draft restored past the
   newest; agent-approved commands are not recorded, and Clear or
-  a workspace switch drops the history. It is not in the
-  downloadable v0.2.0-dev binaries, the earlier 244-test build;
+  a workspace switch drops the history. It is in the
+  downloadable v0.3.0-dev binaries, this 317-test build;
   the test count is now 317.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
@@ -79,7 +79,7 @@ with highlighting, ask the agent for a change, review the diff, apply
 it, and run a command — on Linux and macOS — with the security model in
 architecture.md intact.
 
-## v0.2+ — candidates, roughly in order
+## v0.3+ — candidates, roughly in order
 
 - **Wire up what v0.1 lacks:** find-in-files UI over the existing
   `core/search.blood` (landed), run-command
@@ -107,20 +107,20 @@ architecture.md intact.
 - **Multi-root workspaces** and workspace trust prompts.
 - **Themes + settings UI:** colour themes, font family, keybindings
   file. Settings stay plain files outside the repo. (Editor
-  font zoom landed, unreleased: Ctrl/Cmd+= / - / 0, 9-24pt,
+  font zoom landed: Ctrl/Cmd+= / - / 0, 9-24pt,
   and the size now persists across restarts in the plain
   settings file — `editor_font_pt` in
   `$XDG_CONFIG_HOME/vein/settings`, `~/.config/vein/settings`,
   or `%APPDATA%\vein\settings`, separate from the agent
-  config. Light/dark theme toggle landed, unreleased:
+  config. Light/dark theme toggle landed:
   Toggle theme in the command palette, dark by default,
   persisted as `theme = light|dark` in the same settings
-  file. Line-numbers toggle landed, unreleased: Toggle
+  file. Line-numbers toggle landed: Toggle
   line numbers in the command palette, on by default, off
   collapses the gutter to a small left padding with click
   mapping following, persisted as `line_numbers = on|off`
   in the same settings file. Auto-closing brackets/quotes
-  landed, unreleased: typing `(`/`[`/`{` or a quote pairs
+  landed: typing `(`/`[`/`{` or a quote pairs
   with the caret between the halves, a typed closer/quote
   overtypes, an opener/quote over a selection wraps it,
   Backspace between a pair deletes both halves; quotes
@@ -151,10 +151,8 @@ architecture.md intact.
   overlay/bar/confirm), and Shift+Alt/Option+Up/Down copies
   line(s) up/down onto the duplicate implementation (caret/
   selection land on the lower block either way, as in VS Code).
-  This Alt/Option move/copy parity is on `main` but unreleased
-  for the next prerelease — it is not in the downloadable
-  v0.2.0-dev binaries, which are the earlier 244-test build
-  (the test count is now 317). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  This Alt/Option move/copy parity is in the downloadable
+  v0.3.0-dev binaries, this 317-test build. Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -288,10 +286,7 @@ architecture.md intact.
   in memory only, discarded unsaved text restored dirty,
   bulk closes record in tab order so the rightmost closed
   tab reopens first, already-open paths switch instead of
-  duplicating, workspace switch clears the stack) are unreleased
-  for the next prerelease and are not
-  in the downloadable v0.2.0-dev binaries (the 244-test
-  build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
+  duplicating, workspace switch clears the stack) are in the downloadable v0.3.0-dev binaries (the 317-test build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
   command palette. Bracket matching landed: caret on/after `()[]{}` highlights

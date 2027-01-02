@@ -1,6 +1,6 @@
 # Vein — project status
 
-Updated: 2027-01-01. Version: **0.2.0-dev** (development prerelease).
+Updated: 2027-01-02. Version: **0.3.0-dev** (development prerelease).
 
 Vein (brand **vein.code**) is a lightweight agentic IDE being built in
 [Blood](https://github.com/anomalyco/blood) 0.0.23 — native window, no
@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#26 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#34 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -27,12 +27,12 @@ move/copy line(s) (PR #18), join lines (PR #19), sort
 lines (PR #20), the scrolling palette/quick-open window
 (PR #21), run-panel command-history recall (PR #22), select
 line(s) (PR #23), jump to matching bracket (PR #24),
-transform case (PR #25), and editor font zoom (PR #26) are
+transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), and reopen closed tab (PR #34) are
 on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
-A **v0.2.0-dev development prerelease is live** at
-https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev
+A **v0.3.0-dev development prerelease is live** at
+https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev
 with **unsigned** Linux/macOS/Windows executables attached individually (no zip archives)
 (macOS also unnotarized). It is a development prerelease for
 trying the editor, **not a production or 1.0 release**, and the
@@ -44,8 +44,7 @@ line(s), join lines (Ctrl/Cmd+Shift+J), sort lines, reverse
 lines and convert indentation to spaces/tabs (command palette),
 select line(s) (command palette), the scrolling
 palette/quick-open window, and run-panel
-command-history recall (plain Up/Down) are on `main` but
-unreleased for the next prerelease; jump to matching bracket
+command-history recall (plain Up/Down), jump to matching bracket
 (`Ctrl/Cmd+Shift+\`, also in the command palette), transform
 to uppercase/lowercase/title case (command palette), editor
 font zoom (Ctrl/Cmd+= / - / 0, also in the command palette),
@@ -70,10 +69,7 @@ save-guard baseline, bulk closes record in tab order so
 the rightmost closed tab reopens first, an already-open
 path switches instead of duplicating, and a workspace
 switch clears the stack), and
-the 317-test count below are likewise
-unreleased, and the
-downloadable v0.2.0-dev binaries
-predate all of them and are the earlier 244-test build.
+the 317-test count are in the downloadable v0.3.0-dev binaries (new since the 244-test v0.2.0-dev build).
 
 What exists:
 
@@ -299,10 +295,9 @@ What exists:
 
 - `blood check` passes.
 - **317 tests pass in this tree** (193 core + 124 app, headless;
-  unreleased — downloadable v0.2.0-dev binaries are the 244-test
-  build).
+  downloadable v0.3.0-dev binaries are this 317-test build).
 - Linux release build produced locally: **2.5 MB** binary,
-  `--version` reports `0.2.0-dev`.
+  `--version` reports `0.3.0-dev`.
 - v0.1 polish pass: editor
   caret/selection/find backgrounds actually render (highlight
   segments are wrapped in surface rows — `v.text` paints no
@@ -422,7 +417,7 @@ guards, and re-review fixes until they pass.
   re-QA round's findings are fixed in the tree and re-reviewed,
   with merge gated on a passing round.
 
-## Known limits (0.2.0-dev)
+## Known limits (0.3.0-dev)
 
 - Find-in-files UI is wired (Ctrl/Cmd+Shift+F; bounded walk, dirty
   buffers searched, case/whole-word toggles, click a hit to jump).
@@ -442,7 +437,7 @@ guards, and re-review fixes until they pass.
   killed at a 60s deadline, git at 30s). No streaming, no mid-run
   cancel button yet.
 - Windows support is experimental upstream in Blood; builds are
-  unsigned (macOS also unnotarized), including the v0.2.0-dev
+  unsigned (macOS also unnotarized), including the v0.3.0-dev
   prerelease executables.
 - **Sensitive-path classification is best-effort by name.**
   `is_sensitive_path` flags known credential/CI/automation names
@@ -491,7 +486,7 @@ guards, and re-review fixes until they pass.
 
 Real gaps, stated plainly (full detail in
 [docs/architecture.md](docs/architecture.md)). Acceptable for the
-current 0.2.0-dev development prerelease; **blocking for any
+current 0.3.0-dev development prerelease; **blocking for any
 production release or security-hardened claim**:
 
 - **Temp-file key window.** The API key briefly sits in an OS temp

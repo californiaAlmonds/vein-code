@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local build helper for Vein (Linux/macOS).
 # Vein — the lightweight agentic IDE written in Blood (0.0.23, pre-alpha).
-# 0.2.0-dev development prerelease; the binary is unsigned/unnotarized.
+# 0.3.0-dev development prerelease; the binary is unsigned/unnotarized.
 #
 # Does: blood check -> blood test core/ (headless) -> build dist/vein.
 #
@@ -81,4 +81,4 @@ echo "== blood build vein.main =="
 mkdir -p dist
 "$BLOOD" build vein.main --release -o dist/vein
 
-echo "Built dist/vein (unsigned/unnotarized 0.2.0-dev development build)."
+echo "Built dist/vein (unsigned/unnotarized 0.3.0-dev development build)."

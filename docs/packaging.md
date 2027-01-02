@@ -2,10 +2,10 @@
 
 Vein (brand **vein.code**) is a lightweight agentic IDE written in
 Blood. This document is the packaging contract: artifact naming,
-checksums, and per-OS install. A **v0.2.0-dev development
-prerelease exists** (https://github.com/californiaAlmonds/vein-code/releases/tag/v0.2.0-dev)
+checksums, and per-OS install. A **v0.3.0-dev development
+prerelease exists** (https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev)
 with unsigned Linux/macOS/Windows executables attached individually (no zip archives); builds report
-`0.2.0-dev`, and every artifact is **unsigned** (and on macOS
+`0.3.0-dev`, and every artifact is **unsigned** (and on macOS
 **unnotarized**). The scripts here sign, upload, and publish
 nothing; cutting any release is a separate, explicit maintainer
 action.
@@ -27,7 +27,7 @@ FreeType) and a Vulkan driver; wgpu is statically linked. macOS:
 unsigned/unnotarized, so Gatekeeper may quarantine it — after trusting
 the source, `xattr -dr com.apple.quarantine vein-macos-arm64`. Windows:
 unsigned, so SmartScreen may warn ("More info" then "Run anyway").
-`--version` reports `0.2.0-dev`. GitHub's auto-generated source-code
+`--version` reports `0.3.0-dev`. GitHub's auto-generated source-code
 archives on the release page are not release builds.
 
 ## Local archive packaging (prep only, not the release format)
@@ -39,9 +39,9 @@ SHA256SUMS                           one line per archive, basenames
 ```
 
 - `<version>` is `vein.core.version()` in `core/branding.blood`, the
-  single source of truth. It stays `0.2.0-dev` until a production
+  single source of truth. It stays `0.3.0-dev` until a production
   release is actually cut; a `-dev` artifact is a development
-  build (the v0.2.0-dev prerelease included), not a production
+  build (the v0.3.0-dev prerelease included), not a production
   release, however it is packaged.
 - `<os>` is `linux`, `macos`, or `windows`; `<arch>` is `x86_64` or
   `arm64` (macOS builds are Apple Silicon arm64).

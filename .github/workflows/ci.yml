@@ -22,7 +22,7 @@
 # Windows job must be visible without pretending Linux/macOS signal is
 # broken. Remove continue-on-error when upstream drops "experimental".
 #
-# Artifacts are UNSIGNED and (macOS) UNNOTARIZED 0.2.0-dev development builds.
+# Artifacts are UNSIGNED and (macOS) UNNOTARIZED 0.3.0-dev development builds.
 # They are CI proof; releases are cut separately as development prereleases.
 #
 # TODO-verify items are marked inline where a runner detail still
@@ -279,7 +279,7 @@ jobs:
           blood test app/
           mkdir -p dist
           blood build vein.main --release -o dist/vein
-          ./dist/vein --version | grep -F "0.2.0-dev"
+          ./dist/vein --version | grep -F "0.3.0-dev"
           ls -la dist/
 
       - name: Check, test core, build (macOS)
@@ -295,7 +295,7 @@ jobs:
           blood test app/
           mkdir -p dist
           blood build vein.main --release -o dist/vein
-          ./dist/vein --version | grep -F "0.2.0-dev"
+          ./dist/vein --version | grep -F "0.3.0-dev"
           ls -la dist/
 
       - name: Check, test core, build (Windows, experimental)
@@ -317,7 +317,7 @@ jobs:
           $versionOutput = & .\dist\vein.exe --version
           if ($LASTEXITCODE -ne 0) { throw "vein --version failed" }
           Write-Host $versionOutput
-          if (($versionOutput -join "`n") -notmatch '0\.2\.0-dev') { throw "vein --version output missing 0.2.0-dev: $versionOutput" }
+          if (($versionOutput -join "`n") -notmatch '0\.3\.0-dev') { throw "vein --version output missing 0.3.0-dev: $versionOutput" }
           Get-ChildItem dist
 
       - name: Mark artifact unsigned/unnotarized
@@ -325,7 +325,7 @@ jobs:
         run: |
           mkdir -p dist
           cat > dist/UNSIGNED.txt <<'EOF'
-          Vein 0.2.0-dev development build from CI — unsigned and unnotarized.
+          Vein 0.3.0-dev development build from CI — unsigned and unnotarized.
           Vein (vein.code), the lightweight agentic IDE written in Blood,
           is a development prerelease. Expect OS security prompts.
           Independent project; not affiliated with Anomaly or other
