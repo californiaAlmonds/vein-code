@@ -7,6 +7,26 @@
 /// including replace-all — exactly one undo step.
 namespace vein.core
 
+/// One expand_selection step, for shrink_selection: the exact
+/// caret/anchor state before the expand (what shrink restores)
+/// and after it (what shrink requires to still be current),
+/// plus the text revision both belong to.
+priv struct SelHist {
+    revision: u64
+    prev_caret_line: u64
+    prev_caret_col: u64
+    prev_anchor_line: u64
+    prev_anchor_col: u64
+    prev_has_anchor: bool
+    prev_goal_col: u64
+    post_caret_line: u64
+    post_caret_col: u64
+    post_anchor_line: u64
+    post_anchor_col: u64
+    post_has_anchor: bool
+    post_goal_col: u64
+}
+
 priv struct BufSnap {
     lines: Vec<str>
     revision: u64
@@ -27,6 +47,12 @@ pub struct Buffer {
     priv goal_col: u64 = 0
     priv undo_stack: Vec<BufSnap> = []
     priv redo_stack: Vec<BufSnap> = []
+    // Selection history for shrink_selection: one entry per
+    // successful expand_selection, capped at 50 (oldest
+    // dropped). Entries self-invalidate on shrink when the
+    // revision or the current caret/anchor no longer matches
+    // the expand they record — see shrink_selection.
+    priv sel_history: Vec<SelHist> = []
     // Dirty tracking by revision, not text comparison: dirty() is
     // called on every frame for every tab, and the old
     // join-and-compare allocated the full buffer text per call.
@@ -2180,9 +2206,13 @@ pub fn Buffer.transform_case(mut b: Buffer, mode: CaseTransform) -> bool {
 /// and the caret at its end, so a reversed selection
 /// normalizes. This is not an edit: it records no undo step,
 /// does not dirty the buffer, and leaves the redo stack
-/// alone. Returns false — leaving caret and selection
-/// untouched — when nothing can expand: the whole buffer is
-/// already selected, or the buffer is empty/BOM-only.
+/// alone. A successful expand pushes the pre-expand
+/// caret/anchor state onto the selection history, so
+/// shrink_selection can walk the stages back; a no-op
+/// pushes nothing. Returns false — leaving caret and
+/// selection untouched — when nothing can expand: the whole
+/// buffer is already selected, or the buffer is
+/// empty/BOM-only.
 pub fn Buffer.expand_selection(mut b: Buffer) -> bool {
     let last_line: u64 = b.lines.len() - 1
     let whole_start_col: u64 = buf_line_start_col(b, 0)
@@ -2239,12 +2269,77 @@ pub fn Buffer.expand_selection(mut b: Buffer) -> bool {
         && target_first_col >= target_last_col {
         return false
     }
+    // Record the step for shrink_selection before moving:
+    // the exact pre-expand state to restore, and the exact
+    // post-expand state shrink will require to still be
+    // current. Capped like the undo stack, oldest dropped.
+    b.sel_history.push(SelHist {
+        revision: b.revision,
+        prev_caret_line: b.caret_line,
+        prev_caret_col: b.caret_col,
+        prev_anchor_line: b.anchor_line,
+        prev_anchor_col: b.anchor_col,
+        prev_has_anchor: b.has_anchor,
+        prev_goal_col: b.goal_col,
+        post_caret_line: target_last,
+        post_caret_col: target_last_col,
+        post_anchor_line: target_first,
+        post_anchor_col: target_first_col,
+        post_has_anchor: true,
+        post_goal_col: target_last_col,
+    })
+    if b.sel_history.len() > 50 {
+        b.sel_history.drop_front(b.sel_history.len() - 50)
+    }
     b.anchor_line = target_first
     b.anchor_col = target_first_col
     b.has_anchor = true
     b.caret_line = target_last
     b.caret_col = target_last_col
     b.goal_col = target_last_col
+    true
+}
+
+/// Shrink the selection one stage: undo the most recent
+/// expand_selection, restoring the exact caret, anchor
+/// (direction included) and goal column from before it, so
+/// repeated shrinks walk word, line(s), whole buffer back
+/// stage by stage to the original caret. Only expand steps
+/// are recorded — a selection made any other way has nothing
+/// to shrink to. The recorded step is honoured only while it
+/// still describes the buffer exactly — same text revision,
+/// caret, anchor and goal as the state the expand left, so
+/// an edit, undo/redo or caret/selection change that leaves
+/// the buffer in any other state makes it refuse rather
+/// than surprise the user by jumping to a stale state
+/// (returning to exactly that state makes it valid again). On any mismatch
+/// the whole history is cleared — every older entry is at
+/// least as stale — and false is returned with caret and
+/// selection untouched; an empty history is likewise a clean
+/// false. Expanding again after a shrink pushes a fresh
+/// step, so expand/shrink can alternate. This is not an
+/// edit: it records no undo step, does not dirty the
+/// buffer, and leaves the redo stack alone.
+pub fn Buffer.shrink_selection(mut b: Buffer) -> bool {
+    if b.sel_history.len() == 0 { return false }
+    let top: SelHist = b.sel_history[b.sel_history.len() - 1].clone()
+    if top.revision != b.revision
+        || top.post_caret_line != b.caret_line
+        || top.post_caret_col != b.caret_col
+        || top.post_anchor_line != b.anchor_line
+        || top.post_anchor_col != b.anchor_col
+        || top.post_has_anchor != b.has_anchor
+        || top.post_goal_col != b.goal_col {
+        b.sel_history.clear()
+        return false
+    }
+    b.sel_history.truncate(b.sel_history.len() - 1)
+    b.caret_line = top.prev_caret_line
+    b.caret_col = top.prev_caret_col
+    b.anchor_line = top.prev_anchor_line
+    b.anchor_col = top.prev_anchor_col
+    b.has_anchor = top.prev_has_anchor
+    b.goal_col = top.prev_goal_col
     true
 }
 
@@ -4605,6 +4700,196 @@ test "buffer: expand_selection BOM, single-line and empty buffers" {
     let f: Buffer = Buffer.from_text("\u{feff}")
     assert !f.expand_selection()
     assert f.selection().is_none()
+}
+
+test "buffer: shrink_selection walks expand stages back to caret" {
+    // Expand word -> line -> whole buffer, then shrink stage
+    // by stage back to the original caret with no selection.
+    let b: Buffer = Buffer.from_text("hello brave world\nsecond line\nthird")
+    b.set_caret(0, 7, false)
+    assert b.expand_selection()
+    assert b.expand_selection()
+    assert b.expand_selection()
+    assert b.selected_text() == "hello brave world\nsecond line\nthird"
+    // A no-op expand at the whole buffer pushes nothing, so
+    // the three shrinks below still land on the three stages.
+    assert !b.expand_selection()
+    assert b.shrink_selection()
+    assert b.selected_text() == "hello brave world"
+    assert b.shrink_selection()
+    assert b.selected_text() == "brave"
+    assert b.caret().0 == 0 && b.caret().1 == 11
+    assert b.shrink_selection()
+    assert b.selection().is_none()
+    assert b.caret().0 == 0 && b.caret().1 == 7
+    // History exhausted: clean false, caret untouched, and
+    // shrinking recorded no undo step and did not dirty.
+    assert !b.shrink_selection()
+    assert b.caret().0 == 0 && b.caret().1 == 7
+    assert !b.dirty()
+    assert !b.undo()
+    // Expanding again after shrinking pushes a fresh step.
+    assert b.expand_selection()
+    assert b.selected_text() == "brave"
+    assert b.shrink_selection()
+    assert b.selection().is_none()
+    assert b.caret().0 == 0 && b.caret().1 == 7
+    // A reversed pre-expand selection is restored with its
+    // direction: anchor after the caret.
+    let rev: Buffer = Buffer.from_text("hello world\nnext")
+    rev.set_caret(0, 11, false)
+    rev.set_caret(0, 6, true)
+    assert rev.expand_selection()
+    assert rev.selected_text() == "hello world"
+    assert rev.caret().1 == 11
+    assert rev.shrink_selection()
+    assert rev.selected_text() == "world"
+    assert rev.caret().0 == 0 && rev.caret().1 == 6
+    // The goal column is restored too: shrinking back to a
+    // caret past the next line's end, down and up returns to
+    // that column, not to the expanded selection's end.
+    let goal: Buffer = Buffer.from_text("hello brave world\nsecond line\nthird")
+    goal.set_caret(0, 16, false)
+    assert goal.expand_selection()
+    assert goal.selected_text() == "world"
+    assert goal.shrink_selection()
+    assert goal.caret().1 == 16
+    goal.move_down(false)
+    assert goal.caret().0 == 1 && goal.caret().1 == 11
+    goal.move_up(false)
+    assert goal.caret().0 == 0 && goal.caret().1 == 16
+    // Nothing recorded (fresh, empty, select_all) shrinks.
+    let fresh: Buffer = Buffer.from_text("hello world")
+    assert !fresh.shrink_selection()
+    fresh.select_all()
+    assert !fresh.expand_selection()
+    assert !fresh.shrink_selection()
+    assert fresh.selected_text() == "hello world"
+    let empty: Buffer = Buffer.from_text("")
+    assert !empty.shrink_selection()
+}
+
+test "buffer: shrink_selection invalidated by edits and caret moves" {
+    // An edit after expanding: shrink refuses, leaves the
+    // post-edit caret/selection untouched, and clears the
+    // history rather than restoring a stale position.
+    let b: Buffer = Buffer.from_text("hello brave world\nsecond")
+    b.set_caret(0, 7, false)
+    assert b.expand_selection()
+    assert b.expand_selection()
+    b.insert("!")
+    assert b.text() == "!\nsecond"
+    assert !b.shrink_selection()
+    assert b.caret().0 == 0 && b.caret().1 == 1
+    assert b.selection().is_none()
+    assert !b.shrink_selection()
+    // Undo after expanding changes the revision (and caret),
+    // so the recorded step no longer applies.
+    let u: Buffer = Buffer.from_text("hello brave world")
+    u.set_caret(0, 17, false)
+    u.insert("!")
+    u.set_caret(0, 7, false)
+    assert u.expand_selection()
+    assert u.selected_text() == "brave"
+    assert u.undo()
+    assert u.text() == "hello brave world"
+    assert !u.shrink_selection()
+    // A manual caret move after expanding invalidates, even
+    // though the text never changed; the older stage below
+    // is cleared with it. Expanding at the new caret then
+    // records a fresh, working step.
+    let m: Buffer = Buffer.from_text("hello brave world\nsecond line")
+    m.set_caret(0, 7, false)
+    assert m.expand_selection()
+    assert m.expand_selection()
+    m.set_caret(1, 1, false)
+    assert !m.shrink_selection()
+    assert m.caret().0 == 1 && m.caret().1 == 1
+    assert m.selection().is_none()
+    assert m.expand_selection()
+    assert m.selected_text() == "second"
+    assert m.shrink_selection()
+    assert m.caret().0 == 1 && m.caret().1 == 1
+    assert !m.shrink_selection()
+    // Manually widening the selection after expanding also
+    // invalidates: shrink must not jump back over it.
+    let w: Buffer = Buffer.from_text("hello brave world\nsecond")
+    w.set_caret(0, 7, false)
+    assert w.expand_selection()
+    w.set_caret(0, 17, true)
+    assert w.selected_text() == "brave world"
+    assert !w.shrink_selection()
+    assert w.selected_text() == "brave world"
+    // select_all / select_lines after expanding invalidate
+    // the same way (selection no longer matches the expand).
+    let a: Buffer = Buffer.from_text("hello brave world\nsecond")
+    a.set_caret(0, 7, false)
+    assert a.expand_selection()
+    a.select_all()
+    assert !a.shrink_selection()
+    assert a.selected_text() == "hello brave world\nsecond"
+    let l: Buffer = Buffer.from_text("hello brave world\nsecond")
+    l.set_caret(0, 7, false)
+    assert l.expand_selection()
+    assert l.select_lines()
+    assert !l.shrink_selection()
+    assert l.selected_text() == "hello brave world\n"
+}
+
+test "buffer: shrink_selection BOM, redo and dirty untouched" {
+    // A BOM at byte 0 is in no stage, shrinking included:
+    // the walk back ends at the original caret after it.
+    let b: Buffer = Buffer.from_text("\u{feff}hello world\nnext")
+    b.set_caret(0, 4, false)
+    assert b.expand_selection()
+    assert b.selected_text() == "hello"
+    assert b.expand_selection()
+    assert b.expand_selection()
+    assert b.selected_text() == "hello world\nnext"
+    assert b.shrink_selection()
+    assert b.selected_text() == "hello world"
+    assert b.shrink_selection()
+    assert b.selected_text() == "hello"
+    assert b.shrink_selection()
+    assert b.selection().is_none()
+    assert b.caret().0 == 0 && b.caret().1 == 4
+    assert !b.dirty()
+    // Shrinking is not an edit: an armed redo survives an
+    // expand/shrink pair, and the buffer stays clean until
+    // the redo itself reapplies the edit.
+    let r: Buffer = Buffer.from_text("hello brave world\nnext")
+    r.set_caret(1, 4, false)
+    r.insert("!")
+    assert r.dirty()
+    assert r.undo()
+    assert !r.dirty()
+    r.set_caret(0, 7, false)
+    assert r.expand_selection()
+    assert r.shrink_selection()
+    assert r.caret().0 == 0 && r.caret().1 == 7
+    assert !r.dirty()
+    assert r.redo()
+    assert r.text() == "hello brave world\nnext!"
+    assert r.dirty()
+}
+
+test "buffer: shrink_selection history capped at 50" {
+    // Each expand pushes a step even from the same caret;
+    // the stack caps at 50, oldest dropped, like undo's 200.
+    let b: Buffer = Buffer.from_text("one two\nthree four")
+    for _i in 0..60 {
+        b.set_caret(0, 1, false)
+        assert b.expand_selection()
+    }
+    assert b.sel_history.len() == 50
+    // The newest step still shrinks exactly; the step below
+    // it no longer matches the restored caret, so the next
+    // shrink clears the rest instead of jumping stale.
+    assert b.shrink_selection()
+    assert b.selection().is_none()
+    assert b.caret().0 == 0 && b.caret().1 == 1
+    assert !b.shrink_selection()
+    assert b.sel_history.len() == 0
 }
 
 test "buffer: transform_case selection upper/lower/title, one undo" {
