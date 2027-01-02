@@ -14,12 +14,12 @@ pub fn brand() -> str { "vein.code" }
 pub fn tagline() -> str { "The lightweight agentic IDE written in Blood" }
 
 /// Version of this build. "-dev" until a production release;
-/// package manifests carry 0.2.0 (see docs/architecture.md).
-pub fn version() -> str { "0.2.0-dev" }
+/// package manifests carry 0.3.0 (see docs/architecture.md).
+pub fn version() -> str { "0.3.0-dev" }
 
 test "branding: constants" {
     assert name() == "Vein"
     assert brand() == "vein.code"
     assert tagline() == "The lightweight agentic IDE written in Blood"
-    assert version() == "0.2.0-dev"
+    assert version() == "0.3.0-dev"
 }
