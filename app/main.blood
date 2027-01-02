@@ -281,6 +281,7 @@ pub enum Msg {
     EditorClick { x: f32, y: f32, shift: bool, char_w: f32, rect_h: f32 }
     EditorWheel { dy: f32, rect_h: f32 }
     Save
+    SaveAll
     CloseActive
     CloseOtherTabs
     CloseSavedTabs
@@ -723,6 +724,38 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
         s.status = "Save failed: ${path}"
         false
     }
+}
+
+/// Save every dirty tab in tab order via save_tab, continuing
+/// past failures: one tab refusing (external-change warning)
+/// or failing to write must not stop later tabs. Clean tabs
+/// are not rewritten, so their disk content and any armed
+/// external-change state stay untouched. Returns (saved,
+/// failed, first failure status) — the first failure is
+/// captured before later saves overwrite s.status. Shared by
+/// Save all files and the quit guard's Save all & quit; the
+/// caller owns the final status line. A second run overwrites
+/// exactly the external states the first run armed, inherited
+/// from save_tab.
+priv fn save_dirty_tabs(mut s: State) -> (u64, u64, str)
+    needs { std.sys.Fs }
+{
+    let saved: u64 = 0
+    let failed: u64 = 0
+    let first_failure = ""
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].buf.dirty() {
+            if save_tab(mut s, i) {
+                saved += 1
+            } else {
+                failed += 1
+                if first_failure.is_empty() {
+                    first_failure = s.status.clone()
+                }
+            }
+        }
+    }
+    (saved, failed, first_failure)
 }
 
 /// Record one actually-closed tab on the reopen stack,
@@ -1520,7 +1553,8 @@ priv fn apply_toggle_auto_close(mut s: State)
 
 priv fn palette_commands_list() -> Vec<str> {
     [
-        "Save file", "Close tab", "Find in file", "Find in files", "Go to line",
+        "Save file", "Save all files", "Close tab", "Find in file",
+        "Find in files", "Go to line",
         "Toggle file tree", "Toggle bottom panel", "Toggle agent panel",
         "Toggle line comment",
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
@@ -1546,7 +1580,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (47 today) in the scrolling window instead of
+        // all (48 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1556,7 +1590,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (47 today) or up to 30 files, so
+/// return every command (48 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -2199,6 +2233,38 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .Save => {
             if has_tab(s) { let _ = save_tab(mut s, s.active) }
         }
+        .SaveAll => {
+            // Palette-only (VS Code's Save All is a Ctrl+K S
+            // chord sequence Vein cannot express, so no chord
+            // is invented and the help overlay, keyboard
+            // shortcuts only, has no row). Refuse behind an
+            // overlay/bar/confirm, exactly like close all
+            // tabs. The palette path closes the palette
+            // before this message is handled, so it is not
+            // blocked; the guard is for direct dispatch
+            // parity, and it means an armed quit/close
+            // confirm can never be bypassed or cleared here.
+            // Saving does not edit text, so — like single
+            // Save — it does not disarm an armed
+            // sensitive-context confirm by itself, and it
+            // never quits, closes tabs, or moves the active
+            // tab, caret/selection or undo history.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Save all files: close the current panel first (Esc)"
+            } else if s.tabs.len() == 0 {
+                s.status = "Save all files: no file open"
+            } else if dirty_count(s) == 0 {
+                s.status = "Save all files: nothing to save"
+            } else {
+                let (saved, failed, first_failure) = save_dirty_tabs(mut s)
+                s.status = if failed == 0 {
+                    "Saved ${saved} file(s)"
+                } else {
+                    "Saved ${saved} file(s) — ${failed} not saved. ${first_failure}"
+                }
+            }
+        }
         .CloseActive => {
             if has_tab(s) { request_close(mut s, s.active) }
         }
@@ -2453,12 +2519,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             }
         }
         .QuitSaveAll => {
-            let failed: u64 = 0
-            for i in 0..s.tabs.len() {
-                if s.tabs[i].buf.dirty() && !save_tab(mut s, i) {
-                    failed += 1
-                }
-            }
+            let (_saved, failed, _first_failure) = save_dirty_tabs(mut s)
             if failed == 0 {
                 s.quit_confirm = false
                 cmds.quit()
@@ -3614,6 +3675,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
 {
     if name == "Save file" {
         cmds.send(.Save)
+    } else if name == "Save all files" {
+        cmds.send(.SaveAll)
     } else if name == "Close tab" {
         cmds.send(.CloseActive)
     } else if name == "Find in file" {
