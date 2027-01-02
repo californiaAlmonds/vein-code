@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#36 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#37 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -27,7 +27,8 @@ move/copy line(s) (PR #18), join lines (PR #19), sort
 lines (PR #20), the scrolling palette/quick-open window
 (PR #21), run-panel command-history recall (PR #22), select
 line(s) (PR #23), jump to matching bracket (PR #24),
-transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), reopen closed tab (PR #34), the v0.3.0-dev release (PR #35), and move tab left/right + close all tabs (PR #36) are
+transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), reopen closed tab (PR #34), the v0.3.0-dev release (PR #35), move tab left/right + close all tabs (PR #36), and save
+all files (PR #37) are
 on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -78,15 +79,25 @@ untouched, clean no-op at either edge or with fewer than
 two tabs, refusing behind an overlay/bar/confirm like the
 other tab ops), Close all tabs (command palette;
 unsaved tabs are never closed silently — they stay open
-and the status line reports how many were kept), and Save
+and the status line reports how many were kept), Save
 all files (command palette only — VS Code's Ctrl+K S chord
 sequence cannot be expressed, so no chord is invented;
 dirty tabs are saved in tab order past failures through
 the same external-change guard as single Save, clean tabs
 are not rewritten, the status line reports saved and
 not-saved counts with the first failure, and a second run
-overwrites exactly the external states the first armed)
-are unreleased for the next prerelease, as is the 328-test
+overwrites exactly the external states the first armed),
+and Expand selection (command palette only — Shift+Alt/
+Option+Right already extends the selection by word, so no
+chord is invented; each invoke widens one stage: word at
+the caret under the transform-case word definition, then
+the full content of the line(s) touched with the trailing
+newline not included and a column-0 end not touching that
+line, then the whole buffer; a BOM at byte 0 is never
+included, the select_lines form expands to the whole
+buffer rather than shrinking, and expanding never dirties
+or records an undo step)
+are unreleased for the next prerelease, as is the 332-test
 count below; they are not in the downloadable v0.3.0-dev
 binaries, which are the 317-test build.
 
@@ -148,6 +159,15 @@ What exists:
   selections normalize anchor-first, a BOM at byte 0 is
   never included, and selecting records no undo step and
   does not dirty the buffer),
+  expand selection (word at the caret, then full content
+  of the line(s) touched, then whole buffer; no word at
+  the caret goes straight to line content, an empty caret
+  line to the whole buffer, a column-0 selection end does
+  not touch that line, the select_lines form goes to the
+  whole buffer rather than shrinking, a BOM at byte 0 is
+  never included and a BOM-including select_all already
+  counts as whole, reversed selections normalize, and
+  expanding records no undo step and does not dirty),
   transform case (uppercase/lowercase/title case over the
   selection exactly as selected, or the word at the caret
   when nothing is selected — an internal apostrophe joins
@@ -209,7 +229,12 @@ What exists:
   select line(s) is likewise palette-only behind the same
   guard (Ctrl/Cmd+L toggles the agent panel, so there is
   no chord for it) and expands the whole-line selection
-  one line downward per repeat; jump to matching bracket
+  one line downward per repeat; expand selection is
+  likewise palette-only behind the same guard
+  (Shift+Alt/Option+Right already extends by word) and
+  widens word to line(s) content to whole buffer, one
+  stage per invoke, with a status-note no-op at the whole
+  buffer; jump to matching bracket
   (`Ctrl/Cmd+Shift+\`, also in the command palette) is
   behind the same guard, collapses the selection onto the
   matching bracket, and is navigation only — no dirtying,
@@ -284,7 +309,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (48 today — the result limit is the command count,
+  query (49 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -313,7 +338,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **328 tests pass in this tree** (193 core + 135 app, headless;
+- **332 tests pass in this tree** (196 core + 136 app, headless;
   unreleased — downloadable v0.3.0-dev binaries are the
   317-test build).
 - Linux release build produced locally: **2.5 MB** binary,
