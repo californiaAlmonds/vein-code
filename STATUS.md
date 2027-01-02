@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#41 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#42 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -30,8 +30,8 @@ line(s) (PR #23), jump to matching bracket (PR #24),
 transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), reopen closed tab (PR #34), the v0.3.0-dev release (PR #35), move tab left/right + close all tabs (PR #36), save
 all files (PR #37), expand selection (PR #38), the star
 banner, feedback/bug links, manual update check and in-app
-notifications (PR #39), README badges (PR #40), and shrink
-selection (PR #41) are
+notifications (PR #39), README badges (PR #40), shrink
+selection (PR #41), and remove empty lines (PR #42) are
 on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -101,7 +101,20 @@ whitespace-only lines in the selected lines, or the whole
 buffer when nothing or a single line is selected, trailing
 newline preserved, BOM pinned at byte 0, status line
 reports the removed count, nothing to remove a clean
-no-op; on its feature branch, not yet merged), the
+no-op), Toggle block comment (command palette only;
+wraps/unwraps the selection, or the caret line when
+nothing is selected, in the file type's block-comment
+tokens — `/* */`, `<!-- -->`, `{- -}`, `(* *)`, Lua
+`--[[ ]]` (levelled `--[==[ ]==]` forms not recognised;
+wrapping one is safe) — selection kept on the same text,
+a target already containing the closing token refused
+with nothing changed, as is a wrap putting `--` inside
+an HTML/XML comment (ill-formed XML, refused uniformly
+across that family; unwrapping an existing
+`--`-containing comment stays allowed), blank caret
+line and no-block-comment types clean no-ops, BOM
+pinned at byte 0; on its feature branch, not yet
+merged), the
 first-open star banner (Star / Dismiss, persisted as
 `star_banner = dismissed` in the settings file, never
 shown again after either), Star on GitHub / Send feedback
@@ -121,7 +134,7 @@ outcomes; info auto-expires, errors persist until
 dismissed, capped and deduped, no OS notification
 permission; Toggle notifications in the palette, persisted
 as `notifications = on|off`, status line unaffected) are
-unreleased for the next prerelease, as is the 357-test
+unreleased for the next prerelease, as is the 361-test
 count below; they are not in the downloadable v0.3.0-dev
 binaries, which are the 317-test build.
 
@@ -171,7 +184,7 @@ What exists:
   one empty line (a lone BOM when a BOM was present),
   caret/selection following surviving lines with columns
   clamped, nothing to remove a clean no-op, one undo step;
-  unreleased, feature branch),
+  unreleased),
   convert indentation to spaces/tabs (whole buffer; only
   each line's leading whitespace run converts — to spaces,
   each tab expands to the next multiple-of-4 column counting
@@ -231,6 +244,20 @@ What exists:
   `//`, `#`, `--`, `;`, `%`; tokens align at the minimum indent,
   blank lines and a shebang first line are skipped, file types
   with no line comment are a clean no-op),
+  toggle block comment (token pair by file type: `/* */`
+  for the `//` family minus Blood and Zig, which have no
+  block comment, plus css/sql; `<!-- -->` for
+  html/xml/svg/Markdown; `{- -}` for hs/lhs/purs/idr/elm;
+  `(* *)` for ml/mli/fs/fsx/fsi; `--[[ ]]` for Lua
+  (levelled `--[==[ ]==]` forms not recognised or
+  unwrapped, wrapping one safe); anything else a clean
+  no-op rather than a guess; wraps/unwraps the selection
+  or caret line, markers recognised inside or immediately
+  outside the target, a target containing the closing
+  token refused, a wrap putting `--` inside an HTML/XML
+  comment refused uniformly across that family
+  (HTML/Markdown included; unwrapping an existing
+  `--`-containing comment allowed), one undo step),
   auto-closing brackets/quotes (typed `(`/`[`/`{` and
   quotes insert the pair with the caret between the halves;
   a typed closer/quote overtypes the same character after
@@ -248,7 +275,8 @@ What exists:
   (Vein owns its buffer — Blood 0.0.23's editor widget cannot expose
   edited text to the app), command palette, find-in-file,
   go-to-line (Ctrl/Cmd+G, `N` or `N:col`, 1-based byte columns),
-  toggle line comment (Ctrl/Cmd+/), duplicate line(s)
+  toggle line comment (Ctrl/Cmd+/), toggle block comment
+  (command palette only), duplicate line(s)
   (Ctrl/Cmd+Shift+D, or Shift+Alt/Option+Up/Down copying
   line(s) up/down), move line(s) (Alt/Option+Up/Down, or
   Ctrl/Cmd+Shift+Up/Down) and
@@ -358,7 +386,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (57 today — the result limit is the command count,
+  query (58 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -387,7 +415,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **357 tests pass in this tree** (213 core + 144 app, headless;
+- **361 tests pass in this tree** (216 core + 145 app, headless;
   unreleased — downloadable v0.3.0-dev binaries are the
   317-test build).
 - Linux release build produced locally: **2.5 MB** binary,
