@@ -1129,6 +1129,245 @@ pub fn Buffer.toggle_comment(mut b: Buffer, prefix: str) -> bool {
     true
 }
 
+/// Byte offset of (line, col) in the joined text.
+priv fn buf_offset_of(b: Buffer, line: u64, col: u64) -> u64 {
+    let off: u64 = 0
+    for i in 0..line { off += b.lines[i].len + 1 }
+    off + col
+}
+
+/// (line, col) of a byte offset into the joined text of
+/// `lines`, clamped to the document end.
+priv fn buf_pos_of_offset(lines: Vec<str>, offset: u64) -> (u64, u64) {
+    let off: u64 = offset
+    for i in 0..lines.len() {
+        if off <= lines[i].len { return (i, off) }
+        off -= lines[i].len + 1
+    }
+    let last: u64 = lines.len() - 1
+    (last, lines[last].len)
+}
+
+/// Endpoint map for unwrap case A (see toggle_block_comment).
+priv fn buf_block_map_unwrap_a(
+    off: u64, t_start: u64, t_end: u64,
+    inner_start: u64, inner_end: u64, inner_len: u64, removed: u64,
+    has_sel: bool,
+) -> u64 {
+    // A selection endpoint before the target can only be
+    // sitting on the BOM the target excluded; it lands on
+    // the unwrapped text, not back on the BOM.
+    if off < t_start && has_sel { t_start }
+    else if off <= t_start { off }
+    else if off >= t_end { off - removed }
+    else if off - t_start <= inner_start { t_start }
+    else if off - t_start >= inner_end { t_start + inner_len }
+    else { t_start + (off - t_start) - inner_start }
+}
+
+/// Endpoint map for unwrap case B (see toggle_block_comment).
+priv fn buf_block_map_unwrap_b(
+    off: u64, t_start: u64, t_end: u64, pre_len: u64, post_len: u64,
+) -> u64 {
+    if off <= t_start - pre_len { off }
+    else if off < t_start { t_start - pre_len }
+    else if off <= t_end { off - pre_len }
+    else if off < t_end + post_len { t_end - pre_len }
+    else { off - pre_len - post_len }
+}
+
+/// Endpoint map for wrapping (see toggle_block_comment).
+priv fn buf_block_map_wrap(
+    off: u64, t_start: u64, t_end: u64, pre_len: u64, post_len: u64,
+    has_sel: bool,
+) -> u64 {
+    // A selection endpoint before the target can only be
+    // sitting on the BOM the target excluded; it moves to
+    // the wrapped text so toggling back unwraps (case B).
+    // A caret before the BOM (no selection) stays put.
+    if off < t_start && has_sel { t_start + pre_len }
+    else if off < t_start { off }
+    else if off <= t_end { off + pre_len }
+    else { off + pre_len + post_len }
+}
+
+/// Toggle a block comment around the selection, or around
+/// the caret line's content when nothing is selected
+/// (palette-only in the app; no chord). `open`/`close` are
+/// the token pair from block_comment_tokens in
+/// comment.blood. Result codes: 0 = clean no-op (empty
+/// tokens, an empty/whitespace-only caret line, or a
+/// selection that is only the BOM), 1 = wrapped,
+/// 2 = unwrapped, 3 = refused because the target already
+/// contains the closing token (wrapping would end the
+/// comment early), 4 = refused because an HTML/XML-family
+/// wrap (`open` is `<!--`) would put `--` inside the
+/// comment, which is ill-formed in XML/SVG/XHTML (XML 1.0
+/// section 2.5); the `--` rule applies uniformly to the
+/// whole `<!--` family, HTML and Markdown included, rather
+/// than guessing the file's flavour. No-ops and refusals
+/// record no undo step and do not dirty; a wrap/unwrap
+/// is exactly one undo step and clears redo, like every
+/// other edit.
+///
+/// Semantics, precisely. The target is the literal selected
+/// bytes (a byte-range op, unlike the line ops: a selection
+/// ending at column 0 keeps that newline inside the target,
+/// and a multi-line selection wraps as one block), or the
+/// caret line excluding its newline. A UTF-8 BOM at byte 0
+/// is never included or displaced: the target starts after
+/// it, and a caret before it stays before it. Unwrap is
+/// recognised two ways: (A) the target itself starts with
+/// `open` and ends with `close` — both markers go, plus
+/// one space just inside each marker iff both inner spaces
+/// are present (the form wrapping inserts); (B) the markers
+/// sit immediately outside the target (`open` or
+/// `open + " "` before, `close` or `" " + close` after,
+/// longest match first) — what wrapping this same
+/// selection produced, so toggling back restores the exact
+/// text and selection (one exception: a selection endpoint
+/// that included the BOM lands on the text after the BOM —
+/// the BOM is dropped from the selection by design, while
+/// the text itself is restored exactly). Case B
+/// additionally requires the target to not contain
+/// `close`: a wrapped target never
+/// does (wrapping refuses), so markers around a target
+/// that does contain it belong to some larger comment and
+/// removing them would corrupt it — that case refuses (3)
+/// instead. Unwrapping an existing comment whose content
+/// contains `--` stays allowed (cases A and B); only
+/// wrapping refuses it (4), and a target containing the
+/// closing token itself still refuses as 3. Wrapping
+/// inserts `open + " "` before the target and
+/// `" " + close` after it. Selection endpoints
+/// (direction preserved, reversed stays reversed) and the
+/// caret map onto the same characters: after a wrap the
+/// selection still covers the original text, after an
+/// unwrap it covers the unwrapped text. There is no
+/// string/comment awareness beyond the above: a closing
+/// token inside a string literal still refuses, and
+/// wrapping text that contains `open` is allowed even
+/// where the language does not nest block comments.
+pub fn Buffer.toggle_block_comment(
+    mut b: Buffer, open: str, close: str,
+) -> u64 {
+    if open.is_empty() || close.is_empty() { return 0 }
+    let text: str = buf_join(b.lines)
+    let bom: bool = b.lines[0].starts_with("\u{feff}")
+    let range = buf_range(b)
+    let has_sel: bool = range.is_some()
+    let t_start: u64 = 0
+    let t_end: u64 = 0
+    if range is .Some(r) {
+        t_start = buf_offset_of(b, r.0.0, r.0.1)
+        t_end = buf_offset_of(b, r.1.0, r.1.1)
+    } else {
+        let start_col: u64 = if b.caret_line == 0 && bom { 3 } else { 0 }
+        if buf_line_blank_from(b.lines[b.caret_line], start_col) {
+            return 0
+        }
+        t_start = buf_offset_of(b, b.caret_line, start_col)
+        t_end = buf_offset_of(
+            b, b.caret_line, b.lines[b.caret_line].len)
+    }
+    // The BOM is never part of the target.
+    if bom && t_start < 3 { t_start = 3 }
+    if t_end <= t_start { return 0 }
+    let target: str = text[t_start..t_end].clone()
+    let caret_off: u64 = buf_offset_of(b, b.caret_line, b.caret_col)
+    let anchor_off: u64 = buf_offset_of(b, b.anchor_line, b.anchor_col)
+    let new_text: str = ""
+    let new_caret: u64 = caret_off
+    let new_anchor: u64 = anchor_off
+    let result: u64 = 0
+    if target.len >= open.len + close.len
+        && target.starts_with(open) && target.ends_with(close) {
+        // Unwrap case A: markers are the target's own ends.
+        let inner_start: u64 = open.len
+        let inner_end: u64 = target.len - close.len
+        if inner_end - inner_start >= 2
+            && target.byte(inner_start) == ' '
+            && target.byte(inner_end - 1) == ' ' {
+            inner_start += 1
+            inner_end -= 1
+        }
+        let inner: str = target[inner_start..inner_end].clone()
+        new_text.push(text[0..t_start])
+        new_text.push(inner)
+        new_text.push(text[t_end..text.len])
+        // Endpoint map: before/after the target shifts by
+        // the removed width; inside, markers clamp to the
+        // inner text's ends, the rest shifts left past the
+        // opening marker (and its stripped space).
+        let removed: u64 = target.len - inner.len
+        new_caret = buf_block_map_unwrap_a(
+            caret_off, t_start, t_end, inner_start, inner_end,
+            inner.len, removed, has_sel)
+        new_anchor = buf_block_map_unwrap_a(
+            anchor_off, t_start, t_end, inner_start, inner_end,
+            inner.len, removed, has_sel)
+        result = 2
+    } else {
+        // Unwrap case B: markers immediately outside.
+        let open_sp: str = open.clone()
+        open_sp.push(" ")
+        let close_sp: str = " "
+        close_sp.push(close)
+        let before: str = text[0..t_start].clone()
+        let after: str = text[t_end..text.len].clone()
+        let pre_len: u64 = if before.ends_with(open_sp) {
+            open_sp.len
+        } else if before.ends_with(open) { open.len } else { 0 }
+        let post_len: u64 = if after.starts_with(close_sp) {
+            close_sp.len
+        } else if after.starts_with(close) { close.len } else { 0 }
+        if pre_len > 0 && post_len > 0 && !target.contains(close) {
+            new_text.push(text[0..t_start - pre_len])
+            new_text.push(target)
+            new_text.push(text[t_end + post_len..text.len])
+            new_caret = buf_block_map_unwrap_b(
+                caret_off, t_start, t_end, pre_len, post_len)
+            new_anchor = buf_block_map_unwrap_b(
+                anchor_off, t_start, t_end, pre_len, post_len)
+            result = 2
+        } else if target.contains(close) {
+            return 3
+        } else if open == "<!--" && target.contains("--") {
+            // XML comments cannot contain -- at all; refuse
+            // rather than emit ill-formed XML/SVG/XHTML.
+            return 4
+        } else {
+            // Wrap.
+            let pre: str = open.clone()
+            pre.push(" ")
+            let post: str = " "
+            post.push(close)
+            new_text.push(text[0..t_start])
+            new_text.push(pre)
+            new_text.push(target)
+            new_text.push(post)
+            new_text.push(text[t_end..text.len])
+            new_caret = buf_block_map_wrap(
+                caret_off, t_start, t_end, pre.len, post.len, has_sel)
+            new_anchor = buf_block_map_wrap(
+                anchor_off, t_start, t_end, pre.len, post.len, has_sel)
+            result = 1
+        }
+    }
+    buf_push_undo(mut b)
+    b.lines = buf_split(new_text)
+    let caret = buf_pos_of_offset(b.lines, new_caret)
+    b.caret_line = caret.0
+    b.caret_col = caret.1
+    b.goal_col = caret.1
+    if b.has_anchor {
+        let anchor = buf_pos_of_offset(b.lines, new_anchor)
+        b.anchor_line = anchor.0
+        b.anchor_col = anchor.1
+    }
+    result
+}
+
 /// Duplicate the selected lines (or the caret line) directly below
 /// themselves. Caret and anchor shift down by the block height, so
 /// the selection — or the caret column — lands on the copy, ready
@@ -3127,6 +3366,248 @@ test "buffer: toggle_comment shebang, col-0 end, uncomment widths" {
     crlf.select_all()
     assert crlf.toggle_comment("//")
     assert crlf.text() == "// a\n// b\n"
+}
+
+test "buffer: toggle_block_comment wrap, unwrap, round-trips" {
+    // Selection wrap: selection still covers the original
+    // text; toggling back (markers outside, case B) restores
+    // the exact text and selection.
+    let buf = Buffer.from_text("let x = 1;\n")
+    buf.set_caret(0, 4, false)
+    buf.set_caret(0, 5, true)
+    assert buf.toggle_block_comment("/*", "*/") == 1
+    assert buf.text() == "let /* x */ = 1;\n"
+    assert buf.selected_text() == "x"
+    assert buf.caret().1 == 8
+    assert buf.toggle_block_comment("/*", "*/") == 2
+    assert buf.text() == "let x = 1;\n"
+    assert buf.selected_text() == "x"
+    assert buf.caret().1 == 5
+    // Caret line wrap keeps the line's exact spacing inside
+    // the markers; the caret shifts past the opening marker
+    // and back. One undo step for the wrap.
+    let line = Buffer.from_text("  abc  \ndef\n")
+    line.set_caret(0, 3, false)
+    assert line.toggle_block_comment("/*", "*/") == 1
+    assert line.text() == "/*   abc   */\ndef\n"
+    assert line.caret().1 == 6
+    assert line.undo()
+    assert line.text() == "  abc  \ndef\n" && line.caret().1 == 3
+    assert line.redo()
+    assert line.toggle_block_comment("/*", "*/") == 2
+    assert line.text() == "  abc  \ndef\n" && line.caret().1 == 3
+    // Unwrap case A without inner spaces, caret line and
+    // selection forms; the selection lands on the inner text.
+    let bare = Buffer.from_text("/*abc*/\n")
+    assert bare.toggle_block_comment("/*", "*/") == 2
+    assert bare.text() == "abc\n"
+    let sel = Buffer.from_text("x /*abc*/ y")
+    sel.set_caret(0, 2, false)
+    sel.set_caret(0, 9, true)
+    assert sel.toggle_block_comment("/*", "*/") == 2
+    assert sel.text() == "x abc y"
+    assert sel.selected_text() == "abc"
+    // One inner space only: spaces strip only as a pair.
+    let half = Buffer.from_text("/* abc*/\n")
+    assert half.toggle_block_comment("/*", "*/") == 2
+    assert half.text() == " abc\n"
+    // Unwrap case B without spaces around the markers.
+    let tight = Buffer.from_text("x /*abc*/ y")
+    tight.set_caret(0, 4, false)
+    tight.set_caret(0, 7, true)
+    assert tight.toggle_block_comment("/*", "*/") == 2
+    assert tight.text() == "x abc y"
+    assert tight.selected_text() == "abc"
+    // Multi-line selection wraps as one block and toggles
+    // back exactly.
+    let multi = Buffer.from_text("a\nb\nc\n")
+    multi.set_caret(0, 0, false)
+    multi.set_caret(1, 1, true)
+    assert multi.toggle_block_comment("/*", "*/") == 1
+    assert multi.text() == "/* a\nb */\nc\n"
+    assert multi.selected_text() == "a\nb"
+    assert multi.toggle_block_comment("/*", "*/") == 2
+    assert multi.text() == "a\nb\nc\n"
+    assert multi.selected_text() == "a\nb"
+    // Reversed selection stays reversed across wrap/unwrap.
+    let rev = Buffer.from_text("let x = 1;")
+    rev.set_caret(0, 5, false)
+    rev.set_caret(0, 4, true)
+    assert rev.toggle_block_comment("/*", "*/") == 1
+    assert rev.caret().1 == 7
+    assert rev.selected_text() == "x"
+    assert rev.toggle_block_comment("/*", "*/") == 2
+    assert rev.caret().1 == 4
+    assert rev.text() == "let x = 1;"
+    // A selection ending at column 0 keeps that newline
+    // inside the target (byte-range op, unlike the line
+    // ops) and round-trips.
+    let col0 = Buffer.from_text("abc\ndef\n")
+    col0.set_caret(0, 0, false)
+    col0.set_caret(1, 0, true)
+    assert col0.toggle_block_comment("/*", "*/") == 1
+    assert col0.text() == "/* abc\n */def\n"
+    assert col0.selected_text() == "abc\n"
+    assert col0.toggle_block_comment("/*", "*/") == 2
+    assert col0.text() == "abc\ndef\n"
+    // Other token pairs use the same op.
+    let html = Buffer.from_text("<p>hi</p>\n")
+    assert html.toggle_block_comment("<!--", "-->") == 1
+    assert html.text() == "<!-- <p>hi</p> -->\n"
+    assert html.toggle_block_comment("<!--", "-->") == 2
+    assert html.text() == "<p>hi</p>\n"
+    // Lua: wrap produces the idiomatic --[[ x ]] (close is
+    // ]], not --]]) and toggles back exactly.
+    let lua = Buffer.from_text("print(1)\n")
+    assert lua.toggle_block_comment("--[[", "]]") == 1
+    assert lua.text() == "--[[ print(1) ]]\n"
+    assert lua.toggle_block_comment("--[[", "]]") == 2
+    assert lua.text() == "print(1)\n"
+    // An existing idiomatic Lua comment unwraps by caret
+    // line (case A) and by selection inside it (case B).
+    let lua_a = Buffer.from_text("--[[ x ]]\n")
+    assert lua_a.toggle_block_comment("--[[", "]]") == 2
+    assert lua_a.text() == "x\n"
+    let lua_b = Buffer.from_text("--[[ x ]]\n")
+    lua_b.set_caret(0, 5, false)
+    lua_b.set_caret(0, 6, true)
+    assert lua_b.toggle_block_comment("--[[", "]]") == 2
+    assert lua_b.text() == "x\n"
+    assert lua_b.selected_text() == "x"
+    // A levelled Lua comment is not recognised/unwrapped:
+    // it contains no ]] and does not start with --[[, so
+    // toggling wraps it in a plain long comment — valid
+    // Lua, semantics preserved — and toggling back
+    // restores the levelled form exactly.
+    let lua_lvl = Buffer.from_text("--[==[ x ]==]\n")
+    assert lua_lvl.toggle_block_comment("--[[", "]]") == 1
+    assert lua_lvl.text() == "--[[ --[==[ x ]==] ]]\n"
+    assert lua_lvl.toggle_block_comment("--[[", "]]") == 2
+    assert lua_lvl.text() == "--[==[ x ]==]\n"
+    // Unwrapping an existing HTML comment whose content
+    // contains -- stays allowed, by caret line (case A)
+    // and by selection inside it (case B).
+    let xml_a = Buffer.from_text("<!-- a -- b -->\n")
+    assert xml_a.toggle_block_comment("<!--", "-->") == 2
+    assert xml_a.text() == "a -- b\n"
+    let xml_b = Buffer.from_text("<!-- a -- b -->\n")
+    xml_b.set_caret(0, 5, false)
+    xml_b.set_caret(0, 11, true)
+    assert xml_b.toggle_block_comment("<!--", "-->") == 2
+    assert xml_b.text() == "a -- b\n"
+    assert xml_b.selected_text() == "a -- b"
+    // Single hyphens wrap fine in the HTML family, and --
+    // is no obstacle outside it (CSS /* */ here).
+    let hyph = Buffer.from_text("<p>a - b</p>\n")
+    hyph.select_all()
+    assert hyph.toggle_block_comment("<!--", "-->") == 1
+    assert hyph.text() == "<!-- <p>a - b</p>\n -->"
+    let css = Buffer.from_text("a -- b\n")
+    css.select_all()
+    assert css.toggle_block_comment("/*", "*/") == 1
+    assert css.text() == "/* a -- b\n */"
+}
+
+test "buffer: toggle_block_comment refusal, BOM, no-ops, redo" {
+    // Target already contains the closing token: refuse (3),
+    // text/dirty/undo untouched, selection and caret too.
+    let buf = Buffer.from_text("a */ b\n")
+    buf.set_caret(0, 0, false)
+    buf.set_caret(0, 6, true)
+    assert buf.toggle_block_comment("/*", "*/") == 3
+    assert buf.text() == "a */ b\n"
+    assert !buf.dirty() && !buf.undo()
+    assert buf.selected_text() == "a */ b"
+    // Caret-line form refuses the same way.
+    let line = Buffer.from_text("x */ y\n")
+    assert line.toggle_block_comment("/*", "*/") == 3
+    assert line.text() == "x */ y\n" && !line.dirty()
+    // Markers outside a target that contains the closing
+    // token belong to a larger comment: refuse, never strip.
+    let span = Buffer.from_text("/* a */ b */")
+    span.set_caret(0, 3, false)
+    span.set_caret(0, 9, true)
+    assert span.toggle_block_comment("/*", "*/") == 3
+    assert span.text() == "/* a */ b */" && !span.dirty()
+    // Lua: a target containing ]] refuses (3), untouched.
+    let lua_ref = Buffer.from_text("a ]] b\n")
+    lua_ref.select_all()
+    assert lua_ref.toggle_block_comment("--[[", "]]") == 3
+    assert lua_ref.text() == "a ]] b\n"
+    assert !lua_ref.dirty() && !lua_ref.undo()
+    // HTML/XML family: a wrap target containing -- refuses
+    // (4) — -- is ill-formed inside an XML comment — with
+    // text/dirty/undo/selection untouched. The rule is
+    // uniform across the family (HTML/Markdown included).
+    let xml_ref = Buffer.from_text("<p>a -- b</p>\n")
+    xml_ref.select_all()
+    assert xml_ref.toggle_block_comment("<!--", "-->") == 4
+    assert xml_ref.text() == "<p>a -- b</p>\n"
+    assert !xml_ref.dirty() && !xml_ref.undo()
+    assert xml_ref.selected_text() == "<p>a -- b</p>\n"
+    // A refusal keeps redo alive.
+    let redo = Buffer.from_text("a */ b")
+    redo.set_caret(0, 6, false)
+    redo.insert("!")
+    assert redo.undo()
+    redo.set_caret(0, 0, false)
+    redo.set_caret(0, 6, true)
+    assert redo.toggle_block_comment("/*", "*/") == 3
+    assert redo.redo()
+    assert redo.text() == "a */ b!"
+    // Empty tokens are a clean no-op.
+    let none = Buffer.from_text("abc\n")
+    assert none.toggle_block_comment("", "") == 0
+    assert none.toggle_block_comment("/*", "") == 0
+    assert none.text() == "abc\n" && !none.dirty() && !none.undo()
+    // Empty / whitespace-only caret line: clean no-op. An
+    // explicit whitespace selection still wraps (and
+    // toggles back).
+    let blank = Buffer.from_text("a\n  \nb\n")
+    blank.set_caret(1, 1, false)
+    assert blank.toggle_block_comment("/*", "*/") == 0
+    assert blank.text() == "a\n  \nb\n" && !blank.dirty()
+    blank.set_caret(1, 0, false)
+    blank.set_caret(1, 2, true)
+    assert blank.toggle_block_comment("/*", "*/") == 1
+    assert blank.text() == "a\n/*    */\nb\n"
+    assert blank.toggle_block_comment("/*", "*/") == 2
+    assert blank.text() == "a\n  \nb\n"
+    // BOM stays at byte 0: caret-line wrap/unwrap, caret
+    // before the BOM stays before it, and a selection that
+    // includes the BOM wraps only what follows it and
+    // toggles back.
+    let bom = Buffer.from_text("\u{feff}abc\ndef\n")
+    bom.set_caret(0, 4, false)
+    assert bom.toggle_block_comment("/*", "*/") == 1
+    assert bom.text() == "\u{feff}/* abc */\ndef\n"
+    assert bom.caret().1 == 7
+    assert bom.toggle_block_comment("/*", "*/") == 2
+    assert bom.text() == "\u{feff}abc\ndef\n"
+    assert bom.caret().1 == 4
+    bom.set_caret(0, 0, false)
+    assert bom.toggle_block_comment("/*", "*/") == 1
+    assert bom.text() == "\u{feff}/* abc */\ndef\n"
+    assert bom.caret().1 == 0
+    assert bom.toggle_block_comment("/*", "*/") == 2
+    assert bom.text() == "\u{feff}abc\ndef\n"
+    bom.set_caret(0, 0, false)
+    bom.set_caret(0, 6, true)
+    assert bom.toggle_block_comment("/*", "*/") == 1
+    assert bom.text() == "\u{feff}/* abc */\ndef\n"
+    assert bom.selected_text() == "abc"
+    assert bom.toggle_block_comment("/*", "*/") == 2
+    assert bom.text() == "\u{feff}abc\ndef\n"
+    // Wrapping text that contains the opening token is
+    // allowed (no nesting awareness); a new wrap after an
+    // undo clears redo.
+    let nest = Buffer.from_text("a /* b")
+    nest.select_all()
+    assert nest.toggle_block_comment("/*", "*/") == 1
+    assert nest.text() == "/* a /* b */"
+    assert nest.undo()
+    assert nest.toggle_block_comment("/*", "*/") == 1
+    assert !nest.redo()
 }
 
 test "buffer: duplicate_lines copies caret line and selection, one undo" {

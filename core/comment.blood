@@ -69,7 +69,7 @@ pub fn line_comment_prefix(path: str) -> str {
         "cts", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "cs",
         "java", "go", "swift", "kt", "kts", "scala", "php", "dart",
         "zig", "proto", "scss", "less", "groovy", "gradle", "jsonc",
-        "fs", "fsx", "d", "vala", "odin", "v", "sv", "svh", "sol",
+        "fs", "fsx", "fsi", "d", "vala", "odin", "v", "sv", "svh", "sol",
     ]) {
         "//"
     } else if comment_ext_in(ext, [
@@ -88,6 +88,66 @@ pub fn line_comment_prefix(path: str) -> str {
         "%"
     } else {
         ""
+    }
+}
+
+/// Block-comment (open, close) tokens for `path`, or ("", "")
+/// when the syntax is not known / has no block comment — the
+/// caller must then no-op rather than guess, exactly like
+/// line_comment_prefix. Families:
+/// - `/*` `*/`: the `//` line-comment family (minus the
+///   exceptions below) plus css and sql, which have block
+///   comments but no `//` line comment. Blood is excluded:
+///   the 0.0.23 compiler rejects `/*` outright ("Blood has
+///   no `/*` block comments"). Zig is excluded: it has only
+///   `//` line comments, no block form.
+/// - `<!--` `-->`: html/htm/xml/xhtml/svg and Markdown
+///   (md/markdown), which have no line comment at all.
+///   Wrapping refuses a target containing `--` uniformly
+///   across this family (see Buffer.toggle_block_comment):
+///   `--` is ill-formed inside XML/SVG/XHTML comments, and
+///   Vein refuses rather than guess which flavour a file
+///   is, even where HTML/Markdown would tolerate it.
+/// - `{-` `-}`: Haskell/PureScript/Idris/Elm
+///   (hs/lhs/purs/idr/elm), whose line token is `--`.
+/// - `(*` `*)`: OCaml/F# (ml/mli/fs/fsx/fsi; fsi is the F#
+///   signature extension). fs/fsx/fsi are in the `//` line
+///   family, but their block form is `(* *)`, not `/* */`,
+///   so this family is checked before `/* */`.
+/// - `--[[` `]]`: Lua, whose line token is `--`. The close
+///   token is `]]`, not `--]]` (those dashes would be
+///   comment content), so wrapping produces the idiomatic
+///   `--[[ x ]]`. Levelled forms (`--[==[ x ]==]`) are not
+///   recognised or unwrapped; wrapping one is safe — the
+///   result is a plain long comment containing the levelled
+///   one, semantics preserved.
+/// Everything else — py/sh/yaml/toml/rb and the other `#`
+/// family, json, txt, unknown extensions, and extensionless
+/// names like Dockerfile/Makefile (line token `#`, but no
+/// block comment) — returns ("", "").
+pub fn block_comment_tokens(path: str) -> (str, str) {
+    let ext = ext_of(path)
+    if comment_ext_in(ext, ["ml", "mli", "fs", "fsx", "fsi"]) {
+        ("(*", "*)")
+    } else if comment_ext_in(ext, ["hs", "lhs", "purs", "idr", "elm"]) {
+        ("{-", "-}")
+    } else if ext == "lua" {
+        ("--[[", "]]")
+    } else if comment_ext_in(ext, [
+        "html", "htm", "xml", "xhtml", "svg", "md", "markdown",
+    ]) {
+        ("<!--", "-->")
+    } else if comment_ext_in(ext, [
+        "rs", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts",
+        "cts", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "cs",
+        "java", "go", "swift", "kt", "kts", "scala", "php", "dart",
+        "proto", "scss", "less", "groovy", "gradle", "jsonc",
+        "d", "vala", "odin", "v", "sv", "svh", "sol",
+        "css", "sql",
+    ]) {
+        ("/*", "*/")
+    } else {
+        ("", "")
     }
 }
 
@@ -123,6 +183,8 @@ test "comment: line_comment_prefix by extension and name" {
     assert line_comment_prefix("a.sql") == "--"
     assert line_comment_prefix("a.lua") == "--"
     assert line_comment_prefix("a.hs") == "--"
+    assert line_comment_prefix("a.elm") == "--"
+    assert line_comment_prefix("a.fsi") == "//"
     assert line_comment_prefix("a.lisp") == ";"
     assert line_comment_prefix("a.clj") == ";"
     assert line_comment_prefix("a.ini") == ";"
@@ -146,4 +208,68 @@ test "comment: no line comment means empty token, never a guess" {
     assert line_comment_prefix("a.unknownext") == ""
     assert line_comment_prefix("dockerfilefoo") == ""
     assert line_comment_prefix("") == ""
+}
+
+test "comment: block_comment_tokens families, no guessing" {
+    // /* */ family: // neighbours plus css/sql (no // there).
+    assert block_comment_tokens("a.rs").0 == "/*"
+    assert block_comment_tokens("a.rs").1 == "*/"
+    assert block_comment_tokens("a.tsx").0 == "/*"
+    assert block_comment_tokens("a.proto").0 == "/*"
+    assert block_comment_tokens("a.sol").0 == "/*"
+    assert block_comment_tokens("a.sv").0 == "/*"
+    assert block_comment_tokens("build.gradle").0 == "/*"
+    assert block_comment_tokens("a.scss").0 == "/*"
+    assert block_comment_tokens("a.less").0 == "/*"
+    assert block_comment_tokens("a.jsonc").0 == "/*"
+    assert block_comment_tokens("a.css").0 == "/*"
+    assert block_comment_tokens("a.css").1 == "*/"
+    assert block_comment_tokens("a.sql").0 == "/*"
+    // Blood and Zig are in the // family but have no /* */.
+    assert block_comment_tokens("a.blood").0 == ""
+    assert block_comment_tokens("a.zig").0 == ""
+    // HTML/XML/Markdown: no line comment, block only.
+    assert block_comment_tokens("a.html").0 == "<!--"
+    assert block_comment_tokens("a.html").1 == "-->"
+    assert block_comment_tokens("a.htm").0 == "<!--"
+    assert block_comment_tokens("a.xml").0 == "<!--"
+    assert block_comment_tokens("a.xhtml").0 == "<!--"
+    assert block_comment_tokens("a.svg").0 == "<!--"
+    assert block_comment_tokens("a.md").0 == "<!--"
+    assert block_comment_tokens("a.markdown").1 == "-->"
+    // {- -} and (* *) families; fs/fsx override /* */.
+    assert block_comment_tokens("a.hs").0 == "{-"
+    assert block_comment_tokens("a.hs").1 == "-}"
+    assert block_comment_tokens("a.lhs").0 == "{-"
+    assert block_comment_tokens("a.purs").0 == "{-"
+    assert block_comment_tokens("a.idr").0 == "{-"
+    assert block_comment_tokens("a.elm").0 == "{-"
+    assert block_comment_tokens("a.elm").1 == "-}"
+    assert block_comment_tokens("a.ml").0 == "(*"
+    assert block_comment_tokens("a.mli").1 == "*)"
+    assert block_comment_tokens("a.fs").0 == "(*"
+    assert block_comment_tokens("a.fsx").1 == "*)"
+    assert block_comment_tokens("a.fsi").0 == "(*"
+    assert block_comment_tokens("a.fsi").1 == "*)"
+    // Lua long brackets: the close is ]], not --]].
+    assert block_comment_tokens("a.lua").0 == "--[["
+    assert block_comment_tokens("a.lua").1 == "]]"
+    // No block comment: never a guess, extensionless names
+    // included even though their line token is #.
+    assert block_comment_tokens("a.py").0 == ""
+    assert block_comment_tokens("a.py").1 == ""
+    assert block_comment_tokens("a.sh").0 == ""
+    assert block_comment_tokens("a.yaml").0 == ""
+    assert block_comment_tokens("a.toml").0 == ""
+    assert block_comment_tokens("a.rb").0 == ""
+    assert block_comment_tokens("a.json").0 == ""
+    assert block_comment_tokens("a.txt").0 == ""
+    assert block_comment_tokens("Dockerfile").0 == ""
+    assert block_comment_tokens("Makefile").0 == ""
+    assert block_comment_tokens("a.unknownext").0 == ""
+    assert block_comment_tokens("").0 == ""
+    // Case-insensitive extension, windows separators.
+    assert block_comment_tokens("SRC\\Main.RS").0 == "/*"
+    assert block_comment_tokens("a.HTML").0 == "<!--"
+    assert block_comment_tokens("dir\\a.FS").0 == "(*"
 }

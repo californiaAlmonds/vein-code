@@ -38,8 +38,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 357 tests pass in this tree
-(213 core + 144 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 361 tests pass in this tree
+(216 core + 145 app, headless; unreleased — the downloadable
 v0.3.0-dev binaries are the earlier 317-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -50,7 +50,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, remove empty lines, convert indentation, select line(s), expand/shrink selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 213 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, toggle block comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, remove empty lines, convert indentation, select line(s), expand/shrink selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 216 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -112,8 +112,13 @@ walks the expand stages back to the original caret, and
 refuses unless the buffer is in exactly the state the expand left),
 Remove empty lines (command palette only; empty and
 whitespace-only lines in the selection, or the whole buffer
-when nothing or a single line is selected), and the
-star banner / feedback / manual update
+when nothing or a single line is selected), Toggle block
+comment (command palette only; wraps/unwraps the selection
+or the caret line in the file type's block-comment tokens,
+refusing when the target already contains the closing
+token — or `--` inside an HTML/XML comment, which XML
+forbids — a clean no-op where a type has no block
+comment), and the star banner / feedback / manual update
 check / in-app notifications below are unreleased for the
 next prerelease; they are not in the downloadable
 v0.3.0-dev binaries (the 317-test build).
@@ -129,7 +134,22 @@ v0.3.0-dev binaries (the 317-test build).
   collapses to the target, and no matching bracket is a clean
   no-op; navigation only, never an edit), toggle line comment (Ctrl/Cmd+/, also in the command
   palette; token by file type, shebang line never touched, clean no-op
-  where a file type has no line comment), duplicate line(s)
+  where a file type has no line comment), toggle block comment
+  (command palette only, no keyboard chord, unreleased; the
+  selection, or the caret line when nothing is selected,
+  wrapped/unwrapped in the file type's block-comment tokens
+  — `/* */`, `<!-- -->`, `{- -}`, `(* *)`, Lua `--[[ ]]`
+  (levelled Lua forms like `--[==[ ]==]` are not recognised;
+  wrapping one in a plain long comment is safe) — with the
+  selection kept on the same text, a target already
+  containing the closing token refused with nothing
+  changed, as is a wrap that would put `--` inside an
+  HTML/XML comment (ill-formed XML; refused uniformly for
+  HTML/Markdown too rather than guessing the flavour,
+  while unwrapping an existing `--`-containing comment
+  stays allowed), a blank caret line and file types
+  with no block comment clean no-ops, a BOM pinned at
+  byte 0), duplicate line(s)
   (Ctrl/Cmd+Shift+D, or Shift+Alt/Option+Up/Down to copy
   line(s) up/down), move line(s) (Alt/Option+Up/Down, or
   Ctrl/Cmd+Shift+Up/Down), delete
@@ -242,8 +262,8 @@ v0.3.0-dev binaries (the 317-test build).
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 57 commands are
-  listed on an empty query, reverse-lines, remove-empty-lines,
+  selection through longer result lists (all 58 commands are
+  listed on an empty query, toggle-block-comment, reverse-lines, remove-empty-lines,
   convert-indentation, transform,
   zoom, theme, line-numbers, auto-closing, bulk tab-close,
   reopen-closed-tab, move-tab, save-all-files and expand/shrink-selection commands included). The bulk tab-close commands
@@ -419,10 +439,10 @@ in the repo or the site.
 - **Now (`0.3.0-dev`)** — editor, palette, agent diffs, run + git panels,
   find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
   Move tab left/right, Close all tabs, Save all files, Expand/Shrink selection,
-  Remove empty lines, the
+  Remove empty lines, Toggle block comment, the
   star banner, feedback/bug links, the manual update check
   and in-app notifications are
-  unreleased for the next prerelease (357 tests in this tree;
+  unreleased for the next prerelease (361 tests in this tree;
   downloadable binaries are the 317-test build).
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);
