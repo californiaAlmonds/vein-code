@@ -932,6 +932,114 @@ pub fn Buffer.delete_word_right(mut b: Buffer) -> bool {
     true
 }
 
+/// Characters (not bytes) in the normalized range
+/// (l1, c1)..(l2, c2), counting each newline the range
+/// spans as one character. Columns are char boundaries,
+/// so counting boundary starts never splits a character.
+priv fn buf_char_count_range(
+    b: Buffer, l1: u64, c1: u64, l2: u64, c2: u64,
+) -> u64 {
+    let count: u64 = 0
+    for line in l1..l2 + 1 {
+        let start: u64 = if line == l1 { c1 } else { 0 }
+        let end: u64 = if line == l2 { c2 } else { b.lines[line].len }
+        let i: u64 = start
+        while i < end {
+            if b.lines[line].is_char_boundary(i) { count += 1 }
+            i += 1
+        }
+        if line < l2 { count += 1 }
+    }
+    count
+}
+
+/// Shared body of delete_to_line_start/end. With a
+/// non-empty selection this deletes exactly the selection,
+/// either direction — the same selection behaviour as
+/// delete_word_left/right (and plain Backspace/Delete) —
+/// except that a UTF-8 BOM at byte 0 is never deleted: a
+/// selection starting before it deletes from just after
+/// it, and a selection of the BOM alone is a clean no-op.
+/// Without a selection it deletes only within the caret's
+/// line, from the line start to the caret (`to_start`) or
+/// from the caret to the line end: it never crosses or
+/// deletes a newline (CRLF/CR was normalized to LF at
+/// load, so no line carries a "\r" to delete either), and
+/// the BOM counts as before the line start, so deleting
+/// to the start of line 1 leaves it pinned at byte 0 with
+/// the caret right after it, while a caret before the BOM
+/// deleting to the end removes what follows the BOM and
+/// stays before it. Returns the number of characters
+/// deleted (see buf_char_count_range). Exactly one undo
+/// step when text is deleted, restoring text, caret and
+/// selection; 0 is a clean no-op — caret already at the
+/// line edge (or only the BOM before/after it), an empty
+/// line, or a BOM-only selection — recording no undo
+/// step, not dirtying, and leaving the redo stack and
+/// caret/selection untouched. The goal column resets to
+/// the caret column, like the other deletions, so a
+/// following Up/Down does not jump back to the old column.
+priv fn buf_delete_to_line_edge(mut b: Buffer, to_start: bool) -> u64 {
+    let range = buf_range(b)
+    if range is .Some(r) {
+        let l1: u64 = r.0.0
+        let c1: u64 = r.0.1
+        let l2: u64 = r.1.0
+        let c2: u64 = r.1.1
+        // The BOM is never part of the deletion.
+        if l1 == 0 && c1 < 3 && b.lines[0].starts_with("\u{feff}") {
+            c1 = 3
+        }
+        if l1 == l2 && c1 >= c2 { return 0 }
+        let count: u64 = buf_char_count_range(b, l1, c1, l2, c2)
+        buf_push_undo(mut b)
+        buf_delete_range(mut b, l1, c1, l2, c2)
+        return count
+    }
+    let line: u64 = b.caret_line
+    let col: u64 = b.caret_col
+    let line_start: u64 = buf_line_start_col(b, line)
+    if to_start {
+        if col <= line_start { return 0 }
+        let count: u64 = buf_char_count_range(b, line, line_start, line, col)
+        buf_push_undo(mut b)
+        buf_delete_range(mut b, line, line_start, line, col)
+        count
+    } else {
+        // Start past the BOM when the caret sits before it,
+        // like delete_word_right; the caret itself stays put.
+        let start: u64 = if col < line_start { line_start } else { col }
+        let line_end: u64 = b.lines[line].len
+        if start >= line_end { return 0 }
+        let count: u64 = buf_char_count_range(b, line, start, line, line_end)
+        buf_push_undo(mut b)
+        buf_delete_range(mut b, line, start, line, line_end)
+        b.caret_col = col
+        b.goal_col = col
+        count
+    }
+}
+
+/// Delete to the start of the caret's line (palette-only
+/// in the app; no chord is invented). See
+/// buf_delete_to_line_edge for the precise semantics,
+/// including the selection and BOM behaviour. The caret
+/// lands at the line start (right after a byte-0 BOM).
+/// Returns the characters deleted; 0 is a clean no-op.
+pub fn Buffer.delete_to_line_start(mut b: Buffer) -> u64 {
+    buf_delete_to_line_edge(mut b, true)
+}
+
+/// Delete to the end of the caret's line (palette-only in
+/// the app; no chord is invented). See
+/// buf_delete_to_line_edge for the precise semantics,
+/// including the selection and BOM behaviour. The caret
+/// stays where it was. Returns the characters deleted;
+/// 0 is a clean no-op.
+pub fn Buffer.delete_to_line_end(mut b: Buffer) -> u64 {
+    buf_delete_to_line_edge(mut b, false)
+}
+
 pub fn Buffer.select_all(mut b: Buffer) {
     let last: u64 = b.lines.len() - 1
     b.anchor_line = 0
@@ -3089,6 +3197,220 @@ test "buffer: delete word newline bound, BOM, unicode words" {
     assert u.delete_word_left()
     assert u.text() == " noir"
     assert u.caret().1 == 0
+}
+
+test "buffer: delete to line start/end, caret line only, one undo" {
+    // Mid-line, both directions; the newline itself and the
+    // other lines survive, and the count is characters.
+    let b: Buffer = Buffer.from_text("foo bar\nbaz qux\n")
+    b.set_caret(0, 4, false)
+    assert b.delete_to_line_start() == 4
+    assert b.text() == "bar\nbaz qux\n"
+    assert b.caret().0 == 0 && b.caret().1 == 0
+    assert b.dirty()
+    // One undo step restores text and caret; redo replays it.
+    assert b.undo()
+    assert b.text() == "foo bar\nbaz qux\n"
+    assert b.caret().0 == 0 && b.caret().1 == 4
+    assert b.redo()
+    assert b.text() == "bar\nbaz qux\n"
+    assert b.caret().1 == 0
+    assert b.delete_to_line_end() == 3
+    assert b.text() == "\nbaz qux\n"
+    assert b.caret().0 == 0 && b.caret().1 == 0
+    assert b.undo()
+    assert b.text() == "bar\nbaz qux\n"
+    // CRLF was normalized at load: deleting to the end of a
+    // CRLF line removes no "\r" and keeps the line break.
+    let c: Buffer = Buffer.from_text("one\r\ntwo\r\n")
+    c.set_caret(0, 1, false)
+    assert c.delete_to_line_end() == 2
+    assert c.text() == "o\ntwo\n"
+    assert c.caret().1 == 1
+    c.set_caret(1, 3, false)
+    assert c.delete_to_line_start() == 3
+    assert c.text() == "o\n\n"
+    // Last line without a trailing newline, both directions.
+    let d: Buffer = Buffer.from_text("one\ntwo")
+    d.set_caret(1, 1, false)
+    assert d.delete_to_line_end() == 2
+    assert d.text() == "one\nt"
+    assert d.caret().0 == 1 && d.caret().1 == 1
+    assert d.delete_to_line_start() == 1
+    assert d.text() == "one\n"
+    assert d.caret().0 == 1 && d.caret().1 == 0
+    // The goal column resets to the caret, so Down lands at
+    // the new column instead of jumping back to the old one.
+    let g: Buffer = Buffer.from_text("abcdef\nabcdef\n")
+    g.set_caret(0, 4, false)
+    assert g.delete_to_line_start() == 4
+    g.move_down(false)
+    assert g.caret().0 == 1 && g.caret().1 == 0
+    let h: Buffer = Buffer.from_text("abcdef\nabcdef\n")
+    h.set_caret(0, 2, false)
+    assert h.delete_to_line_end() == 4
+    h.move_down(false)
+    assert h.caret().0 == 1 && h.caret().1 == 2
+    // A stale anchor (anchor == caret) is not a selection:
+    // the delete proceeds from the caret and clears it.
+    let s: Buffer = Buffer.from_text("foo bar")
+    s.set_caret(0, 3, false)
+    s.set_caret(0, 3, true)
+    assert s.selection().is_none()
+    assert s.delete_to_line_end() == 4
+    assert s.text() == "foo"
+    assert s.selection().is_none()
+}
+
+test "buffer: delete to line edges at the edges is a pure no-op" {
+    // Caret at the line start/end, an empty line, and an
+    // empty buffer: 0 deleted, no dirty, no undo step.
+    let b: Buffer = Buffer.from_text("foo\n\nbar")
+    b.set_caret(0, 0, false)
+    assert b.delete_to_line_start() == 0
+    b.set_caret(0, 3, false)
+    assert b.delete_to_line_end() == 0
+    b.set_caret(1, 0, false)
+    assert b.delete_to_line_start() == 0
+    assert b.delete_to_line_end() == 0
+    assert b.text() == "foo\n\nbar"
+    assert !b.dirty()
+    assert !b.undo()
+    let e: Buffer = Buffer.from_text("")
+    assert e.delete_to_line_start() == 0
+    assert e.delete_to_line_end() == 0
+    assert !e.dirty()
+    assert !e.undo()
+    // A no-op preserves an armed redo in both directions;
+    // a real deletion clears it, like every other edit.
+    let r: Buffer = Buffer.from_text("x")
+    r.set_caret(0, 1, false)
+    r.insert("y")
+    assert r.undo()
+    assert r.text() == "x"
+    assert r.delete_to_line_end() == 0
+    assert r.redo()
+    assert r.text() == "xy"
+    assert r.undo()
+    r.set_caret(0, 0, false)
+    assert r.delete_to_line_start() == 0
+    assert r.redo()
+    assert r.text() == "xy"
+    assert r.undo()
+    r.set_caret(0, 1, false)
+    assert r.delete_to_line_start() == 1
+    assert r.text() == ""
+    assert !r.redo()
+}
+
+test "buffer: delete to line start/end BOM pinned, selection exact" {
+    // Deleting to the start of line 1 leaves the BOM at
+    // byte 0 and lands the caret right after it; at that
+    // edge (or before the BOM) it is a clean no-op.
+    let bom: Buffer = Buffer.from_text("\u{feff}foo bar\nbaz")
+    bom.set_caret(0, 7, false)
+    assert bom.delete_to_line_start() == 4
+    assert bom.text() == "\u{feff}bar\nbaz"
+    assert bom.caret().0 == 0 && bom.caret().1 == 3
+    assert bom.delete_to_line_start() == 0
+    bom.set_caret(0, 0, false)
+    assert bom.delete_to_line_start() == 0
+    assert bom.text() == "\u{feff}bar\nbaz"
+    // A caret before the BOM deleting to the end removes
+    // what follows it, never the BOM, and stays put.
+    assert bom.delete_to_line_end() == 3
+    assert bom.text() == "\u{feff}\nbaz"
+    assert bom.caret().0 == 0 && bom.caret().1 == 0
+    // A BOM-only line: both directions are clean no-ops
+    // from either side of the signature.
+    let only: Buffer = Buffer.from_text("\u{feff}")
+    assert only.delete_to_line_start() == 0
+    assert only.delete_to_line_end() == 0
+    only.set_caret(0, 3, false)
+    assert only.delete_to_line_start() == 0
+    assert only.delete_to_line_end() == 0
+    assert only.text() == "\u{feff}"
+    assert !only.dirty()
+    assert !only.undo()
+    // A non-empty selection deletes exactly the selection,
+    // like delete word — here via delete to line start,
+    // with undo restoring text, caret and selection.
+    let s: Buffer = Buffer.from_text("foo bar baz")
+    s.set_caret(0, 4, false)
+    s.set_caret(0, 7, true)
+    assert s.selected_text() == "bar"
+    assert s.delete_to_line_start() == 3
+    assert s.text() == "foo  baz"
+    assert s.caret().1 == 4
+    assert s.selection().is_none()
+    assert s.undo()
+    assert s.text() == "foo bar baz"
+    assert s.selected_text() == "bar"
+    assert s.caret().1 == 7
+    assert s.redo()
+    assert s.text() == "foo  baz"
+    // A reversed multi-line selection deletes exactly it
+    // too, newlines inside it included in the count.
+    let m: Buffer = Buffer.from_text("one\ntwo\nthree")
+    m.set_caret(2, 2, false)
+    m.set_caret(0, 1, true)
+    assert m.delete_to_line_end() == 9
+    assert m.text() == "oree"
+    assert m.caret().0 == 0 && m.caret().1 == 1
+    // A selection including the BOM still never deletes
+    // it: the rest goes, the caret lands after it.
+    let sb: Buffer = Buffer.from_text("\u{feff}foo")
+    sb.select_all()
+    assert sb.delete_to_line_end() == 3
+    assert sb.text() == "\u{feff}"
+    assert sb.caret().0 == 0 && sb.caret().1 == 3
+    assert sb.undo()
+    assert sb.text() == "\u{feff}foo"
+    // A selection of the BOM alone is a pure no-op, with
+    // the selection itself left untouched.
+    let so: Buffer = Buffer.from_text("\u{feff}foo")
+    so.set_caret(0, 0, false)
+    so.set_caret(0, 3, true)
+    assert so.delete_to_line_start() == 0
+    assert so.delete_to_line_end() == 0
+    assert so.text() == "\u{feff}foo"
+    assert so.selected_text() == "\u{feff}"
+    assert !so.dirty()
+    assert !so.undo()
+}
+
+test "buffer: delete to line start/end multibyte, shrink invalidated" {
+    // Counts are characters, not bytes, and no character
+    // is split: café is 4 characters ending at byte 5.
+    let u: Buffer = Buffer.from_text("café noir\n")
+    u.set_caret(0, 5, false)
+    assert u.delete_to_line_start() == 4
+    assert u.text() == " noir\n"
+    assert u.caret().1 == 0
+    assert u.undo()
+    assert u.text() == "café noir\n"
+    assert u.caret().1 == 5
+    assert u.delete_to_line_end() == 5
+    assert u.text() == "café\n"
+    assert u.caret().1 == 5
+    // CJK characters (3 bytes each) count once each.
+    let cjk: Buffer = Buffer.from_text("中文x")
+    cjk.set_caret(0, 6, false)
+    assert cjk.delete_to_line_start() == 2
+    assert cjk.text() == "x"
+    assert cjk.caret().1 == 0
+    // The edit bumps the revision, so a recorded expand no
+    // longer describes the buffer and shrink refuses (the
+    // state-based check, like every other edit).
+    let s: Buffer = Buffer.from_text("foo bar")
+    s.set_caret(0, 1, false)
+    assert s.expand_selection()
+    assert s.selected_text() == "foo"
+    assert s.delete_to_line_end() == 3
+    assert s.text() == " bar"
+    assert !s.shrink_selection()
+    assert s.caret().1 == 0
+    assert s.selection().is_none()
 }
 
 test "buffer: undo redo chain and redo invalidation" {

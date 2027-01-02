@@ -113,8 +113,15 @@ an HTML/XML comment (ill-formed XML, refused uniformly
 across that family; unwrapping an existing
 `--`-containing comment stays allowed), blank caret
 line and no-block-comment types clean no-ops, BOM
-pinned at byte 0; on its feature branch, not yet
-merged), the
+pinned at byte 0), Delete to start of line / Delete
+to end of line (command palette only; from the caret
+to the caret line's edge, never crossing or deleting
+the newline, a non-empty selection deleting exactly
+the selection like delete word, a BOM at byte 0 never
+deleted or displaced, the status line reporting the
+character count, a caret already at the edge a clean
+no-op, one undo step per change; on its feature
+branch, not yet merged), the
 first-open star banner (Star / Dismiss, persisted as
 `star_banner = dismissed` in the settings file, never
 shown again after either), Star on GitHub / Send feedback
@@ -134,7 +141,7 @@ outcomes; info auto-expires, errors persist until
 dismissed, capped and deduped, no OS notification
 permission; Toggle notifications in the palette, persisted
 as `notifications = on|off`, status line unaffected) are
-unreleased for the next prerelease, as is the 361-test
+unreleased for the next prerelease, as is the 366-test
 count below; they are not in the downloadable v0.3.0-dev
 binaries, which are the 317-test build.
 
@@ -156,6 +163,13 @@ What exists:
   word motion/deletion (word = letters/digits/underscore and
   non-ASCII runs, punctuation is its own stop, whitespace
   deletion stops after one newline, a BOM is never deleted),
+  delete to start/end of line (caret line only, the newline
+  never crossed or deleted, a non-empty selection deleting
+  exactly the selection like delete word except that a
+  byte-0 BOM is never deleted, characters deleted returned
+  for the status line, a caret at the edge or a BOM-only
+  selection a clean no-op with redo preserved, goal column
+  reset to the caret, one undo step; unreleased),
   insert line below/above (new line inherits the caret line's
   indentation, caret at its end, selection cleared, BOM stays
   at byte 0),
@@ -288,8 +302,12 @@ What exists:
   but working beside the find/go-to-line/search bars, like
   typing; word motion/deletion keys
   use the same editor guard, and delete-word is also in the
-  command palette behind the stricter bar guard; insert line
-  below/above (Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter) is in the command palette and refuses
+  command palette behind the stricter bar guard; delete to
+  start/end of line is palette-only (no keyboard chord)
+  behind the same guard, with the character count in the
+  status line and a nothing-to-delete status-note no-op;
+  insert line below/above (Ctrl/Cmd+Enter /
+  Ctrl/Cmd+Shift+Enter) is in the command palette and refuses
   behind an overlay/bar/confirm like the other line ops; join
   lines (Ctrl/Cmd+Shift+J, plain Ctrl/Cmd+J still toggles the
   run/git panel) is likewise in the command palette behind the
@@ -386,7 +404,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (58 today — the result limit is the command count,
+  query (60 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -415,7 +433,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **361 tests pass in this tree** (216 core + 145 app, headless;
+- **366 tests pass in this tree** (220 core + 146 app, headless;
   unreleased — downloadable v0.3.0-dev binaries are the
   317-test build).
 - Linux release build produced locally: **2.5 MB** binary,

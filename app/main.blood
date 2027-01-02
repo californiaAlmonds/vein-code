@@ -371,6 +371,8 @@ pub enum Msg {
     OutdentLines
     DeleteWordLeft
     DeleteWordRight
+    DeleteToLineStart
+    DeleteToLineEnd
     InsertLineBelow
     InsertLineAbove
     JoinLines
@@ -1332,6 +1334,52 @@ priv fn apply_delete_word(mut s: State, right: bool) {
     }
 }
 
+/// Delete to the start (`to_start`) or end of the caret
+/// line in the active tab, with shared status notes
+/// reporting how many characters went. Palette-only (no
+/// keyboard chord is invented), so the help overlay has
+/// no row for it. The caller owns the guard policy: the
+/// palette messages refuse behind any
+/// overlay/bar/confirm, exactly like delete word. With a
+/// selection the selection itself is deleted, exactly as
+/// delete word behaves (a byte-0 BOM still survives — see
+/// vein.core.Buffer.delete_to_line_start); the status
+/// note then reports the plain character count rather
+/// than naming a line edge the deletion did not use.
+/// Disarms an armed sensitive-context confirm only when
+/// the text actually changes; a nothing-to-delete no-op
+/// keeps it valid.
+priv fn apply_delete_to_line_edge(mut s: State, to_start: bool) {
+    if !has_tab(s) {
+        s.status = if to_start {
+            "Delete to start of line: no file open"
+        } else {
+            "Delete to end of line: no file open"
+        }
+        return
+    }
+    let had_selection = s.tabs[s.active].buf.selection().is_some()
+    let deleted = if to_start {
+        s.tabs[s.active].buf.delete_to_line_start()
+    } else {
+        s.tabs[s.active].buf.delete_to_line_end()
+    }
+    if deleted > 0 {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        let noun = if deleted == 1 { "character" } else { "characters" }
+        s.status = if had_selection {
+            "Deleted ${deleted} ${noun}"
+        } else if to_start {
+            "Deleted ${deleted} ${noun} to start of line"
+        } else {
+            "Deleted ${deleted} ${noun} to end of line"
+        }
+    } else {
+        s.status = "Nothing to delete here"
+    }
+}
+
 /// Insert a new line below (above = false) or above the caret
 /// line in the active tab, with shared status notes. The
 /// caller owns the guard policy: the global-chord/palette
@@ -1958,6 +2006,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Duplicate line(s)", "Move line(s) up", "Move line(s) down",
         "Delete line(s)", "Indent lines", "Outdent lines",
         "Delete word left", "Delete word right",
+        "Delete to start of line", "Delete to end of line",
         "Insert line below", "Insert line above", "Join lines",
         "Sort lines ascending", "Sort lines descending", "Reverse lines",
         "Remove empty lines",
@@ -1983,7 +2032,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (58 today) in the scrolling window instead of
+        // all (60 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1993,7 +2042,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (58 today) or up to 30 files, so
+/// return every command (60 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -3172,6 +3221,26 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_delete_word(mut s, true)
             }
         }
+        .DeleteToLineStart => {
+            // Palette-only: refuse behind an
+            // overlay/bar/confirm, exactly like delete word.
+            // The palette closes before this message is
+            // handled, so it is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Delete to start of line: close the current panel first (Esc)"
+            } else {
+                apply_delete_to_line_edge(mut s, true)
+            }
+        }
+        .DeleteToLineEnd => {
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Delete to end of line: close the current panel first (Esc)"
+            } else {
+                apply_delete_to_line_edge(mut s, false)
+            }
+        }
         .InsertLineBelow => {
             // Refuse behind an overlay/bar/confirm, exactly like
             // duplicate/delete/indent lines (the global chord
@@ -4208,6 +4277,10 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.DeleteWordLeft)
     } else if name == "Delete word right" {
         cmds.send(.DeleteWordRight)
+    } else if name == "Delete to start of line" {
+        cmds.send(.DeleteToLineStart)
+    } else if name == "Delete to end of line" {
+        cmds.send(.DeleteToLineEnd)
     } else if name == "Insert line below" {
         cmds.send(.InsertLineBelow)
     } else if name == "Insert line above" {
