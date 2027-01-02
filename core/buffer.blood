@@ -206,6 +206,23 @@ pub fn Buffer.from_text(move text: str) -> Buffer {
     Buffer { lines: buf_split(normalized) }
 }
 
+/// Restore a buffer from a closed tab's snapshot (reopen closed
+/// tab): the snapshot text, marked dirty when the tab was closed
+/// with unsaved changes — a discarded dirty tab must reopen
+/// dirty, or the close guard would treat its unsaved text as
+/// saved. The dirty state is a fresh revision past the saved
+/// one, with empty undo/redo: undo history is not part of the
+/// snapshot, and a later edit's undo returns to this restored
+/// state (still dirty), never to a phantom saved state.
+pub fn Buffer.restored(move text: str, dirty: bool) -> Buffer {
+    let b = Buffer.from_text(move text)
+    if dirty {
+        b.revision = b.next_revision
+        b.next_revision += 1
+    }
+    b
+}
+
 /// Full text, lines joined with "\n" (trailing newline preserved).
 pub fn Buffer.text(b: Buffer) -> str { buf_join(b.lines) }
 
@@ -2535,6 +2552,30 @@ test "buffer: dirty tracks saved state through undo" {
     assert b.dirty()
     assert b.undo()
     assert !b.dirty()
+}
+
+test "buffer: restored snapshot keeps dirty state, no undo history" {
+    // Clean snapshot reopens clean; a discarded dirty tab
+    // reopens dirty with its unsaved text (reopen closed tab).
+    let clean = Buffer.restored("saved\n", false)
+    assert clean.text() == "saved\n"
+    assert !clean.dirty()
+    let dirty = Buffer.restored("draft\n", true)
+    assert dirty.text() == "draft\n"
+    assert dirty.dirty()
+    // Undo history is not restored: nothing to undo back to,
+    // and an edit's undo returns to the restored dirty state,
+    // never to a phantom saved state.
+    assert !dirty.undo()
+    dirty.set_caret(0, 5, false)
+    dirty.insert("!")
+    assert dirty.text() == "draft!\n"
+    assert dirty.undo()
+    assert dirty.text() == "draft\n"
+    assert dirty.dirty()
+    // Saving the restored buffer clears dirty as usual.
+    dirty.mark_saved()
+    assert !dirty.dirty()
 }
 
 test "buffer: find_all positions and edge cases" {

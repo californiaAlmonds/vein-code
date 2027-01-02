@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is not in the
   downloadable v0.2.0-dev binaries, the earlier 244-test build;
-  the test count is now 311.)
+  the test count is now 317.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -154,7 +154,7 @@ architecture.md intact.
   This Alt/Option move/copy parity is on `main` but unreleased
   for the next prerelease — it is not in the downloadable
   v0.2.0-dev binaries, which are the earlier 244-test build
-  (the test count is now 311). Ctrl/Cmd+Alt+Up/Down stays a no-op
+  (the test count is now 317). Ctrl/Cmd+Alt+Up/Down stays a no-op
   until multi-cursor exists.
   Delete line(s) landed: Ctrl/Cmd+Shift+K deletes the caret line or
   every line touched by the selection (a selection ending at
@@ -261,9 +261,9 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (43,
+  palette now lists every command on an empty query (44,
   reverse-lines, convert-indentation, transform, zoom, theme, line-numbers,
-  auto-closing and bulk tab-close commands included) instead
+  auto-closing, bulk tab-close and reopen-closed-tab commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
@@ -283,7 +283,12 @@ architecture.md intact.
   line-numbers toggle, auto-closing brackets/quotes and
   bulk tab close (Close other tabs / Close saved tabs in
   the command palette; unsaved tabs are never closed
-  silently) are unreleased
+  silently) and reopen closed tab (Ctrl/Cmd+Shift+T, also
+  in the command palette; last 10 closed tabs snapshotted
+  in memory only, discarded unsaved text restored dirty,
+  bulk closes record in tab order so the rightmost closed
+  tab reopens first, already-open paths switch instead of
+  duplicating, workspace switch clears the stack) are unreleased
   for the next prerelease and are not
   in the downloadable v0.2.0-dev binaries (the 244-test
   build). Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,

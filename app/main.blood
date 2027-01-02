@@ -48,11 +48,59 @@ pub struct Tab {
     bracket_cache: vein.core.BracketCache = vein.core.BracketCache.new()
 }
 
+/// Snapshot of a closed tab for "Reopen closed tab"
+/// (Ctrl/Cmd+Shift+T, VS Code parity). Everything needed to
+/// restore the tab faithfully without re-reading disk: path,
+/// buffer text and dirty state (a discarded dirty tab reopens
+/// dirty with its unsaved text — that is the point), caret and
+/// selection anchor, scroll, the external-change save-guard
+/// baseline/armed state, and the newline style. The bracket
+/// cache is not snapshotted; a reopened tab starts with a fresh
+/// one, like a newly opened file. Undo history is not
+/// snapshotted either (see vein.core.Buffer.restored).
+/// Snapshots hold file contents in memory only — never
+/// persisted — and the stack is capped (CLOSED_TABS_CAP), so
+/// the retained contents are bounded by the cap. The file was
+/// already open, and reopening does not re-read disk, so a
+/// sensitive file gains no new exposure; the original
+/// disk_snapshot baseline is kept, so if the file changed on
+/// disk after the close, the save guard still catches it
+/// instead of treating the stale restored text as current.
+pub struct ClosedTab {
+    path: str
+    text: str
+    dirty: bool
+    caret_line: u64
+    caret_col: u64
+    anchor_line: u64
+    anchor_col: u64
+    has_selection: bool
+    scroll: u64
+    disk_snapshot: str
+    disk_known: bool
+    external_armed: bool
+    armed_snapshot: str
+    armed_known: bool
+    newline_style: vein.core.NewlineStyle
+}
+
+/// Most closed tabs kept for reopening. Oldest entries drop
+/// first once the cap is exceeded, bounding the file contents
+/// the in-memory stack retains.
+pub const CLOSED_TABS_CAP: u64 = 10
+
 pub struct State {
     root: str = "."
     tree: Vec<vein.core.Entry> = []
     tabs: Vec<Tab> = []
     active: u64 = 0
+    // Closed-tab snapshots for "Reopen closed tab", oldest
+    // first (reopening pops the last entry — the most recently
+    // closed). In-memory only, never persisted; capped at
+    // CLOSED_TABS_CAP and cleared on workspace switch, since
+    // the paths/snapshots belong to the old workspace. See
+    // ClosedTab for what a snapshot holds and why.
+    closed_tabs: Vec<ClosedTab> = []
     show_tree: bool = true
     show_bottom: bool = false
     show_agent: bool = false
@@ -236,6 +284,7 @@ pub enum Msg {
     CloseActive
     CloseOtherTabs
     CloseSavedTabs
+    ReopenClosedTab
     ToggleTree
     ToggleBottom
     ToggleAgent
@@ -674,13 +723,144 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// Record one actually-closed tab on the reopen stack,
+/// dropping the oldest entries past CLOSED_TABS_CAP. Called
+/// for every tab that really closes — single close (clean,
+/// confirm-discard, and save-and-close all funnel through
+/// do_close_tab) and each tab a bulk close removes — never
+/// for a tab kept by a guard or a no-op. Bulk closes record
+/// in tab order (left to right), so the rightmost tab a bulk
+/// close removed is the most recently closed and reopens
+/// first, then the next one left, and so on.
+priv fn record_closed_tab(mut s: State, move tab: Tab) {
+    let (caret_line, caret_col) = tab.buf.caret()
+    // The selection's anchor is the end the caret is not on;
+    // restoring anchor-then-caret (extend) reproduces both
+    // the selection and which end the caret sits on.
+    let anchor_line = caret_line
+    let anchor_col = caret_col
+    let has_selection = false
+    match tab.buf.selection() {
+        .Some(range) => {
+            has_selection = true
+            if caret_line == range.0.0 && caret_col == range.0.1 {
+                anchor_line = range.1.0
+                anchor_col = range.1.1
+            } else {
+                anchor_line = range.0.0
+                anchor_col = range.0.1
+            }
+        }
+        .None => {}
+    }
+    s.closed_tabs.push(ClosedTab {
+        path: move tab.path,
+        text: tab.buf.text(),
+        dirty: tab.buf.dirty(),
+        caret_line: caret_line,
+        caret_col: caret_col,
+        anchor_line: anchor_line,
+        anchor_col: anchor_col,
+        has_selection: has_selection,
+        scroll: tab.scroll,
+        disk_snapshot: move tab.disk_snapshot,
+        disk_known: tab.disk_known,
+        external_armed: tab.external_armed,
+        armed_snapshot: move tab.armed_snapshot,
+        armed_known: tab.armed_known,
+        newline_style: tab.newline_style,
+    })
+    while s.closed_tabs.len() > CLOSED_TABS_CAP {
+        s.closed_tabs.drop_front(1)
+    }
+}
+
+/// Reopen the most recently closed tab (palette "Reopen
+/// closed tab", Ctrl/Cmd+Shift+T). Pops the newest snapshot
+/// and restores it as the active tab — text, dirty state,
+/// caret/selection, scroll, save-guard baseline and newline
+/// style, with a fresh bracket cache and no disk re-read (so
+/// a clean snapshot whose file changed on disk since the
+/// close still trips the save guard via its original
+/// baseline). If the path is already open, the entry is
+/// still popped and that tab becomes active instead of
+/// duplicating it: keeping the entry would make every later
+/// reopen switch to the same tab and never reach older
+/// entries. An empty stack is a clean no-op that keeps an
+/// armed sensitive-context confirm valid; an actual reopen
+/// (or switch to a different already-open tab) disarms it,
+/// like a tab switch — switching to the already-active tab
+/// changes no context and keeps it, like open_path. Returns
+/// true when a tab was reopened or switched to, so the
+/// caller can focus the editor.
+priv fn apply_reopen_closed_tab(mut s: State) -> bool {
+    if s.closed_tabs.len() == 0 {
+        s.status = "No closed tab to reopen"
+        return false
+    }
+    let old = std.mem.replace(mut s.closed_tabs, [])
+    let kept: Vec<ClosedTab> = []
+    let popped: Option<ClosedTab> = .None
+    let total: u64 = old.len()
+    let i: u64 = 0
+    for entry in move old {
+        if i + 1 == total {
+            popped = .Some(move entry)
+        } else {
+            kept.push(move entry)
+        }
+        i += 1
+    }
+    s.closed_tabs = move kept
+    match move popped {
+        .None => false
+        .Some(snap) => {
+            let path = snap.path.clone()
+            for j in 0..s.tabs.len() {
+                if s.tabs[j].path == path {
+                    if j != s.active { disarm_agent_context(mut s) }
+                    s.active = j
+                    s.status = "${path} already open"
+                    return true
+                }
+            }
+            disarm_agent_context(mut s)
+            let buf = vein.core.Buffer.restored(move snap.text, snap.dirty)
+            if snap.has_selection {
+                buf.set_caret(snap.anchor_line, snap.anchor_col, false)
+                buf.set_caret(snap.caret_line, snap.caret_col, true)
+            } else {
+                buf.set_caret(snap.caret_line, snap.caret_col, false)
+            }
+            s.tabs.push(Tab {
+                path: move snap.path,
+                buf: move buf,
+                scroll: snap.scroll,
+                disk_snapshot: move snap.disk_snapshot,
+                disk_known: snap.disk_known,
+                external_armed: snap.external_armed,
+                armed_snapshot: move snap.armed_snapshot,
+                armed_known: snap.armed_known,
+                newline_style: snap.newline_style,
+            })
+            s.active = s.tabs.len() - 1
+            s.status = "Reopened ${path}"
+            true
+        }
+    }
+}
+
 priv fn do_close_tab(mut s: State, ix: u64) {
     disarm_agent_context(mut s)
     let old = std.mem.replace(mut s.tabs, [])
     let kept: Vec<Tab> = []
     let i = 0
     for tab in move old {
-        if i != ix { kept.push(move tab) }
+        if i != ix {
+            kept.push(move tab)
+        } else {
+            record_closed_tab(mut s, move tab)
+        }
         i += 1
     }
     s.tabs = move kept
@@ -701,7 +881,10 @@ priv fn do_close_tab(mut s: State, ix: u64) {
 /// and closing every tab leaves the clean empty state. A
 /// no-op (nothing closable) changes nothing and keeps an
 /// armed sensitive-context confirm valid; an actual close
-/// disarms it, exactly like do_close_tab.
+/// disarms it, exactly like do_close_tab. Every tab actually
+/// closed is recorded for reopening in tab order (see
+/// record_closed_tab), so reopening after a bulk close pops
+/// the rightmost closed tab first.
 priv fn apply_close_tabs_bulk(mut s: State, keep_active: bool) {
     let label = if keep_active {
         "Close other tabs"
@@ -748,6 +931,8 @@ priv fn apply_close_tabs_bulk(mut s: State, keep_active: bool) {
                 active_kept = true
             }
             kept.push(move tab)
+        } else {
+            record_closed_tab(mut s, move tab)
         }
         i += 1
     }
@@ -1280,7 +1465,8 @@ priv fn palette_commands_list() -> Vec<str> {
         "Keyboard shortcuts", "Zoom In", "Zoom Out", "Zoom Reset",
         "Toggle theme", "Toggle line numbers",
         "Toggle auto-closing brackets",
-        "Close other tabs", "Close saved tabs", "Quit Vein",
+        "Close other tabs", "Close saved tabs",
+        "Reopen closed tab", "Quit Vein",
     ]
 }
 
@@ -1288,7 +1474,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (43 today) in the scrolling window instead of
+        // all (44 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1298,7 +1484,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (43 today) or up to 30 files, so
+/// return every command (44 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -1845,6 +2031,10 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                     s.run_output = ""
                     // Recall history was for the old workspace.
                     clear_run_history(mut s)
+                    // Closed-tab snapshots hold the old
+                    // workspace's paths and file contents;
+                    // they must not reopen into the new one.
+                    s.closed_tabs = []
                     s.find_open = false
                     s.find_query = ""
                     s.goto_open = false
@@ -2516,6 +2706,20 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 s.status = "Close saved tabs: close the current panel first (Esc)"
             } else {
                 apply_close_tabs_bulk(mut s, false)
+            }
+        }
+        .ReopenClosedTab => {
+            // Refuse behind an overlay/bar/confirm, exactly
+            // like close other/saved tabs (the global chord
+            // can fire from a text field; it still acts from
+            // plain panel fields). The palette path closes
+            // the palette before this message is handled, so
+            // it is not blocked.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Reopen closed tab: close the current panel first (Esc)"
+            } else if apply_reopen_closed_tab(mut s) {
+                cmds.focus(editor_id())
             }
         }
         .SelectLines => {
@@ -3395,6 +3599,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.CloseOtherTabs)
     } else if name == "Close saved tabs" {
         cmds.send(.CloseSavedTabs)
+    } else if name == "Reopen closed tab" {
+        cmds.send(.ReopenClosedTab)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }
@@ -3497,6 +3703,19 @@ priv fn handle_editor_key(
             .Char { ch } => {
                 if ch == 115 { cmds.send(.Save) }
                 else if ch == 119 { cmds.send(.CloseActive) }
+                // Ctrl/Cmd+Shift+T reopens the most recently
+                // closed tab (VS Code). `cmd` is physical Ctrl
+                // off macOS and Command on it; a `ctrl` chord
+                // (Super/Win, or macOS Control) and any
+                // Alt/Option combination are not this chord
+                // and stay no-ops, as does plain Ctrl/Cmd+T
+                // without Shift (it did nothing before and
+                // still does). Like the other Shift+letter
+                // chords here (P/F/J/D/K), the delivered
+                // character is the lowercase base key. The
+                // dispatched message refuses behind
+                // overlays/bars/confirms like the other ops.
+                else if ch == 116 && shift && cmd && !ctrl && !opt { cmds.send(.ReopenClosedTab) }
                 else if ch == 112 && shift { cmds.send(.OpenCommands) }
                 else if ch == 112 { cmds.send(.OpenPalette) }
                 else if ch == 102 && shift { cmds.send(.OpenSearch) }
@@ -4025,6 +4244,11 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
     } else {
         v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
         v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, .CloseActive)
+        // Ctrl/Cmd+Shift+T reopen closed tab, exact mods like
+        // the other chords: plain Ctrl/Cmd+T matches nothing
+        // (it stays a no-op), and Alt/Option combinations
+        // match neither registration.
+        v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, .ReopenClosedTab)
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true }, .OpenPalette)
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, .OpenCommands)
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenFind)
@@ -4667,8 +4891,8 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles, light: bool) {
     v.col("help", ui.Box {
         w: .Fill, h: .Fill, align: .Center, style: th.overlay,
     }) { mut v =>
-        // Gap 2, not 4: 35 mono rows (16pt natural line height
-        // at 13pt) + 36 gaps + header/button/box padding must fit
+        // Gap 2, not 4: 36 mono rows (16pt natural line height
+        // at 13pt) + 37 gaps + header/button/box padding must fit
         // the 800pt default window under the overlay's 64pt top
         // pad (736pt available); gap 4 overflowed it, and the two
         // longest rows below are kept short enough not to wrap
@@ -4685,6 +4909,7 @@ priv fn draw_help(mut v: ui.View<Msg>, th: VeinStyles, light: bool) {
                 "Cmd/Ctrl+Shift+P  command palette",
                 "Cmd/Ctrl+S        save",
                 "Cmd/Ctrl+W        close tab (asks if unsaved)",
+                "Cmd/Ctrl+Shift+T  reopen closed tab",
                 "Cmd/Ctrl+Tab      next tab (Shift: previous)",
                 "Cmd/Ctrl+F        find in file (Enter next, Shift+Enter prev)",
                 "Cmd/Ctrl+Shift+F  find in files (Enter searches, click a hit)",
