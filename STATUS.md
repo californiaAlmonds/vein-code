@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#34 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#35 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -27,7 +27,7 @@ move/copy line(s) (PR #18), join lines (PR #19), sort
 lines (PR #20), the scrolling palette/quick-open window
 (PR #21), run-panel command-history recall (PR #22), select
 line(s) (PR #23), jump to matching bracket (PR #24),
-transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), and reopen closed tab (PR #34) are
+transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), reopen closed tab (PR #34), and the v0.3.0-dev release (PR #35) are
 on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -70,6 +70,18 @@ the rightmost closed tab reopens first, an already-open
 path switches instead of duplicating, and a workspace
 switch clears the stack), and
 the 317-test count are in the downloadable v0.3.0-dev binaries (new since the 244-test v0.2.0-dev build).
+Move tab left/right (Ctrl/Cmd+Shift+PageUp/PageDown, also
+Move tab left / Move tab right in the command palette; the
+active tab swaps with its neighbour and stays active,
+contents, dirty state, caret/selection and undo history
+untouched, clean no-op at either edge or with fewer than
+two tabs, refusing behind an overlay/bar/confirm like the
+other tab ops) and Close all tabs (command palette;
+unsaved tabs are never closed silently — they stay open
+and the status line reports how many were kept) are
+unreleased for the next prerelease, as is the 323-test
+count below; they are not in the downloadable v0.3.0-dev
+binaries, which are the 317-test build.
 
 What exists:
 
@@ -265,7 +277,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (44 today — the result limit is the command count,
+  query (47 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -294,8 +306,9 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **317 tests pass in this tree** (193 core + 124 app, headless;
-  downloadable v0.3.0-dev binaries are this 317-test build).
+- **323 tests pass in this tree** (193 core + 130 app, headless;
+  unreleased — downloadable v0.3.0-dev binaries are the
+  317-test build).
 - Linux release build produced locally: **2.5 MB** binary,
   `--version` reports `0.3.0-dev`.
 - v0.1 polish pass: editor
