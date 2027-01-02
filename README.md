@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 328 tests pass in this tree
-(193 core + 135 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 332 tests pass in this tree
+(196 core + 136 app, headless; unreleased — the downloadable
 v0.3.0-dev binaries are the earlier 317-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 193 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), expand selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 196 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -99,11 +99,15 @@ Move tab left / Move tab right in the command palette; the
 active tab swaps with its neighbour and stays active) and
 Close all tabs (command palette; unsaved tabs are never
 closed silently, so they stay open and the status line
-reports how many were kept), and Save all files (command
+reports how many were kept), Save all files (command
 palette only — no keyboard chord; dirty tabs are saved in
 tab order past failures, clean tabs are not rewritten, and
 the status line reports how many were saved and how many
-were not) are unreleased for the next
+were not), and Expand selection (command palette only —
+Shift+Alt/Option+Right already extends by word; each
+invoke widens the selection one stage: word at the caret,
+then the full content of the line(s) touched, then the
+whole buffer) are unreleased for the next
 prerelease; they are not in the downloadable v0.3.0-dev
 binaries (the 317-test build).
 
@@ -224,10 +228,10 @@ binaries (the 317-test build).
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 48 commands are
+  selection through longer result lists (all 49 commands are
   listed on an empty query, reverse-lines, convert-indentation, transform,
   zoom, theme, line-numbers, auto-closing, bulk tab-close,
-  reopen-closed-tab, move-tab and save-all-files commands included). The bulk tab-close commands
+  reopen-closed-tab, move-tab, save-all-files and expand-selection commands included). The bulk tab-close commands
   (Close other tabs / Close saved tabs / Close all tabs,
   the last unreleased) never
   close an unsaved tab silently — unsaved tabs stay open
@@ -244,6 +248,10 @@ binaries (the 317-test build).
   edge. Save all files (command palette only, unreleased)
   saves every dirty tab in tab order, continuing past a
   tab that refuses or fails; clean tabs are not rewritten.
+  Expand selection (command palette only, unreleased)
+  widens the selection one stage per invoke — word at the
+  caret, line(s) content, whole buffer — and never
+  dirties the buffer or records an undo step.
   Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
@@ -370,8 +378,9 @@ in the repo or the site.
 
 - **Now (`0.3.0-dev`)** — editor, palette, agent diffs, run + git panels,
   find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
-  Move tab left/right, Close all tabs and Save all files are
-  unreleased for the next prerelease (328 tests in this tree;
+  Move tab left/right, Close all tabs, Save all files and
+  Expand selection are unreleased for the next prerelease
+  (332 tests in this tree;
   downloadable binaries are the 317-test build).
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);
