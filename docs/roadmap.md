@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 323, unreleased.)
+  the test count in this tree is now 328, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -259,9 +259,9 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (47,
+  palette now lists every command on an empty query (48,
   reverse-lines, convert-indentation, transform, zoom, theme, line-numbers,
-  auto-closing, bulk tab-close, reopen-closed-tab and move-tab commands included) instead
+  auto-closing, bulk tab-close, reopen-closed-tab, move-tab and save-all-files commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
@@ -291,12 +291,18 @@ architecture.md intact.
   in the command palette; the active tab swaps with its
   neighbour and stays active, contents/dirty state/caret/
   selection/undo untouched, clean no-op at either edge,
-  refusing behind an overlay/bar/confirm) and Close all tabs
+  refusing behind an overlay/bar/confirm), Close all tabs
   (command palette; unsaved tabs are never closed silently,
   so they stay open and the status line reports how many
-  were kept) are unreleased for the next prerelease and are
+  were kept), and Save all files (command palette only — no
+  keyboard chord; dirty tabs saved in tab order past
+  failures through the external-change guard, clean tabs
+  not rewritten, status reports saved/not-saved counts with
+  the first failure, second run overwrites the armed
+  external states, refusing behind an overlay/bar/confirm)
+  are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
-  build); the test count in this tree is now 323.
+  build); the test count in this tree is now 328.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
