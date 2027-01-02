@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 352, unreleased.)
+  the test count in this tree is now 357, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -210,7 +210,22 @@ architecture.md intact.
   line never moved, BOM pinned at byte 0, palindromic block a
   clean no-op, caret/selection keeping their rows with
   columns clamped, one undo step, refusing behind an
-  overlay/bar/confirm like the other line ops. Convert indentation landed:
+  overlay/bar/confirm like the other line ops. Remove empty
+  lines added on a feature branch (unreleased, not yet on
+  `main`): command-palette-only (no keyboard chord) over the
+  selected lines (a column-0 selection end excluded), or the
+  whole buffer when nothing or a single line is selected —
+  empty and whitespace-only (spaces/tabs) lines removed,
+  non-empty lines exact, trailing-newline final empty line
+  never a removal candidate so the trailing newline is
+  preserved, a BOM-plus-whitespace first line removed with
+  the BOM reattached to the first surviving line at byte 0,
+  all-empty scope collapsing to one empty line (a lone BOM
+  when a BOM was present), caret/selection following
+  surviving lines with columns clamped, nothing to remove a
+  clean no-op, status line reporting the removed count, one
+  undo step, refusing behind an overlay/bar/confirm like the
+  other line ops. Convert indentation landed:
   command-palette-only to spaces/tabs (no keyboard chord,
   like VS Code) over the whole buffer — only each line's
   leading whitespace run converts (to spaces, each tab
@@ -259,8 +274,8 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (56,
-  reverse-lines, convert-indentation, transform, zoom, theme, line-numbers,
+  palette now lists every command on an empty query (57,
+  reverse-lines, remove-empty-lines, convert-indentation, transform, zoom, theme, line-numbers,
   auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand/shrink-selection commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
@@ -322,7 +337,11 @@ architecture.md intact.
   unless the buffer is back in exactly the state the expand
   left, so a recorded step is never restored stale; never
   dirties, records no undo step, leaves redo alone,
-  refusing behind an overlay/bar/confirm)
+  refusing behind an overlay/bar/confirm),
+  and Remove empty lines (command palette only; empty and
+  whitespace-only lines in the selection, or the whole
+  buffer when nothing or a single line is selected;
+  feature branch, not yet merged)
   are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
   build). Expand/Shrink selection (palette-only staged
@@ -340,7 +359,7 @@ architecture.md intact.
   (dismissible banner stack, info auto-expires, errors
   persist until dismissed, Toggle notifications persisted
   as `notifications = on|off`) are likewise unreleased;
-  the test count in this tree is now 352.
+  the test count in this tree is now 357.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
