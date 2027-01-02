@@ -2155,6 +2155,99 @@ pub fn Buffer.transform_case(mut b: Buffer, mode: CaseTransform) -> bool {
     true
 }
 
+/// Expand the selection one stage: word at the caret, then
+/// the full content of the line(s) touched, then the whole
+/// buffer. With no selection the first stage is the word at
+/// the caret under the same definition transform_case uses
+/// (buf_word_at_caret: an internal apostrophe joins, so
+/// "don't" is one word; non-ASCII counts as a word
+/// character); with no word at the caret (whitespace,
+/// punctuation, a blank line) it goes straight to the caret
+/// line's content, or to the whole buffer when that line is
+/// empty and so has no selectable content to represent. With
+/// a selection that does not yet cover the full content of
+/// every line it touches — a selection ending at column 0
+/// does not touch that final line, like the other line ops —
+/// it expands to that content, trailing newline not
+/// included. A selection already covering its lines' content
+/// (including the select_lines form, which also carries the
+/// trailing newline) expands to the whole buffer instead of
+/// shrinking back to line content. A UTF-8 BOM at byte 0 is
+/// never included in any stage; a pre-existing selection
+/// that includes it and already runs to the buffer end
+/// (select_all) counts as the whole buffer and is a clean
+/// no-op, not a shrink. The anchor lands at the stage start
+/// and the caret at its end, so a reversed selection
+/// normalizes. This is not an edit: it records no undo step,
+/// does not dirty the buffer, and leaves the redo stack
+/// alone. Returns false — leaving caret and selection
+/// untouched — when nothing can expand: the whole buffer is
+/// already selected, or the buffer is empty/BOM-only.
+pub fn Buffer.expand_selection(mut b: Buffer) -> bool {
+    let last_line: u64 = b.lines.len() - 1
+    let whole_start_col: u64 = buf_line_start_col(b, 0)
+    let whole_end_col: u64 = b.lines[last_line].len
+    let target_first: u64 = 0
+    let target_first_col: u64 = whole_start_col
+    let target_last: u64 = last_line
+    let target_last_col: u64 = whole_end_col
+    let range = buf_range(b)
+    if range is .Some(r) {
+        let already_whole: bool = r.0.0 == 0 && r.0.1 <= whole_start_col
+            && r.1.0 == last_line && r.1.1 == whole_end_col
+        if already_whole { return false }
+        let (first, touched_last) = buf_line_range(b)
+        let line_first_col: u64 = buf_line_start_col(b, first)
+        let line_last_col: u64 = b.lines[touched_last].len
+        // The line-content stage applies unless the selection
+        // already covers the touched lines' content — exactly,
+        // or plus the trailing newline in the select_lines
+        // form — in which case it goes to the whole buffer
+        // target set above rather than shrinking. A partial
+        // selection whose column-0 end carries a trailing
+        // newline still lands on line content first.
+        let covers_lines: bool = r.0.1 <= line_first_col
+            && (r.1.0 > touched_last
+                || (r.1.0 == touched_last && r.1.1 >= line_last_col))
+        if !covers_lines {
+            target_first = first
+            target_first_col = line_first_col
+            target_last = touched_last
+            target_last_col = line_last_col
+        }
+    } else {
+        let word = buf_word_at_caret(b)
+        if word is .Some(w) {
+            target_first = w.0
+            target_first_col = w.1
+            target_last = w.0
+            target_last_col = w.2
+        } else {
+            let line: u64 = b.caret_line
+            let line_first_col: u64 = buf_line_start_col(b, line)
+            if line_first_col < b.lines[line].len {
+                target_first = line
+                target_first_col = line_first_col
+                target_last = line
+                target_last_col = b.lines[line].len
+            }
+            // An empty caret line falls through to the whole
+            // buffer target set above.
+        }
+    }
+    if target_first == target_last
+        && target_first_col >= target_last_col {
+        return false
+    }
+    b.anchor_line = target_first
+    b.anchor_col = target_first_col
+    b.has_anchor = true
+    b.caret_line = target_last
+    b.caret_col = target_last_col
+    b.goal_col = target_last_col
+    true
+}
+
 /// Byte column of the first non-space/tab byte (line.len when blank).
 priv fn buf_indent_of(line: str) -> u64 {
     let i: u64 = 0
@@ -4399,6 +4492,119 @@ test "buffer: select_lines BOM, final line and empty buffers" {
     assert uni.select_lines()
     assert uni.selected_text() == "éé\n"
     assert uni.caret().0 == 1 && uni.caret().1 == 0
+}
+
+test "buffer: expand_selection word, line, whole buffer stages" {
+    let b: Buffer = Buffer.from_text("hello brave world\nsecond line\nthird")
+    b.set_caret(0, 7, false)
+    assert b.expand_selection()
+    assert b.selected_text() == "brave"
+    assert b.caret().0 == 0 && b.caret().1 == 11
+    assert b.expand_selection()
+    assert b.selected_text() == "hello brave world"
+    assert b.expand_selection()
+    assert b.selected_text() == "hello brave world\nsecond line\nthird"
+    // Whole buffer already: clean no-op, selection untouched.
+    assert !b.expand_selection()
+    assert b.selected_text() == "hello brave world\nsecond line\nthird"
+    assert !b.dirty()
+    assert !b.undo()
+    // The transform-case word definition: an internal
+    // apostrophe joins, non-ASCII counts as a word character.
+    let c: Buffer = Buffer.from_text("don't stop\nnext")
+    c.set_caret(0, 2, false)
+    assert c.expand_selection()
+    assert c.selected_text() == "don't"
+    let d: Buffer = Buffer.from_text("ÉLAN vital\nx")
+    d.set_caret(0, 0, false)
+    assert d.expand_selection()
+    assert d.selected_text() == "ÉLAN"
+    // No word at the caret goes straight to line content.
+    let e: Buffer = Buffer.from_text("a  b\nc")
+    e.set_caret(0, 2, false)
+    assert e.expand_selection()
+    assert e.selected_text() == "a  b"
+    let f: Buffer = Buffer.from_text("a + b\nc")
+    f.set_caret(0, 2, false)
+    assert f.expand_selection()
+    assert f.selected_text() == "a + b"
+    // An empty caret line has no line content to represent,
+    // so it expands to the whole buffer.
+    let g: Buffer = Buffer.from_text("one\n\nthree")
+    g.set_caret(1, 0, false)
+    assert g.expand_selection()
+    assert g.selected_text() == "one\n\nthree"
+    assert !g.expand_selection()
+}
+
+test "buffer: expand_selection partial, column-0 and reversed selections" {
+    // A partial multi-line selection expands to the full
+    // content of the lines it touches, newline not included.
+    let b: Buffer = Buffer.from_text("one\ntwo\nthree")
+    b.set_caret(0, 1, false)
+    b.set_caret(1, 2, true)
+    assert b.expand_selection()
+    assert b.selected_text() == "one\ntwo"
+    assert b.expand_selection()
+    assert b.selected_text() == "one\ntwo\nthree"
+    // A selection ending at column 0 does not touch that
+    // final line: it lands on the first line's content.
+    let c: Buffer = Buffer.from_text("one\ntwo\nthree")
+    c.set_caret(0, 1, false)
+    c.set_caret(1, 0, true)
+    assert c.expand_selection()
+    assert c.selected_text() == "one"
+    // The select_lines form (line content plus its trailing
+    // newline) expands to the whole buffer, never shrinks.
+    let d: Buffer = Buffer.from_text("one\ntwo\nthree")
+    d.set_caret(0, 1, false)
+    assert d.select_lines()
+    assert d.selected_text() == "one\n"
+    assert d.expand_selection()
+    assert d.selected_text() == "one\ntwo\nthree"
+    // A reversed selection normalizes anchor-first.
+    let e: Buffer = Buffer.from_text("hello world\nnext")
+    e.set_caret(0, 11, false)
+    e.set_caret(0, 6, true)
+    assert e.expand_selection()
+    assert e.selected_text() == "hello world"
+    assert e.caret().0 == 0 && e.caret().1 == 11
+    assert !e.dirty()
+    assert !e.undo()
+}
+
+test "buffer: expand_selection BOM, single-line and empty buffers" {
+    // A BOM at byte 0 is never included in any stage.
+    let b: Buffer = Buffer.from_text("\u{feff}hello world\nnext")
+    b.set_caret(0, 4, false)
+    assert b.expand_selection()
+    assert b.selected_text() == "hello"
+    assert b.expand_selection()
+    assert b.selected_text() == "hello world"
+    assert b.expand_selection()
+    assert b.selected_text() == "hello world\nnext"
+    assert !b.expand_selection()
+    // select_all includes the BOM; that already counts as
+    // the whole buffer, so expanding is a no-op, not a shrink.
+    let c: Buffer = Buffer.from_text("\u{feff}hello\nnext")
+    c.select_all()
+    assert !c.expand_selection()
+    assert c.selected_text() == "\u{feff}hello\nnext"
+    // Single-line buffer: word, then the line is the buffer.
+    let d: Buffer = Buffer.from_text("hello world")
+    d.set_caret(0, 1, false)
+    assert d.expand_selection()
+    assert d.selected_text() == "hello"
+    assert d.expand_selection()
+    assert d.selected_text() == "hello world"
+    assert !d.expand_selection()
+    // Empty and BOM-only buffers have nothing to expand.
+    let e: Buffer = Buffer.from_text("")
+    assert !e.expand_selection()
+    assert e.selection().is_none()
+    let f: Buffer = Buffer.from_text("\u{feff}")
+    assert !f.expand_selection()
+    assert f.selection().is_none()
 }
 
 test "buffer: transform_case selection upper/lower/title, one undo" {
