@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 357, unreleased.)
+  the test count in this tree is now 361, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -142,6 +142,30 @@ architecture.md intact.
   indent, blank lines and a shebang first line skipped, one
   undo step, caret/selection shifted with the edit, and a
   clean no-op where a file type has no line comment.
+  Toggle block comment added on a feature branch
+  (unreleased, not yet on `main`): command-palette-only
+  (no keyboard chord) wrap/unwrap of the selection, or
+  the caret line when nothing is selected, in the file
+  type's block-comment tokens (`/* */`, `<!-- -->`,
+  `{- -}`, `(* *)`, Lua `--[[ ]]` — levelled
+  `--[==[ ]==]` forms are not recognised or unwrapped,
+  though wrapping one in a plain long comment is safe;
+  Blood and Zig have no block comment and are clean
+  no-ops, as is any type without one), markers recognised
+  inside or immediately outside the target so toggling
+  back restores the exact text and selection (except that
+  a selection endpoint which included a BOM lands on the
+  text after the BOM — the BOM is dropped from the
+  selection by design, the text restored exactly), a
+  target already containing the closing token refused
+  with nothing changed, as is a wrap that would put `--`
+  inside an HTML/XML comment (ill-formed XML; refused
+  uniformly for HTML/Markdown too rather than guessing
+  the flavour, while unwrapping an existing
+  `--`-containing comment stays allowed), a blank
+  caret line a clean no-op, a BOM pinned at byte 0, one
+  undo step, refusing behind an overlay/bar/confirm like
+  the other ops.
   Duplicate/move lines landed: Ctrl/Cmd+Shift+D copies the
   selected lines below with the selection landing on the copy;
   Ctrl/Cmd+Shift+Up/Down swaps the block with the neighbouring
@@ -211,8 +235,7 @@ architecture.md intact.
   clean no-op, caret/selection keeping their rows with
   columns clamped, one undo step, refusing behind an
   overlay/bar/confirm like the other line ops. Remove empty
-  lines added on a feature branch (unreleased, not yet on
-  `main`): command-palette-only (no keyboard chord) over the
+  lines landed (merged, unreleased): command-palette-only (no keyboard chord) over the
   selected lines (a column-0 selection end excluded), or the
   whole buffer when nothing or a single line is selected —
   empty and whitespace-only (spaces/tabs) lines removed,
@@ -274,8 +297,8 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (57,
-  reverse-lines, remove-empty-lines, convert-indentation, transform, zoom, theme, line-numbers,
+  palette now lists every command on an empty query (58,
+  toggle-block-comment, reverse-lines, remove-empty-lines, convert-indentation, transform, zoom, theme, line-numbers,
   auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand/shrink-selection commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
@@ -338,9 +361,14 @@ architecture.md intact.
   left, so a recorded step is never restored stale; never
   dirties, records no undo step, leaves redo alone,
   refusing behind an overlay/bar/confirm),
-  and Remove empty lines (command palette only; empty and
+  Remove empty lines (command palette only; empty and
   whitespace-only lines in the selection, or the whole
   buffer when nothing or a single line is selected;
+  merged, unreleased), and Toggle block comment (command
+  palette only; wraps/unwraps the selection or caret line
+  in the file type's block-comment tokens, refusing when
+  the target already contains the closing token or `--`
+  would land inside an HTML/XML comment;
   feature branch, not yet merged)
   are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
@@ -359,7 +387,7 @@ architecture.md intact.
   (dismissible banner stack, info auto-expires, errors
   persist until dismissed, Toggle notifications persisted
   as `notifications = on|off`) are likewise unreleased;
-  the test count in this tree is now 357.
+  the test count in this tree is now 361.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
