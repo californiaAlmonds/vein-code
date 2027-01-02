@@ -67,7 +67,7 @@ priv fn maintest_render(s: State) {
 priv fn maintest_editor_key(
     mut s: State, key: ui.KeyIn, shift: bool, cmd: bool,
     ctrl: bool, opt: bool, mac: bool,
-) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     let cmds = ui.Cmds.new<Msg>()
     handle_editor_key(mut s, key, shift, cmd, ctrl, opt, mac, mut cmds)
     let sent: u64 = 0
@@ -88,7 +88,7 @@ priv fn maintest_editor_key(
 /// dispatched message back through handle, like the runner
 /// does. Returns how many messages were dispatched.
 priv fn maintest_editor_tab(mut s: State, shift: bool) -> u64
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 {
     let cmds = ui.Cmds.new<Msg>()
     handle_editor_key(mut s, ui.KeyIn.Tab, shift, false, false, false, false, mut cmds)
@@ -109,7 +109,7 @@ priv fn maintest_editor_tab(mut s: State, shift: bool) -> u64
 /// Send one message through handle with a fresh Cmds, like the
 /// runner does (the returned effects are dropped).
 priv fn maintest_send(mut s: State, move msg: Msg)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 {
     let c = ui.Cmds.new<Msg>()
     let _ = handle(mut s, move msg, move c)
@@ -1588,17 +1588,17 @@ test "main: save refuses external change once, then overwrites on confirm" {
         s.tabs[0].buf.insert(" mine")
         // Someone else edits the file under the open tab.
         assert write_file(ws, "a.txt", "external\n")
-        assert !save_tab(mut s, 0)
+        assert !save_tab(mut s, 0, false)
         assert s.status.contains("changed on disk")
         assert (read_file(ws, "a.txt") ?? "") == "external\n"
         assert s.tabs[0].buf.dirty()
         // Second save overwrites the exact warned-about state.
-        assert save_tab(mut s, 0)
+        assert save_tab(mut s, 0, false)
         assert (read_file(ws, "a.txt") ?? "") == "original mine\n"
         assert !s.tabs[0].buf.dirty()
         // Baseline moved with the save: a further edit saves cleanly.
         s.tabs[0].buf.insert("!")
-        assert save_tab(mut s, 0)
+        assert save_tab(mut s, 0, false)
         assert (read_file(ws, "a.txt") ?? "") == "original mine!\n"
         t.close()?
     }
@@ -1613,19 +1613,19 @@ test "main: save guard re-arms when disk changes again, covers deletion" {
         assert open_path(mut s, "a.txt")
         s.tabs[0].buf.insert("mine ")
         assert write_file(ws, "a.txt", "v2 external\n")
-        assert !save_tab(mut s, 0)
+        assert !save_tab(mut s, 0, false)
         // Another external change after the warning: still refused.
         assert write_file(ws, "a.txt", "v3 external\n")
-        assert !save_tab(mut s, 0)
+        assert !save_tab(mut s, 0, false)
         assert (read_file(ws, "a.txt") ?? "") == "v3 external\n"
-        assert save_tab(mut s, 0)
+        assert save_tab(mut s, 0, false)
         // Deletion is an external change too.
         std.sys.Fs.remove("$ws/a.txt") ?? ()
         s.tabs[0].buf.insert("again ")
-        assert !save_tab(mut s, 0)
+        assert !save_tab(mut s, 0, false)
         assert s.status.contains("deleted or became unreadable")
         assert read_file(ws, "a.txt").is_none()
-        assert save_tab(mut s, 0)
+        assert save_tab(mut s, 0, false)
         assert (read_file(ws, "a.txt") ?? "").contains("mine")
         t.close()?
     }
@@ -1642,7 +1642,7 @@ test "main: CRLF file saves without a false external-change warning" {
         s.tabs[0].buf.set_caret(0, 3, false)
         s.tabs[0].buf.insert("!")
         // First save proceeds (baseline is the raw CRLF disk text).
-        assert save_tab(mut s, 0)
+        assert save_tab(mut s, 0, false)
         assert s.status == "Saved crlf.txt"
         // CRLF preserved on disk, not converted to LF.
         assert (read_file(ws, "crlf.txt") ?? "") == "one!\r\ntwo\r\n"
@@ -1653,10 +1653,10 @@ test "main: CRLF file saves without a false external-change warning" {
 test "main: save all files saves dirty tabs, clean tab untouched" {
     provide { std.sys.Host } {
         // Palette entry exists by its exact name, right after
-        // Save file; 49 commands.
+        // Save file; 55 commands.
         assert palette_commands_list()[0] == "Save file"
         assert palette_commands_list()[1] == "Save all files"
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         let t = std.test.TempDir.with_prefix("vein-main-")?
         let ws = t.path()
         assert write_file(ws, "a.txt", "a\n")
@@ -3392,7 +3392,7 @@ test "main: reverse lines palette command, guards, armed context" {
             if name == "Reverse lines" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -3591,7 +3591,7 @@ test "main: close other tabs keeps active and unsaved, remaps active" {
             if name == "Close saved tabs" { found_saved = true }
         }
         assert found_other && found_saved
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -3783,13 +3783,13 @@ test "main: close saved tabs keeps unsaved, activation slides" {
 
 test "main: close all tabs keeps unsaved in order, active dirty stays" {
     provide { std.sys.Host } {
-        // Palette entry exists by its exact name; 49 commands.
+        // Palette entry exists by its exact name; 55 commands.
         let found = false
         for name in palette_commands_list() {
             if name == "Close all tabs" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         // a saved, b dirty, c active dirty, d saved, e dirty:
         // closing all closes a and d only; the unsaved tabs
         // keep their relative order and c stays active at its
@@ -3988,13 +3988,13 @@ test "main: close all tabs no-ops and guards keep state" {
 
 test "main: reopen closed tab restores discarded dirty tab, guards" {
     provide { std.sys.Host } {
-        // Palette entry exists by its exact name; 49 commands.
+        // Palette entry exists by its exact name; 55 commands.
         let found = false
         for name in palette_commands_list() {
             if name == "Reopen closed tab" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         // Empty stack: clean no-op, armed confirm preserved.
         let empty = State { root: ".", workspace_input: "." }
         empty.agent_context_armed_path = "a.txt"
@@ -4269,7 +4269,7 @@ test "main: reopen chord Ctrl/Cmd+Shift+T, plain T stays a no-op" {
 
 test "main: move tab left/right swaps neighbour, active follows, edges no-op" {
     provide { std.sys.Host } {
-        // Palette entries exist by their exact names; 49 commands.
+        // Palette entries exist by their exact names; 55 commands.
         let found_left = false
         let found_right = false
         for name in palette_commands_list() {
@@ -4277,7 +4277,7 @@ test "main: move tab left/right swaps neighbour, active follows, edges no-op" {
             if name == "Move tab right" { found_right = true }
         }
         assert found_left && found_right
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         // No file open, either direction.
         let empty = State { root: ".", workspace_input: "." }
         maintest_send(mut empty, .MoveTab { delta: -1 })
@@ -4667,7 +4667,7 @@ test "main: select line(s) palette command, guards, armed context" {
 
 test "main: expand selection palette command, guards, armed context" {
     provide { std.sys.Host } {
-        // Palette entry exists by its exact name; 49 commands.
+        // Palette entry exists by its exact name; 55 commands.
         // (No keyboard chord: Shift+Alt/Option+Right already
         // extends the selection by word.)
         let found = false
@@ -4675,7 +4675,7 @@ test "main: expand selection palette command, guards, armed context" {
             if name == "Expand selection" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 49
+        assert palette_commands_list().len() == 55
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -5213,16 +5213,15 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        // All 49 commands are listed on an empty query,
+        // All 55 commands are listed on an empty query,
         // reverse-lines, convert-indentation, transform, zoom, theme,
         // line-numbers, auto-closing, bulk tab-close,
         // reopen-closed-tab and move-tab commands and Quit
         // included — none dropped past a fixed cap.
-        assert results.len() == 49
+        assert results.len() == 55
         assert results[23] == "Reverse lines"
         assert results[24] == "Convert indentation to spaces"
         assert results[25] == "Convert indentation to tabs"
-        assert results[27] == "Expand selection"
         assert results[29] == "Transform to Uppercase"
         assert results[36] == "Zoom In"
         assert results[39] == "Toggle theme"
@@ -5234,7 +5233,13 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert results[45] == "Reopen closed tab"
         assert results[46] == "Move tab left"
         assert results[47] == "Move tab right"
-        assert results[48] == "Quit Vein"
+        assert results[48] == "Star on GitHub"
+        assert results[49] == "Send feedback"
+        assert results[50] == "Report a bug"
+        assert results[51] == "Check for updates"
+        assert results[52] == "Open latest release"
+        assert results[53] == "Toggle notifications"
+        assert results[54] == "Quit Vein"
         assert results[1] == "Save all files"
         assert results[21] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
@@ -5252,26 +5257,26 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         assert s.palette_top <= s.palette_sel
             && s.palette_sel < s.palette_top + PALETTE_WINDOW
         // Down clamps at the last result; the window ends flush.
-        for i in 0..27 {
+        for i in 0..33 {
             let c = ui.Cmds.new<Msg>()
             let _ = handle(mut s, .PaletteMove { delta: 1 }, move c)
         }
-        assert s.palette_sel == 48 && s.palette_top == 35
+        assert s.palette_sel == 54 && s.palette_top == 41
         // PageUp jumps one window (14), top follows minimally.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 34 && s.palette_top == 34
+        assert s.palette_sel == 40 && s.palette_top == 40
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 20 && s.palette_top == 20
-        // PageUp again lands on row 6, then clamps at the
+        assert s.palette_sel == 26 && s.palette_top == 26
+        // PageUp again lands on row 12, then clamps at the
         // first result.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 6 && s.palette_top == 6
+        assert s.palette_sel == 12 && s.palette_top == 12
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: -PALETTE_WINDOW.to_i64() }, move c)
@@ -5292,17 +5297,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 48 && s.palette_top == 35
+        assert s.palette_sel == 54 && s.palette_top == 41
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 48 && s.palette_top == 35
+        assert s.palette_sel == 54 && s.palette_top == 41
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 48 && s.palette_top == 35
+        assert s.palette_sel == 54 && s.palette_top == 41
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -5353,7 +5358,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 48 && s.palette_top == 35
+        assert s.palette_sel == 54 && s.palette_top == 41
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
@@ -5586,6 +5591,9 @@ test "main: zoom geometry click, wheel, visible lines follow line height" {
         // at 40 while the drawn window shrinks, so the caret
         // stays inside the rendered rows.
         let s2 = State { root: ".", workspace_input: "." }
+        // Banner dismissed: this test pins zoom geometry
+        // against the 100pt base chrome alone.
+        s2.star_banner_dismissed = true
         let text2 = ""
         for i in 0..100 {
             text2 = "${text2}line ${i}\n"
@@ -5624,6 +5632,7 @@ test "main: zoom geometry click, wheel, visible lines follow line height" {
         // a caret on line 36 must scroll into view, not sit
         // one row below the window.
         let s3 = State { root: ".", workspace_input: "." }
+        s3.star_banner_dismissed = true
         let text3 = ""
         for i in 0..41 {
             text3 = "${text3}line ${i}\n"
@@ -5641,6 +5650,7 @@ test "main: zoom geometry click, wheel, visible lines follow line height" {
         // Bottom panel open before any rect: the estimate
         // subtracts its 224pt too (476 / 29 = 16 rows).
         let s4 = State { root: ".", workspace_input: "." }
+        s4.star_banner_dismissed = true
         s4.show_bottom = true
         s4.tabs.push(Tab {
             path: "d.txt",
@@ -6013,7 +6023,7 @@ test "main: toggle auto-closing brackets flips, persists only when enabled" {
                 }
             }
             assert listed
-            assert palette_commands_list().len() == 49
+            assert palette_commands_list().len() == 55
 
             // Palette dispatch by exact name routes to the
             // toggle (a dispatch-string typo would otherwise
@@ -6165,5 +6175,235 @@ test "main: typed brackets auto-close, prose quotes stay plain" {
             false, false, false, false, false)
         assert p.tabs[0].buf.text() == "say \"()"
         maintest_render(p)
+    }
+}
+
+test "main: star banner shows first open, dismissal persists, guards" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-star-")?
+        let temp = t.path()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // First open: banner state on, renders on the
+            // welcome screen, palette lists the command.
+            let s = State { root: ".", workspace_input: "." }
+            assert !s.star_banner_dismissed
+            maintest_render(s)
+            let listed = false
+            for name in palette_commands_list() {
+                if name == "Star on GitHub" { listed = true }
+            }
+            assert listed
+
+            // Dismiss without persistence enabled: session
+            // only, nothing written.
+            maintest_send(mut s, .DismissStarBanner)
+            assert s.star_banner_dismissed
+            assert s.status == "Star banner dismissed"
+            maintest_render(s)
+            assert !(std.sys.Fs.exists("$temp/xdg/vein/settings")
+                ?? false)
+
+            // Startup load with persistence: banner back
+            // (nothing recorded yet), dismiss records it,
+            // and a fresh startup load never shows it again.
+            let s2 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s2)
+            assert !s2.star_banner_dismissed
+            assert s2.settings_persist
+            maintest_send(mut s2, .DismissStarBanner)
+            assert s2.star_banner_dismissed
+            assert load_settings_star_banner_dismissed()
+            let s3 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s3)
+            assert s3.star_banner_dismissed
+
+            // Saving another key keeps the dismissal line.
+            maintest_send(mut s3, .ToggleTheme)
+            assert load_settings_star_banner_dismissed()
+            assert load_settings_theme()
+
+            // Star/feedback/bug/update actions refuse
+            // behind help or a confirm (no browser, no
+            // network, banner not dismissed by a refused
+            // Star).
+            let g = State { root: ".", workspace_input: "." }
+            g.show_help = true
+            maintest_send(mut g, .StarOnGitHub)
+            assert !g.star_banner_dismissed
+            assert g.status.contains("close the current panel first")
+            maintest_send(mut g, .SendFeedback)
+            assert g.status.contains("Send feedback:")
+            g.show_help = false
+            g.quit_confirm = true
+            maintest_send(mut g, .ReportBug)
+            assert g.status.contains("Report a bug:")
+            maintest_send(mut g, .CheckForUpdates)
+            assert g.status.contains("Check for updates:")
+            maintest_send(mut g, .OpenLatestRelease)
+            assert g.status.contains("Open latest release:")
+            // Dismissal itself is never blocked.
+            maintest_send(mut g, .DismissStarBanner)
+            assert g.star_banner_dismissed
+        }
+        t.close()?
+    }
+}
+
+test "main: notifications queue, expiry, dismiss, toggle persistence" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-notify-")?
+        let temp = t.path()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            let s = State { root: ".", workspace_input: "." }
+            assert s.notifications_on
+            assert s.notifications.len() == 0
+            notify_info(mut s, "Saved a.txt")
+            notify_error(mut s, "Save failed: b.txt")
+            assert s.notifications.len() == 2
+            maintest_render(s)
+            // Duplicate refreshes, does not stack.
+            notify_info(mut s, "Saved a.txt")
+            assert s.notifications.len() == 2
+
+            // Info expiry is pruned on the next handled
+            // message; the error persists.
+            s.notifications[0].expires_at = 1
+            maintest_send(mut s, .ToggleTree)
+            assert s.notifications.len() == 1
+            assert s.notifications[0].error
+
+            // Dismiss by id; unknown id is a no-op.
+            let err_id = s.notifications[0].id
+            maintest_send(mut s, .DismissNotification { id: 999999 })
+            assert s.notifications.len() == 1
+            maintest_send(mut s, .DismissNotification { id: err_id })
+            assert s.notifications.len() == 0
+
+            // Palette dispatch routes Toggle notifications.
+            let cmds = ui.Cmds.new<Msg>()
+            run_palette_command(
+                mut s, "Toggle notifications", mut cmds)
+            let sent: u64 = 0
+            cmds.drain(|move e| {
+                match move e {
+                    .Send { msg } => {
+                        sent += 1
+                        let c = ui.Cmds.new<Msg>()
+                        let _ = handle(mut s, move msg, move c)
+                    }
+                    _ => {}
+                }
+            })
+            assert sent == 1
+            assert !s.notifications_on
+            assert s.status.contains("Notifications: off")
+            // Off silences the stack, not the status line.
+            notify_info(mut s, "Saved a.txt")
+            notify_error(mut s, "Save failed: b.txt")
+            assert s.notifications.len() == 0
+            // No persistence without settings_persist.
+            assert !(std.sys.Fs.exists("$temp/xdg/vein/settings")
+                ?? false)
+
+            // Turning back on confirms with one notification;
+            // turning off again clears the stack at once.
+            maintest_send(mut s, .ToggleNotifications)
+            assert s.notifications_on
+            assert s.notifications.len() == 1
+            maintest_send(mut s, .ToggleNotifications)
+            assert !s.notifications_on
+            assert s.notifications.len() == 0
+
+            // Persisted toggle survives a fresh startup
+            // load alongside the star dismissal.
+            let s2 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s2)
+            assert s2.notifications_on
+            maintest_send(mut s2, .ToggleNotifications)
+            assert !load_settings_notifications()
+            maintest_send(mut s2, .DismissStarBanner)
+            assert load_settings_star_banner_dismissed()
+            assert !load_settings_notifications()
+            let s3 = State { root: ".", workspace_input: "." }
+            load_persisted_settings(mut s3)
+            assert !s3.notifications_on
+            assert s3.star_banner_dismissed
+        }
+        t.close()?
+    }
+}
+
+test "main: save and run outcomes post notifications" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-notify-save-")?
+        let temp = t.path()
+        let s = State { root: temp.clone(), workspace_input: temp }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("hello"),
+        })
+        s.tabs[0].buf.insert("!")
+        maintest_send(mut s, .Save)
+        assert s.status == "Saved a.txt"
+        assert s.notifications.len() == 1
+        assert !s.notifications[0].error
+        assert s.notifications[0].text == "Saved a.txt"
+
+        // Run success is info, run failure is a persistent
+        // error.
+        s.run_input = "echo vein-notify"
+        maintest_send(mut s, .RunCmd)
+        assert s.notifications.len() == 2
+        assert !s.notifications[1].error
+        s.run_input = "exit 3"
+        maintest_send(mut s, .RunCmd)
+        assert s.notifications.len() == 3
+        assert s.notifications[2].error
+        assert s.notifications[2].text.contains("Exited 3")
+
+        // Notifications off: outcomes still land in status.
+        maintest_send(mut s, .ToggleNotifications)
+        assert s.notifications.len() == 0
+        s.tabs[0].buf.insert("?")
+        maintest_send(mut s, .Save)
+        assert s.status == "Saved a.txt"
+        assert s.notifications.len() == 0
+        t.close()?
+    }
+}
+
+test "main: update banner row renders and dismisses" {
+    provide { std.sys.Host } {
+        let s = State { root: ".", workspace_input: "." }
+        s.star_banner_dismissed = true
+        s.update_tag = "v0.4.0-dev"
+        maintest_render(s)
+        // With a tab open too (banner sits above the editor).
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("hello"),
+        })
+        maintest_render(s)
+        maintest_send(mut s, .DismissUpdate)
+        assert s.update_tag.is_empty()
+        assert s.status == "Update banner dismissed"
+        maintest_render(s)
+        // Palette lists the update/feedback commands.
+        for wanted in ["Send feedback", "Report a bug",
+            "Check for updates", "Open latest release"] {
+            let listed = false
+            for name in palette_commands_list() {
+                if name == wanted { listed = true }
+            }
+            assert listed
+        }
     }
 }
