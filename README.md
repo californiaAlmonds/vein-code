@@ -36,9 +36,9 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 317 tests pass in this tree
-(193 core + 124 app, headless; the downloadable
-v0.3.0-dev binaries are this 317-test build), and CI is green
+with the Blood toolchain (below). 323 tests pass in this tree
+(193 core + 130 app, headless; unreleased — the downloadable
+v0.3.0-dev binaries are the earlier 317-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
 Windows is proven less strongly than Linux/macOS. The native window has
@@ -94,6 +94,14 @@ text, in-memory only, last 10 closed tabs),
 the scrolling palette/quick-open window, and run-panel
 command-history recall below
 are in the downloadable v0.3.0-dev binaries (new since v0.2.0-dev).
+Move tab left/right (Ctrl/Cmd+Shift+PageUp/PageDown, also
+Move tab left / Move tab right in the command palette; the
+active tab swaps with its neighbour and stays active) and
+Close all tabs (command palette; unsaved tabs are never
+closed silently, so they stay open and the status line
+reports how many were kept) are unreleased for the next
+prerelease; they are not in the downloadable v0.3.0-dev
+binaries (the 317-test build).
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
@@ -212,11 +220,12 @@ are in the downloadable v0.3.0-dev binaries (new since v0.2.0-dev).
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 44 commands are
+  selection through longer result lists (all 47 commands are
   listed on an empty query, reverse-lines, convert-indentation, transform,
-  zoom, theme, line-numbers, auto-closing, bulk tab-close
-  and reopen-closed-tab commands included). The bulk tab-close commands
-  (Close other tabs / Close saved tabs) never
+  zoom, theme, line-numbers, auto-closing, bulk tab-close,
+  reopen-closed-tab and move-tab commands included). The bulk tab-close commands
+  (Close other tabs / Close saved tabs / Close all tabs,
+  the last unreleased) never
   close an unsaved tab silently — unsaved tabs stay open
   and the status line says how many were kept. Reopen closed
   tab (Ctrl/Cmd+Shift+T) restores the most
@@ -224,7 +233,11 @@ are in the downloadable v0.3.0-dev binaries (new since v0.2.0-dev).
   scroll included — from an in-memory stack of the last 10
   closed tabs (never persisted, cleared on workspace
   switch); reopening a path that is already open switches
-  to that tab instead of duplicating it. Up/Down step, PageUp/PageDown jump one window, and
+  to that tab instead of duplicating it. Move tab left/right
+  (Ctrl/Cmd+Shift+PageUp/PageDown, unreleased) swaps the
+  active tab with its neighbour — the same tab stays active,
+  contents and dirty state untouched, clean no-op at either
+  edge. Up/Down step, PageUp/PageDown jump one window, and
   Home/End jump to the first/last result (in the palette they
   navigate the list rather than moving the query caret, as in
   VS Code; position shown in the hint line).
@@ -350,6 +363,9 @@ in the repo or the site.
 
 - **Now (`0.3.0-dev`)** — editor, palette, agent diffs, run + git panels,
   find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
+  Move tab left/right and Close all tabs are unreleased for the next
+  prerelease (323 tests in this tree; downloadable binaries are the
+  317-test build).
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);
   streaming agent replies.
