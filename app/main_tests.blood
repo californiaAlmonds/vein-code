@@ -1653,10 +1653,10 @@ test "main: CRLF file saves without a false external-change warning" {
 test "main: save all files saves dirty tabs, clean tab untouched" {
     provide { std.sys.Host } {
         // Palette entry exists by its exact name, right after
-        // Save file; 60 commands.
+        // Save file; 61 commands.
         assert palette_commands_list()[0] == "Save file"
         assert palette_commands_list()[1] == "Save all files"
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         let t = std.test.TempDir.with_prefix("vein-main-")?
         let ws = t.path()
         assert write_file(ws, "a.txt", "a\n")
@@ -3392,7 +3392,7 @@ test "main: reverse lines palette command, guards, armed context" {
             if name == "Reverse lines" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -3479,10 +3479,10 @@ test "main: reverse lines palette command, guards, armed context" {
 test "main: remove empty lines palette command, guards, armed context" {
     provide { std.sys.Host } {
         // Palette entry exists by its exact name, right after
-        // Reverse lines; 60 commands. (No keyboard chord.)
-        assert palette_commands_list()[26] == "Reverse lines"
-        assert palette_commands_list()[27] == "Remove empty lines"
-        assert palette_commands_list().len() == 60
+        // Reverse lines; 61 commands. (No keyboard chord.)
+        assert palette_commands_list()[27] == "Reverse lines"
+        assert palette_commands_list()[28] == "Remove empty lines"
+        assert palette_commands_list().len() == 61
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -3581,10 +3581,10 @@ test "main: remove empty lines palette command, guards, armed context" {
 test "main: toggle block comment palette command, guards, armed context" {
     provide { std.sys.Host } {
         // Palette entry exists by its exact name, right after
-        // Toggle line comment; 60 commands. (No chord.)
+        // Toggle line comment; 61 commands. (No chord.)
         assert palette_commands_list()[9] == "Toggle line comment"
         assert palette_commands_list()[10] == "Toggle block comment"
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -3717,14 +3717,14 @@ test "main: toggle block comment palette command, guards, armed context" {
 test "main: delete to start/end of line palette commands, guards" {
     provide { std.sys.Host } {
         // Palette entries exist by their exact names, right
-        // after Delete word left/right; 60 commands. (No
+        // after Delete word left/right; 61 commands. (No
         // keyboard chord.)
         assert palette_commands_list()[17] == "Delete word left"
         assert palette_commands_list()[18] == "Delete word right"
         assert palette_commands_list()[19] == "Delete to start of line"
         assert palette_commands_list()[20] == "Delete to end of line"
-        assert palette_commands_list()[21] == "Insert line below"
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list()[22] == "Insert line below"
+        assert palette_commands_list().len() == 61
         // No file open, either direction.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -3861,6 +3861,104 @@ test "main: delete to start/end of line palette commands, guards" {
     }
 }
 
+test "main: transpose characters palette command, guards" {
+    provide { std.sys.Host } {
+        // Palette entry exists by its exact name, right
+        // after Delete to end of line; 61 commands. (No
+        // keyboard chord.)
+        assert palette_commands_list()[20] == "Delete to end of line"
+        assert palette_commands_list()[21] == "Transpose characters"
+        assert palette_commands_list()[22] == "Insert line below"
+        assert palette_commands_list().len() == 61
+        // No file open.
+        let empty = State { root: ".", workspace_input: "." }
+        let c0 = ui.Cmds.new<Msg>()
+        let _ = handle(mut empty, .TransposeCharacters, move c0)
+        assert empty.status == "Transpose characters: no file open"
+
+        let s = State { root: ".", workspace_input: "." }
+        s.tabs.push(Tab {
+            path: "a.txt",
+            buf: vein.core.Buffer.from_text("abcd\nxy\n"),
+        })
+        s.tabs[0].buf.set_caret(0, 2, false)
+        // Palette dispatch by exact name swaps around the
+        // caret and disarms an armed sensitive-context
+        // confirm.
+        s.agent_context_armed_path = "a.txt"
+        let cmds = ui.Cmds.new<Msg>()
+        run_palette_command(mut s, "Transpose characters", mut cmds)
+        let sent: u64 = 0
+        cmds.drain(|move e| {
+            match move e {
+                .Send { msg } => {
+                    sent += 1
+                    let c = ui.Cmds.new<Msg>()
+                    let _ = handle(mut s, move msg, move c)
+                }
+                _ => {}
+            }
+        })
+        assert sent == 1
+        assert s.tabs[0].buf.text() == "acbd\nxy\n"
+        assert s.tabs[0].buf.caret().1 == 3
+        assert s.status == "Transposed characters"
+        assert s.agent_context_armed_path == ""
+        // At the line start it is a clean no-op that keeps
+        // an armed confirm valid.
+        s.tabs[0].buf.set_caret(0, 0, false)
+        s.agent_context_armed_path = "a.txt"
+        let c1 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TransposeCharacters, move c1)
+        assert s.tabs[0].buf.text() == "acbd\nxy\n"
+        assert s.status == "Nothing to transpose here"
+        assert s.agent_context_armed_path == "a.txt"
+        // With a selection likewise: nothing changes.
+        s.tabs[0].buf.set_caret(0, 1, false)
+        s.tabs[0].buf.set_caret(0, 3, true)
+        let c2 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TransposeCharacters, move c2)
+        assert s.tabs[0].buf.text() == "acbd\nxy\n"
+        assert s.status == "Nothing to transpose here"
+        assert s.agent_context_armed_path == "a.txt"
+        // Refuses behind any overlay/bar/confirm, exactly
+        // like delete word, keeping an armed confirm. The
+        // caret would change the text if it ran.
+        s.tabs[0].buf.set_caret(0, 2, false)
+        for guard in 0..7 {
+            if guard == 0 { s.palette_open = true }
+            if guard == 1 { s.show_help = true }
+            if guard == 2 { s.goto_open = true }
+            if guard == 3 { s.find_open = true }
+            if guard == 4 { s.search_open = true }
+            if guard == 5 { s.quit_confirm = true }
+            if guard == 6 { s.confirm_close = 0 }
+            let c = ui.Cmds.new<Msg>()
+            let _ = handle(mut s, .TransposeCharacters, move c)
+            assert s.status
+                == "Transpose characters: close the current panel first (Esc)"
+            assert s.tabs[0].buf.text() == "acbd\nxy\n"
+            s.palette_open = false
+            s.show_help = false
+            s.goto_open = false
+            s.find_open = false
+            s.search_open = false
+            s.quit_confirm = false
+            s.confirm_close = -1
+        }
+        assert s.agent_context_armed_path == "a.txt"
+        // Unguarded, the same caret transposes and disarms.
+        let c3 = ui.Cmds.new<Msg>()
+        let _ = handle(mut s, .TransposeCharacters, move c3)
+        assert s.tabs[0].buf.text() == "abcd\nxy\n"
+        assert s.status == "Transposed characters"
+        assert s.agent_context_armed_path == ""
+        // Help overlay still renders (palette-only, no row).
+        s.show_help = true
+        maintest_render(s)
+    }
+}
+
 test "main: convert indentation palette commands, guards, armed context" {
     provide { std.sys.Host } {
         // Palette entries exist by their exact names (there is
@@ -3976,7 +4074,7 @@ test "main: close other tabs keeps active and unsaved, remaps active" {
             if name == "Close saved tabs" { found_saved = true }
         }
         assert found_other && found_saved
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -4168,13 +4266,13 @@ test "main: close saved tabs keeps unsaved, activation slides" {
 
 test "main: close all tabs keeps unsaved in order, active dirty stays" {
     provide { std.sys.Host } {
-        // Palette entry exists by its exact name; 60 commands.
+        // Palette entry exists by its exact name; 61 commands.
         let found = false
         for name in palette_commands_list() {
             if name == "Close all tabs" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // a saved, b dirty, c active dirty, d saved, e dirty:
         // closing all closes a and d only; the unsaved tabs
         // keep their relative order and c stays active at its
@@ -4373,13 +4471,13 @@ test "main: close all tabs no-ops and guards keep state" {
 
 test "main: reopen closed tab restores discarded dirty tab, guards" {
     provide { std.sys.Host } {
-        // Palette entry exists by its exact name; 60 commands.
+        // Palette entry exists by its exact name; 61 commands.
         let found = false
         for name in palette_commands_list() {
             if name == "Reopen closed tab" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // Empty stack: clean no-op, armed confirm preserved.
         let empty = State { root: ".", workspace_input: "." }
         empty.agent_context_armed_path = "a.txt"
@@ -4654,7 +4752,7 @@ test "main: reopen chord Ctrl/Cmd+Shift+T, plain T stays a no-op" {
 
 test "main: move tab left/right swaps neighbour, active follows, edges no-op" {
     provide { std.sys.Host } {
-        // Palette entries exist by their exact names; 60 commands.
+        // Palette entries exist by their exact names; 61 commands.
         let found_left = false
         let found_right = false
         for name in palette_commands_list() {
@@ -4662,7 +4760,7 @@ test "main: move tab left/right swaps neighbour, active follows, edges no-op" {
             if name == "Move tab right" { found_right = true }
         }
         assert found_left && found_right
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // No file open, either direction.
         let empty = State { root: ".", workspace_input: "." }
         maintest_send(mut empty, .MoveTab { delta: -1 })
@@ -5052,7 +5150,7 @@ test "main: select line(s) palette command, guards, armed context" {
 
 test "main: expand selection palette command, guards, armed context" {
     provide { std.sys.Host } {
-        // Palette entry exists by its exact name; 60 commands.
+        // Palette entry exists by its exact name; 61 commands.
         // (No keyboard chord: Shift+Alt/Option+Right already
         // extends the selection by word.)
         let found = false
@@ -5060,7 +5158,7 @@ test "main: expand selection palette command, guards, armed context" {
             if name == "Expand selection" { found = true }
         }
         assert found
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list().len() == 61
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -5149,12 +5247,12 @@ test "main: expand selection palette command, guards, armed context" {
 test "main: shrink selection palette command, guards, armed context" {
     provide { std.sys.Host } {
         // Palette entry exists by its exact name, right after
-        // Expand selection; 60 commands. (No keyboard chord:
+        // Expand selection; 61 commands. (No keyboard chord:
         // Shift+Alt/Option+Left already extends the selection
         // by word.)
-        assert palette_commands_list()[31] == "Expand selection"
-        assert palette_commands_list()[32] == "Shrink selection"
-        assert palette_commands_list().len() == 60
+        assert palette_commands_list()[32] == "Expand selection"
+        assert palette_commands_list()[33] == "Shrink selection"
+        assert palette_commands_list().len() == 61
         // No file open.
         let empty = State { root: ".", workspace_input: "." }
         let c0 = ui.Cmds.new<Msg>()
@@ -5706,42 +5804,42 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         s.palette_commands = true
         s.palette_query = ""
         let results = palette_results(s)
-        // All 60 commands are listed on an empty query,
+        // All 61 commands are listed on an empty query,
         // reverse-lines, remove-empty-lines, convert-indentation,
         // transform, zoom, theme,
         // line-numbers, auto-closing, bulk tab-close,
         // reopen-closed-tab and move-tab commands and Quit
         // included — none dropped past a fixed cap.
-        assert results.len() == 60
+        assert results.len() == 61
         assert results[19] == "Delete to start of line"
         assert results[20] == "Delete to end of line"
-        assert results[26] == "Reverse lines"
-        assert results[27] == "Remove empty lines"
-        assert results[28] == "Convert indentation to spaces"
-        assert results[29] == "Convert indentation to tabs"
-        assert results[31] == "Expand selection"
-        assert results[32] == "Shrink selection"
-        assert results[33] == "Jump to matching bracket"
-        assert results[34] == "Transform to Uppercase"
-        assert results[41] == "Zoom In"
-        assert results[44] == "Toggle theme"
-        assert results[45] == "Toggle line numbers"
-        assert results[46] == "Toggle auto-closing brackets"
-        assert results[47] == "Close other tabs"
-        assert results[48] == "Close saved tabs"
-        assert results[49] == "Close all tabs"
-        assert results[50] == "Reopen closed tab"
-        assert results[51] == "Move tab left"
-        assert results[52] == "Move tab right"
-        assert results[53] == "Star on GitHub"
-        assert results[54] == "Send feedback"
-        assert results[55] == "Report a bug"
-        assert results[56] == "Check for updates"
-        assert results[57] == "Open latest release"
-        assert results[58] == "Toggle notifications"
-        assert results[59] == "Quit Vein"
+        assert results[27] == "Reverse lines"
+        assert results[28] == "Remove empty lines"
+        assert results[29] == "Convert indentation to spaces"
+        assert results[30] == "Convert indentation to tabs"
+        assert results[32] == "Expand selection"
+        assert results[33] == "Shrink selection"
+        assert results[34] == "Jump to matching bracket"
+        assert results[35] == "Transform to Uppercase"
+        assert results[42] == "Zoom In"
+        assert results[45] == "Toggle theme"
+        assert results[46] == "Toggle line numbers"
+        assert results[47] == "Toggle auto-closing brackets"
+        assert results[48] == "Close other tabs"
+        assert results[49] == "Close saved tabs"
+        assert results[50] == "Close all tabs"
+        assert results[51] == "Reopen closed tab"
+        assert results[52] == "Move tab left"
+        assert results[53] == "Move tab right"
+        assert results[54] == "Star on GitHub"
+        assert results[55] == "Send feedback"
+        assert results[56] == "Report a bug"
+        assert results[57] == "Check for updates"
+        assert results[58] == "Open latest release"
+        assert results[59] == "Toggle notifications"
+        assert results[60] == "Quit Vein"
         assert results[1] == "Save all files"
-        assert results[24] == "Sort lines ascending"
+        assert results[25] == "Sort lines ascending"
         // Step down past the first window: top stays 0 until
         // row 14, then slides one row per step.
         for i in 0..14 {
@@ -5750,7 +5848,7 @@ test "main: palette page/home/end navigation clamps and scrolls" {
             assert s.palette_sel == i + 1
             assert s.palette_top == if i < 13 { 0 } else { 1 }
         }
-        // Sort lines (index 24) is inside the window, not invisible.
+        // Sort lines (index 25) is inside the window, not invisible.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteMove { delta: 10 }, move c)
         assert s.palette_sel == 24 && s.palette_top == 11
@@ -5805,17 +5903,17 @@ test "main: palette page/home/end navigation clamps and scrolls" {
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s,
             .PaletteMove { delta: PALETTE_WINDOW.to_i64() }, move c)
-        assert s.palette_sel == 59 && s.palette_top == 46
+        assert s.palette_sel == 60 && s.palette_top == 47
         // Home/End jump to first/last; repeating them is a no-op.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
         assert s.palette_sel == 0 && s.palette_top == 0
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 59 && s.palette_top == 46
+        assert s.palette_sel == 60 && s.palette_top == 47
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 59 && s.palette_top == 46
+        assert s.palette_sel == 60 && s.palette_top == 47
         // Up from Home clamps at 0.
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: false }, move c)
@@ -5866,7 +5964,7 @@ test "main: palette query/open resets window, scrolled palette renders" {
         s.palette_query = ""
         let c = ui.Cmds.new<Msg>()
         let _ = handle(mut s, .PaletteJump { to_end: true }, move c)
-        assert s.palette_sel == 59 && s.palette_top == 46
+        assert s.palette_sel == 60 && s.palette_top == 47
         // Scrolled to the last command, and with a stale top
         // above the selection, rendering must not trap and the
         // defensive clamp keeps the selection visible.
@@ -6531,7 +6629,7 @@ test "main: toggle auto-closing brackets flips, persists only when enabled" {
                 }
             }
             assert listed
-            assert palette_commands_list().len() == 60
+            assert palette_commands_list().len() == 61
 
             // Palette dispatch by exact name routes to the
             // toggle (a dispatch-string typo would otherwise

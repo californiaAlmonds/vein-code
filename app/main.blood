@@ -373,6 +373,7 @@ pub enum Msg {
     DeleteWordRight
     DeleteToLineStart
     DeleteToLineEnd
+    TransposeCharacters
     InsertLineBelow
     InsertLineAbove
     JoinLines
@@ -1380,6 +1381,30 @@ priv fn apply_delete_to_line_edge(mut s: State, to_start: bool) {
     }
 }
 
+/// Transpose the characters around the caret in the
+/// active tab. Palette-only (no keyboard chord is
+/// invented), so the help overlay has no row for it. The
+/// caller owns the guard policy: the palette message
+/// refuses behind any overlay/bar/confirm, exactly like
+/// delete word. A selection, the line start, or a line
+/// with fewer than two characters is a clean no-op (see
+/// vein.core.Buffer.transpose_characters). Disarms an
+/// armed sensitive-context confirm only when a swap
+/// happens; a no-op keeps it valid.
+priv fn apply_transpose_characters(mut s: State) {
+    if !has_tab(s) {
+        s.status = "Transpose characters: no file open"
+        return
+    }
+    if s.tabs[s.active].buf.transpose_characters() {
+        disarm_agent_context(mut s)
+        ensure_visible(mut s)
+        s.status = "Transposed characters"
+    } else {
+        s.status = "Nothing to transpose here"
+    }
+}
+
 /// Insert a new line below (above = false) or above the caret
 /// line in the active tab, with shared status notes. The
 /// caller owns the guard policy: the global-chord/palette
@@ -2007,6 +2032,7 @@ priv fn palette_commands_list() -> Vec<str> {
         "Delete line(s)", "Indent lines", "Outdent lines",
         "Delete word left", "Delete word right",
         "Delete to start of line", "Delete to end of line",
+        "Transpose characters",
         "Insert line below", "Insert line above", "Join lines",
         "Sort lines ascending", "Sort lines descending", "Reverse lines",
         "Remove empty lines",
@@ -2032,7 +2058,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (60 today) in the scrolling window instead of
+        // all (61 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -2042,7 +2068,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (60 today) or up to 30 files, so
+/// return every command (61 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -3241,6 +3267,16 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 apply_delete_to_line_edge(mut s, false)
             }
         }
+        .TransposeCharacters => {
+            // Palette-only: refuse behind an
+            // overlay/bar/confirm, exactly like delete word.
+            if s.palette_open || s.show_help || s.goto_open || s.find_open
+                || s.search_open || s.quit_confirm || s.confirm_close >= 0 {
+                s.status = "Transpose characters: close the current panel first (Esc)"
+            } else {
+                apply_transpose_characters(mut s)
+            }
+        }
         .InsertLineBelow => {
             // Refuse behind an overlay/bar/confirm, exactly like
             // duplicate/delete/indent lines (the global chord
@@ -4281,6 +4317,8 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.DeleteToLineStart)
     } else if name == "Delete to end of line" {
         cmds.send(.DeleteToLineEnd)
+    } else if name == "Transpose characters" {
+        cmds.send(.TransposeCharacters)
     } else if name == "Insert line below" {
         cmds.send(.InsertLineBelow)
     } else if name == "Insert line above" {
