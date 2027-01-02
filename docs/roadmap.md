@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 328, unreleased.)
+  the test count in this tree is now 332, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -259,9 +259,9 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (48,
+  palette now lists every command on an empty query (49,
   reverse-lines, convert-indentation, transform, zoom, theme, line-numbers,
-  auto-closing, bulk tab-close, reopen-closed-tab, move-tab and save-all-files commands included) instead
+  auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand-selection commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
@@ -294,15 +294,28 @@ architecture.md intact.
   refusing behind an overlay/bar/confirm), Close all tabs
   (command palette; unsaved tabs are never closed silently,
   so they stay open and the status line reports how many
-  were kept), and Save all files (command palette only — no
+  were kept), Save all files (command palette only — no
   keyboard chord; dirty tabs saved in tab order past
   failures through the external-change guard, clean tabs
   not rewritten, status reports saved/not-saved counts with
   the first failure, second run overwrites the armed
-  external states, refusing behind an overlay/bar/confirm)
+  external states, refusing behind an overlay/bar/confirm),
+  and Expand selection (command palette only —
+  Shift+Alt/Option+Right already extends the selection by
+  word, so no chord is invented; one stage per invoke:
+  word at the caret under the transform-case word
+  definition, then the full content of the line(s)
+  touched — trailing newline not included, a column-0 end
+  does not touch that line — then the whole buffer; no
+  word at the caret goes straight to line content, an
+  empty caret line to the whole buffer, the select_lines
+  form expands to the whole buffer rather than shrinking,
+  a BOM at byte 0 is never included, reversed selections
+  normalize, and expanding never dirties or records an
+  undo step, refusing behind an overlay/bar/confirm)
   are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
-  build); the test count in this tree is now 328.
+  build); the test count in this tree is now 332.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
