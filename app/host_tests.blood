@@ -1298,3 +1298,66 @@ test "host: write_file preserves executable mode, prompt_nonce shape" {
         t.close()?
     }
 }
+
+test "host: star banner and notifications settings merge, CRLF kept" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("vein-host-")?
+        let temp = t.path()
+        provide { std.sys.Env.Test, std.sys.SystemFs } {
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "$temp/xdg")
+            std.sys.Env.Test.set("HOME", "$temp/home")
+            std.sys.Env.Test.set("APPDATA", "$temp/appdata")
+
+            // Defaults: banner not dismissed, notifications on.
+            assert !load_settings_star_banner_dismissed()
+            assert load_settings_notifications()
+
+            // Existing CRLF file with other keys/comments:
+            // both saves merge, CRLF and other lines survive,
+            // and the agent config is never touched.
+            std.sys.Fs.make_dir_all("$temp/xdg/vein") ?? ()
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/settings",
+                "# mine\r\ntheme = light # day\r\nfuture = keep\r\n",
+            ) ?? ()
+            std.sys.Fs.write_atomic(
+                "$temp/xdg/vein/config", "api_key = file-key\n") ?? ()
+            assert save_settings_star_banner_dismissed()
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "# mine\r\ntheme = light # day\r\nfuture = keep\r\nstar_banner = dismissed\r\n"
+            assert save_settings_notifications(false)
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/settings") ?? "")
+                == "# mine\r\ntheme = light # day\r\nfuture = keep\r\nstar_banner = dismissed\r\nnotifications = off\r\n"
+            assert load_settings_star_banner_dismissed()
+            assert !load_settings_notifications()
+            assert load_settings_theme()
+            assert (std.sys.Fs.read_text("$temp/xdg/vein/config") ?? "")
+                == "api_key = file-key\n"
+
+            // Saving another key keeps both new lines.
+            assert save_settings_font(15)
+            assert load_settings_star_banner_dismissed()
+            assert !load_settings_notifications()
+            assert save_settings_notifications(true)
+            assert load_settings_notifications()
+            assert load_settings_star_banner_dismissed()
+        }
+        t.close()?
+    }
+}
+
+test "host: opener refuses non-allowlisted urls, os name known" {
+    provide { std.sys.Host } {
+        // Refused before any process spawns: other hosts,
+        // other repos, local files, shell metacharacters.
+        assert !open_vein_url("https://evil.example/")
+        assert !open_vein_url(
+            "https://github.com/californiaAlmonds/other")
+        assert !open_vein_url("file:///etc/passwd")
+        assert !open_vein_url(
+            "https://github.com/californiaAlmonds/vein-code; rm -rf /")
+        assert !open_vein_url("")
+        let os = host_os_name()
+        assert os == "Windows" || os == "macOS" || os == "Linux"
+    }
+}

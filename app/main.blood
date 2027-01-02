@@ -210,6 +210,35 @@ pub struct State {
     // backspace_typed); quotes additionally stay off in
     // prose files (.txt/.text/.log) even when this is on.
     auto_close: bool = true
+    // First-open star banner: shown until dismissed or
+    // starred, then never again. Persisted in the settings
+    // file (`star_banner = dismissed`, separate from the
+    // agent config) under the settings_persist gate:
+    // main() loads it at startup via load_persisted_settings,
+    // Star/Dismiss save it. Default false = show, which is
+    // the first-run state; a directly-constructed test
+    // State shows it too unless a test dismisses it.
+    star_banner_dismissed: bool = false
+    // In-app notifications (banner stack under the tab
+    // bar): update available, save/agent/run completion or
+    // failure, feedback/report actions. Info entries
+    // auto-expire (vein.core.NOTIFICATION_INFO_TTL_SECS,
+    // pruned on every handled message — no timer thread
+    // upstream), errors persist until dismissed. No OS
+    // notification permission is involved. The toggle
+    // persists as `notifications = on|off` in the settings
+    // file; off silences the stack only, the status line
+    // always reports outcomes.
+    notifications: Vec<vein.core.Notification> = []
+    notifications_on: bool = true
+    next_notification_id: u64 = 1
+    // Newest release tag a manual update check found to be
+    // newer than this build ("" = none known). Drives the
+    // persistent update banner row with its Open release
+    // action; cleared by dismissing that row or opening
+    // the release. Session-only, never persisted, and only
+    // ever set by the manual check — no startup network.
+    update_tag: str = ""
     // Whether apply_zoom may write the settings file. Only
     // main() turns this on (load_persisted_settings, after the
     // startup load): a directly-constructed State — every test
@@ -357,6 +386,15 @@ pub enum Msg {
     ToggleTheme
     ToggleLineNumbers
     ToggleAutoClose
+    StarOnGitHub
+    DismissStarBanner
+    SendFeedback
+    ReportBug
+    CheckForUpdates
+    OpenLatestRelease
+    DismissUpdate
+    ToggleNotifications
+    DismissNotification { id: u64 }
     GitOpenPath { path: str }
     GitRefresh
     GitDiffPath { path: str }
@@ -427,7 +465,8 @@ priv fn editor_font_pt(s: State) -> u64 {
 
 /// Startup settings load, called by main() before ui.run:
 /// adopt the persisted editor font size, theme,
-/// line-numbers toggle and auto-close toggle (defaults on
+/// line-numbers toggle, auto-close toggle, star-banner
+/// dismissal and notifications toggle (defaults on
 /// any failure — see
 /// host.load_settings_font) and enable
 /// persistence for later zooms. This is the only place
@@ -439,6 +478,8 @@ priv fn load_persisted_settings(mut s: State)
     s.theme_light = load_settings_theme()
     s.line_numbers = load_settings_line_numbers()
     s.auto_close = load_settings_auto_close()
+    s.star_banner_dismissed = load_settings_star_banner_dismissed()
+    s.notifications_on = load_settings_notifications()
     s.settings_persist = true
 }
 
@@ -489,6 +530,9 @@ priv fn editor_chrome_h(s: State) -> f32 {
         + (if s.search_open { 220.0 } else { 0.0 })
         + (if s.quit_confirm { 40.0 } else { 0.0 })
         + (if s.confirm_close >= 0 { 40.0 } else { 0.0 })
+        + (if s.star_banner_dismissed { 0.0 } else { 36.0 })
+        + (if s.update_tag.is_empty() { 0.0 } else { 36.0 })
+        + s.notifications.len().to_f32() * 32.0
 }
 
 /// Zoom the editor font by `delta` points (0 = reset to the
@@ -678,8 +722,13 @@ pub fn save_decision(
 /// Save overwrites that exact state. If disk changed AGAIN after
 /// the warning, the arm no longer matches and Save warns afresh.
 /// The check is at save time only (no file watcher upstream yet),
-/// so the status line is the warning surface.
-priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
+/// so the status line is the warning surface. `announce`
+/// also posts an in-app notification (info on save, error
+/// on refusal/failure); bulk saves pass false and post one
+/// summary instead of a banner per tab.
+priv fn save_tab(mut s: State, ix: u64, announce: bool) -> bool
+    needs { std.sys.Fs, std.sys.Clock }
+{
     if ix >= s.tabs.len() { return false }
     let path = s.tabs[ix].path.clone()
     let text = vein.core.encode_newlines(
@@ -696,6 +745,7 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
         s.tabs[ix].external_armed = false
         s.tabs[ix].buf.mark_saved()
         s.status = "Saved ${path}"
+        if announce { notify_info(mut s, s.status.clone()) }
         return true
     }
     let decision = save_decision(
@@ -712,6 +762,7 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
         } else {
             "${path} was deleted or became unreadable on disk — Save again to recreate it from this tab"
         }
+        if announce { notify_error(mut s, s.status.clone()) }
         return false
     }
     if write_file(s.root, path, text) {
@@ -720,9 +771,11 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
         s.tabs[ix].external_armed = false
         s.tabs[ix].buf.mark_saved()
         s.status = "Saved ${path}"
+        if announce { notify_info(mut s, s.status.clone()) }
         true
     } else {
         s.status = "Save failed: ${path}"
+        if announce { notify_error(mut s, s.status.clone()) }
         false
     }
 }
@@ -739,14 +792,14 @@ priv fn save_tab(mut s: State, ix: u64) -> bool needs { std.sys.Fs } {
 /// exactly the external states the first run armed, inherited
 /// from save_tab.
 priv fn save_dirty_tabs(mut s: State) -> (u64, u64, str)
-    needs { std.sys.Fs }
+    needs { std.sys.Fs, std.sys.Clock }
 {
     let saved: u64 = 0
     let failed: u64 = 0
     let first_failure = ""
     for i in 0..s.tabs.len() {
         if s.tabs[i].buf.dirty() {
-            if save_tab(mut s, i) {
+            if save_tab(mut s, i, false) {
                 saved += 1
             } else {
                 failed += 1
@@ -1580,6 +1633,215 @@ priv fn apply_toggle_auto_close(mut s: State)
     }
 }
 
+/// Monotonic seconds for notification expiry. Clock.now is
+/// nanoseconds on a monotonic clock (host_tests rely on
+/// the same reading for elapsed time).
+priv fn notification_now_secs() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000000
+}
+
+/// Post one in-app notification, unless notifications are
+/// off (the status line still reports the outcome — the
+/// toggle silences the banner stack only). Text is capped
+/// so a long command line or path cannot blow out the
+/// banner row; the full text stays in the status line /
+/// run panel. Queue rules (dedupe, cap, expiry) live in
+/// vein.core.push_notification.
+priv fn notify(mut s: State, text: str, error: bool) needs { std.sys.Clock } {
+    if !s.notifications_on { return }
+    let shown = if text.len() > 110 {
+        "${text[0..text.floor_char_boundary(107)]}..."
+    } else {
+        text.clone()
+    }
+    let id = s.next_notification_id
+    s.next_notification_id += 1
+    s.notifications = vein.core.push_notification(
+        s.notifications, id, shown, error, notification_now_secs())
+}
+
+priv fn notify_info(mut s: State, text: str) needs { std.sys.Clock } { notify(mut s, text, false) }
+priv fn notify_error(mut s: State, text: str) needs { std.sys.Clock } { notify(mut s, text, true) }
+
+/// Record the star-banner dismissal in memory and, under
+/// the settings_persist gate, in the settings file.
+/// Returns whether persistence succeeded (or was not
+/// attempted in a test state, which counts as fine — the
+/// session state is what tests assert).
+priv fn dismiss_star_banner(mut s: State) -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    s.star_banner_dismissed = true
+    if s.settings_persist {
+        return save_settings_star_banner_dismissed()
+    }
+    true
+}
+
+/// Guard shared by the community/update actions: like the
+/// line ops, they refuse behind an overlay or confirm so
+/// a browser window or a 10s update check can never land
+/// on top of a question the user has not answered. The
+/// palette path closes the palette first, so palette use
+/// is never blocked. Returns true when refused (status
+/// already set).
+priv fn community_action_blocked(mut s: State, label: str) -> bool {
+    if s.palette_open || s.show_help || s.quit_confirm
+        || s.confirm_close >= 0 {
+        s.status = "${label}: close the current panel first (Esc)"
+        return true
+    }
+    false
+}
+
+/// Open a fixed community URL and report honestly.
+/// `done` is the success status/notification text.
+priv fn open_community_url(mut s: State, url: str, done: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    if open_vein_url(url) {
+        s.status = done.clone()
+        notify_info(mut s, done)
+    } else {
+        s.status = "Could not open your browser — the link is ${url}"
+        notify_error(mut s, s.status.clone())
+    }
+}
+
+/// Star on GitHub (banner button or palette): open the
+/// repo, and record the dismissal either way — clicking
+/// Star is the action the banner asked for, so it never
+/// nags again even if the browser failed to open (the
+/// palette command remains for a retry).
+priv fn apply_star_on_github(mut s: State)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock }
+{
+    if community_action_blocked(mut s, "Star on GitHub") { return }
+    let saved = dismiss_star_banner(mut s)
+    open_community_url(mut s, vein.core.GITHUB_REPO_URL,
+        "Opened Vein on GitHub — thanks for the star")
+    if !saved {
+        s.status = "${s.status} (could not save the banner dismissal; it may reappear next launch)"
+    }
+}
+
+priv fn apply_dismiss_star_banner(mut s: State)
+    needs { std.sys.Env, std.sys.Fs }
+{
+    // Always allowed, even behind an overlay: dismissing a
+    // banner must never be blocked by the thing it sits
+    // under. No notification for a dismissal — the banner
+    // disappearing is the feedback.
+    let saved = dismiss_star_banner(mut s)
+    s.status = if saved {
+        "Star banner dismissed"
+    } else {
+        "Star banner dismissed for this session (could not save the setting; it may reappear next launch)"
+    }
+}
+
+/// Send feedback / Report a bug (palette): open the
+/// prefilled GitHub issue form. Nothing is sent by Vein;
+/// the user reviews and submits in the browser.
+priv fn apply_feedback(mut s: State, bug: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    let label = if bug { "Report a bug" } else { "Send feedback" }
+    if community_action_blocked(mut s, label) { return }
+    let url = if bug {
+        vein.core.bug_issue_url(vein.core.version(), host_os_name())
+    } else {
+        vein.core.feedback_issue_url(vein.core.version(), host_os_name())
+    }
+    open_community_url(mut s, url,
+        if bug {
+            "Opened the bug report form on GitHub — review it, then submit"
+        } else {
+            "Opened the feedback form on GitHub — review it, then submit"
+        })
+}
+
+/// Manual update check (palette only, never startup —
+/// host.check_for_updates has the privacy note). The
+/// check is synchronous and bounded (10s curl cap), so
+/// the UI waits; an available update sets update_tag,
+/// which renders the persistent banner row with an Open
+/// release action, plus an info notification. No
+/// download, no install, no telemetry.
+priv fn apply_check_for_updates(mut s: State)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    if community_action_blocked(mut s, "Check for updates") { return }
+    let (tag, error) = check_for_updates()
+    if !error.is_empty() {
+        s.status = error.clone()
+        notify_error(mut s, error)
+        return
+    }
+    if vein.core.update_available(vein.core.version(), tag) {
+        s.update_tag = tag.clone()
+        s.status = "Vein ${tag} is available — Open latest release in the command palette"
+        notify_info(mut s, "Update available: Vein ${tag}")
+    } else {
+        s.update_tag = ""
+        s.status = "Vein ${vein.core.version()} is the latest release (${tag})"
+        notify_info(mut s, s.status.clone())
+    }
+}
+
+/// Open the release page: the exact tag the update check
+/// found, or the releases list when no check has run
+/// (/releases/latest 404s while every build is a
+/// prerelease, so it is never used). Opening it clears the update banner.
+priv fn apply_open_latest_release(mut s: State)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+{
+    if community_action_blocked(mut s, "Open latest release") { return }
+    let url = if s.update_tag.is_empty() {
+        "${vein.core.GITHUB_REPO_URL}/releases"
+    } else {
+        vein.core.release_url_for_tag(s.update_tag)
+    }
+    if url.is_empty() {
+        // update_tag only ever holds a validated tag, so
+        // this is defence in depth, not an expected path.
+        s.status = "Open latest release: no valid release tag known — run Check for updates first"
+        notify_error(mut s, s.status.clone())
+        return
+    }
+    s.update_tag = ""
+    open_community_url(mut s, url, "Opened the Vein release page on GitHub")
+}
+
+/// Toggle in-app notifications (palette Toggle
+/// notifications). View-only like the other toggles;
+/// turning off clears the current stack at once, turning
+/// on confirms with one info notification. Persists
+/// under the settings_persist gate; a failed save is
+/// silent in the status wording beyond the toggle state
+/// (the toggle still applies in memory), matching the
+/// other toggles.
+priv fn apply_toggle_notifications(mut s: State)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock }
+{
+    s.notifications_on = !s.notifications_on
+    let saved = if s.settings_persist {
+        save_settings_notifications(s.notifications_on)
+    } else {
+        true
+    }
+    let warn = if saved { "" } else {
+        " (could not save the setting; it may revert on restart)"
+    }
+    if s.notifications_on {
+        s.status = "Notifications: on${warn}"
+        notify_info(mut s, "Notifications: on")
+    } else {
+        s.notifications = []
+        s.status = "Notifications: off (status line still reports outcomes)${warn}"
+    }
+}
+
 priv fn palette_commands_list() -> Vec<str> {
     [
         "Save file", "Save all files", "Close tab", "Find in file",
@@ -1602,6 +1864,9 @@ priv fn palette_commands_list() -> Vec<str> {
         "Toggle auto-closing brackets",
         "Close other tabs", "Close saved tabs", "Close all tabs",
         "Reopen closed tab", "Move tab left", "Move tab right",
+        "Star on GitHub", "Send feedback", "Report a bug",
+        "Check for updates", "Open latest release",
+        "Toggle notifications",
         "Quit Vein",
     ]
 }
@@ -1610,7 +1875,7 @@ priv fn palette_results(s: State) -> Vec<str> {
     if s.palette_commands {
         // Every command stays discoverable: the limit is the
         // command count itself, so an empty query lists them
-        // all (49 today) in the scrolling window instead of
+        // all (55 today) in the scrolling window instead of
         // silently dropping the tail past a fixed cap.
         let commands = palette_commands_list()
         vein.core.fuzzy_filter(s.palette_query, commands, commands.len())
@@ -1620,7 +1885,7 @@ priv fn palette_results(s: State) -> Vec<str> {
 }
 
 /// Rows visible in the palette at once. palette_results can
-/// return every command (49 today) or up to 30 files, so
+/// return every command (55 today) or up to 30 files, so
 /// the box shows a window over them.
 priv const PALETTE_WINDOW: u64 = 14
 
@@ -1820,7 +2085,7 @@ pub fn format_agent_search_result(query: str, hits: Vec<vein.core.SearchHit>, sc
 
 /// Execute an approved read-only agent search. Results are stored
 /// for the user's NEXT Send — never auto-sent to the model.
-priv fn agent_search_flow(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+priv fn agent_search_flow(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if !s.agent.has_proposal || !s.agent.proposal.has_search { return }
     if !s.agent.proposal.valid {
         s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
@@ -1842,6 +2107,7 @@ priv fn agent_search_flow(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     agent_panel_note(mut s.agent,
         "Search done: ${s.agent_tool_result.lines().len()} result line(s). Review, then Send a follow-up to share results with the agent.")
     s.status = "Agent search done — results held until your next Send"
+    notify_info(mut s, s.status.clone())
 }
 
 /// Total run-history cap. Each run's output is already capped at
@@ -1940,7 +2206,9 @@ priv fn run_history_next(mut s: State) {
     }
 }
 
-priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process, std.sys.Env } {
+priv fn run_into_panel(mut s: State, cmdline: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock }
+{
     let (code, out) = run_command(s.root, cmdline)
     // History: append, never replace — earlier runs stay scrollable
     // (the panel renders the tail, so the newest run is in view),
@@ -1959,6 +2227,11 @@ priv fn run_into_panel(mut s: State, cmdline: str) needs { std.sys.Process, std.
         "Timed out after ${RUN_TIMEOUT_SECS}s (killed): ${cmdline}"
     } else {
         "Exited ${code}: ${cmdline}"
+    }
+    if code == 0 {
+        notify_info(mut s, "Run finished: ${cmdline}")
+    } else {
+        notify_error(mut s, s.status.clone())
     }
 }
 
@@ -2062,15 +2335,21 @@ priv fn refresh_bracket_cache(mut s: State) {
 }
 
 priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 {
+    // Info notifications auto-expire; with no timer thread
+    // upstream, expiry is pruned here on every message
+    // (an idle window keeps one until the next interaction
+    // — documented, and errors never expire this way).
+    s.notifications = vein.core.expire_notifications(
+        s.notifications, notification_now_secs())
     let cmds = handle_msg(mut s, move msg, move cmds)
     refresh_bracket_cache(mut s)
     move cmds
 }
 
 priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 {
     match move msg {
         .TreeClick { ix } => {
@@ -2194,7 +2473,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .SaveAndClose => {
             if s.confirm_close >= 0 {
                 let ix = s.confirm_close.to_u64()
-                if save_tab(mut s, ix) { do_close_tab(mut s, ix) }
+                if save_tab(mut s, ix, true) { do_close_tab(mut s, ix) }
             }
         }
         .CancelClose => {
@@ -2261,7 +2540,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
             handle_editor_key(mut s, key, shift, cmd, ctrl, opt, std.os.macos(), mut cmds)
         }
         .Save => {
-            if has_tab(s) { let _ = save_tab(mut s, s.active) }
+            if has_tab(s) { let _ = save_tab(mut s, s.active, true) }
         }
         .SaveAll => {
             // Palette-only (VS Code's Save All is a Ctrl+K S
@@ -2292,6 +2571,11 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                     "Saved ${saved} file(s)"
                 } else {
                     "Saved ${saved} file(s) — ${failed} not saved. ${first_failure}"
+                }
+                if failed == 0 {
+                    notify_info(mut s, s.status.clone())
+                } else {
+                    notify_error(mut s, s.status.clone())
                 }
             }
         }
@@ -2558,6 +2842,7 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
                 // lose the tabs that could not be saved.
                 let last = s.status.clone()
                 s.status = "${failed} tab(s) not saved — not quitting. ${last}"
+                notify_error(mut s, s.status.clone())
             }
         }
         .QuitDiscard => {
@@ -2971,6 +3256,21 @@ priv fn handle_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.C
         .ToggleTheme => apply_toggle_theme(mut s)
         .ToggleLineNumbers => apply_toggle_line_numbers(mut s)
         .ToggleAutoClose => apply_toggle_auto_close(mut s)
+        .StarOnGitHub => apply_star_on_github(mut s)
+        .DismissStarBanner => apply_dismiss_star_banner(mut s)
+        .SendFeedback => apply_feedback(mut s, false)
+        .ReportBug => apply_feedback(mut s, true)
+        .CheckForUpdates => apply_check_for_updates(mut s)
+        .OpenLatestRelease => apply_open_latest_release(mut s)
+        .DismissUpdate => {
+            s.update_tag = ""
+            s.status = "Update banner dismissed"
+        }
+        .ToggleNotifications => apply_toggle_notifications(mut s)
+        .DismissNotification { id } => {
+            s.notifications = vein.core.dismiss_notification(
+                s.notifications, id)
+        }
         .GitOpenPath { path } => {
             if open_path(mut s, path) { cmds.focus(editor_id()) }
         }
@@ -3464,7 +3764,7 @@ pub fn apply_text_to_buffer(mut buf: vein.core.Buffer, text: str) {
 }
 
 priv fn agent_send_flow(mut s: State, ask: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     let cfg = load_agent_config()
     agent_send_flow_with_config(mut s, ask, cfg)
@@ -3476,13 +3776,14 @@ priv fn agent_send_flow(mut s: State, ask: str)
 /// machine happens to have configured.
 priv fn agent_send_flow_with_config(
     mut s: State, ask: str, cfg: vein.core.AgentConfig,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
 {
     if !vein.core.config_ready(cfg) {
         s.agent.busy = false
         agent_panel_note(mut s.agent,
             "Agent not configured. Set VEIN_AGENT_BASE_URL, VEIN_AGENT_MODEL and VEIN_AGENT_API_KEY, or ~/.config/vein/config (base_url/model/api_key).")
         s.status = "Agent not configured"
+        notify_error(mut s, s.status.clone())
         return
     }
     let path = if has_tab(s) { s.tabs[s.active].path.clone() } else { "" }
@@ -3545,6 +3846,7 @@ priv fn agent_send_flow_with_config(
         if !s.agent.proposal.valid {
             s.status = "Proposal invalid: ${s.agent.proposal.invalid_reason}"
             agent_panel_note(mut s.agent, s.status.clone())
+            notify_error(mut s, s.status.clone())
             return
         }
         s.agent.sensitive = proposal_is_sensitive(s, s.agent.proposal.path)
@@ -3554,9 +3856,14 @@ priv fn agent_send_flow_with_config(
         }
     }
     s.status = s.agent.status.clone()
+    if reply_ok {
+        notify_info(mut s, "Agent reply ready")
+    } else {
+        notify_error(mut s, "Agent request failed — see the agent panel")
+    }
 }
 
-priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
+priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     if !s.agent.has_proposal || !s.agent.proposal.has_edit { return }
     if s.agent.proposal.valid && !agent_panel_can_apply(s.agent) {
         s.status = "Review the full diff first — page to the end before Apply."
@@ -3672,6 +3979,7 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
     if !write_file(s.root, path, encoded) {
         s.status = "Could not write ${path}"
         agent_panel_note(mut s.agent, s.status.clone())
+        notify_error(mut s, s.status.clone())
         return
     }
     if ix >= 0 {
@@ -3710,10 +4018,11 @@ priv fn agent_apply_flow(mut s: State) needs { std.sys.Fs } {
     if s.status.starts_with("Applied edit to") == false {
         s.status = "Applied agent edit: ${path}"
     }
+    notify_info(mut s, "Applied agent edit: ${path}")
 }
 
 priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 {
     if name == "Save file" {
         cmds.send(.Save)
@@ -3816,6 +4125,18 @@ priv fn run_palette_command(mut s: State, name: str, mut cmds: ui.Cmds<Msg>)
         cmds.send(.MoveTab { delta: -1 })
     } else if name == "Move tab right" {
         cmds.send(.MoveTab { delta: 1 })
+    } else if name == "Star on GitHub" {
+        cmds.send(.StarOnGitHub)
+    } else if name == "Send feedback" {
+        cmds.send(.SendFeedback)
+    } else if name == "Report a bug" {
+        cmds.send(.ReportBug)
+    } else if name == "Check for updates" {
+        cmds.send(.CheckForUpdates)
+    } else if name == "Open latest release" {
+        cmds.send(.OpenLatestRelease)
+    } else if name == "Toggle notifications" {
+        cmds.send(.ToggleNotifications)
     } else if name == "Keyboard shortcuts" {
         if !s.show_help { cmds.send(.ToggleHelp) }
     }
@@ -4598,6 +4919,7 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 v.col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                     draw_tabs(s, mut v, th)
+                    draw_banners(s, mut v, th)
                     if s.confirm_close >= 0 && s.confirm_close.to_u64() < s.tabs.len() {
                         let ix = s.confirm_close.to_u64()
                         v.row("confirm", ui.Box {
@@ -4675,6 +4997,56 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.show_help {
             draw_help(mut v, th, light)
+        }
+    }
+}
+
+/// Banner stack under the tab bar, above the editor (and
+/// the welcome screen): the first-open star banner, the
+/// update-available row, then in-app notifications.
+/// Flat Banner A rows — hairline panel, one accent dot,
+/// text, plain buttons; no emoji, no OS notification.
+/// Every row is dismissible and none blocks input: the
+/// editor below stays live, and editor_chrome_h accounts
+/// for these rows so geometry never drifts.
+priv fn draw_banners(s: State, mut v: ui.View<Msg>, th: VeinStyles) {
+    if !s.star_banner_dismissed {
+        v.row("starbanner", ui.Box {
+            h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: th.panel,
+        }) { mut v =>
+            v.text("stardot", "●", th.dirty_dot)
+            v.text("startext", "Enjoying Vein? Star it on GitHub", th.text)
+            v.button_styled("star", "Star", th.primary_btn, .StarOnGitHub)
+            v.button_styled("stardismiss", "Dismiss", th.ghost_btn,
+                .DismissStarBanner)
+            v.space()
+        }
+    }
+    if !s.update_tag.is_empty() {
+        v.row("updatebanner", ui.Box {
+            h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: th.panel,
+        }) { mut v =>
+            v.text("updatedot", "●", th.dirty_dot)
+            v.text("updatetext",
+                "Vein ${s.update_tag} is available (you have ${vein.core.version()})",
+                th.text)
+            v.button_styled("openrelease", "Open release",
+                th.primary_btn, .OpenLatestRelease)
+            v.button_styled("updatedismiss", "Dismiss", th.ghost_btn,
+                .DismissUpdate)
+            v.space()
+        }
+    }
+    for i in 0..s.notifications.len() {
+        let n = s.notifications[i]
+        v.row_at("notification", i, ui.Box {
+            h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, style: th.panel,
+        }) { mut v =>
+            v.text("ndot", "●", if n.error { th.remove } else { th.add })
+            v.text("ntext", n.text, th.text)
+            v.space()
+            v.button_styled("ndismiss", "×", th.ghost_btn,
+                .DismissNotification { id: n.id })
         }
     }
 }

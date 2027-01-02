@@ -59,7 +59,10 @@ API is shaped so the shell could swap renderers.
   shell's find-in-files panel), fuzzy match, syntax
   lexer (spans), unified-diff generation + patch apply/reject, path-traversal
   guard, agent config parsing, settings file parse/render (editor font
-  size, theme, line-numbers and auto-close persistence), OpenAI-compatible
+  size, theme, line-numbers, auto-close, star-banner dismissal and
+  notifications persistence), community links / update-check parsing /
+  notification queue (`community.blood` — fixed GitHub URLs, version
+  comparison, release-tag scan), OpenAI-compatible
   request building + response parsing, branding constants.
 - `app/` — package `vein`, entry `vein.main`. Native `ui` shell: window,
   file tree, tabs, editor surface, command palette, find-in-file bar,
@@ -67,8 +70,8 @@ API is shaped so the shell could swap renderers.
   read/write (guarded to the workspace — Vein's own file access only),
   process execution (user-entered or explicitly approved only; **not**
   confined, see Security model), env/config for the agent key, and the
-  settings file (editor font size, theme, line numbers, auto-close;
-  separate
+  settings file (editor font size, theme, line numbers, auto-close,
+  star-banner dismissal, notifications; separate
   from the agent config, symlinked settings file/`vein` directory
   refused, atomic writes).
 - `site/` — static showcase site (no framework), on GitHub Pages

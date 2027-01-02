@@ -36,8 +36,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 332 tests pass in this tree
-(196 core + 136 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 347 tests pass in this tree
+(205 core + 142 app, headless; unreleased — the downloadable
 v0.3.0-dev binaries are the earlier 317-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -48,7 +48,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), expand selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 196 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), expand selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 205 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -96,20 +96,19 @@ command-history recall below
 are in the downloadable v0.3.0-dev binaries (new since v0.2.0-dev).
 Move tab left/right (Ctrl/Cmd+Shift+PageUp/PageDown, also
 Move tab left / Move tab right in the command palette; the
-active tab swaps with its neighbour and stays active) and
+active tab swaps with its neighbour and stays active),
 Close all tabs (command palette; unsaved tabs are never
 closed silently, so they stay open and the status line
 reports how many were kept), Save all files (command
 palette only — no keyboard chord; dirty tabs are saved in
 tab order past failures, clean tabs are not rewritten, and
 the status line reports how many were saved and how many
-were not), and Expand selection (command palette only —
-Shift+Alt/Option+Right already extends by word; each
-invoke widens the selection one stage: word at the caret,
-then the full content of the line(s) touched, then the
-whole buffer) are unreleased for the next
-prerelease; they are not in the downloadable v0.3.0-dev
-binaries (the 317-test build).
+were not), Expand selection (command palette only;
+word, then line(s) content, then whole buffer, one stage
+per invoke), and the star banner / feedback / manual update
+check / in-app notifications below are unreleased for the
+next prerelease; they are not in the downloadable
+v0.3.0-dev binaries (the 317-test build).
 
 - **Editor** — open a workspace folder, file tree, tabs, multiline editing,
   dirty indicators, save, find/replace in file, find in files
@@ -228,7 +227,7 @@ binaries (the 317-test build).
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 49 commands are
+  selection through longer result lists (all 55 commands are
   listed on an empty query, reverse-lines, convert-indentation, transform,
   zoom, theme, line-numbers, auto-closing, bulk tab-close,
   reopen-closed-tab, move-tab, save-all-files and expand-selection commands included). The bulk tab-close commands
@@ -270,6 +269,26 @@ binaries (the 317-test build).
   Clear or switching workspace drops the history).
 - **Git panel** — branch, changed files, diff view. Explicit per-workspace
   trust opt-in: git never runs just because you opened a folder.
+- **Star, feedback, updates, notifications** (unreleased) — a
+  first-open banner ("Enjoying Vein? Star it on GitHub", Star /
+  Dismiss) that never shows again once dismissed or starred
+  (`star_banner = dismissed` in the settings file, separate from
+  the agent config); Star on GitHub, Send feedback and Report a
+  bug in the command palette open the repo / a prefilled GitHub
+  issue form in your browser (version and OS placeholders you can
+  edit or delete — Vein sends nothing itself); Check for updates
+  (palette only) makes one manual GET to the GitHub releases API
+  and reports whether a newer release exists, with Open latest
+  release to view it — **no startup check, no auto-download or
+  install, no telemetry**; the only data sent is that plain GET
+  with a `Vein/<version>` User-Agent, and GitHub sees your IP as
+  with any web request. In-app notifications (a dismissible
+  banner stack under the tab bar, no OS notification permission)
+  report update availability and save/agent/run completion or
+  failure; info entries auto-expire, errors stay until dismissed,
+  and Toggle notifications in the palette turns them off
+  (persisted as `notifications = on|off`; the status line always
+  reports outcomes either way).
 
 Known limits: no editor clipboard yet (text fields only — upstream `ui`
 does not expose the clipboard to `ui.run` callbacks), no streaming or
@@ -378,9 +397,10 @@ in the repo or the site.
 
 - **Now (`0.3.0-dev`)** — editor, palette, agent diffs, run + git panels,
   find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
-  Move tab left/right, Close all tabs, Save all files and
-  Expand selection are unreleased for the next prerelease
-  (332 tests in this tree;
+  Move tab left/right, Close all tabs, Save all files, Expand selection, the
+  star banner, feedback/bug links, the manual update check
+  and in-app notifications are
+  unreleased for the next prerelease (347 tests in this tree;
   downloadable binaries are the 317-test build).
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);

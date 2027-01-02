@@ -1,0 +1,703 @@
+/// Community links, update-check parsing, and the in-app
+/// notification queue: pure logic only (package caps: []).
+/// Host effects — opening a browser, the manual update-check
+/// curl, settings persistence — live in app/host.blood and
+/// app/main.blood. Nothing here touches the network, and no
+/// function here is called at startup: the update check runs
+/// only when the user picks "Check for updates" (see
+/// host.check_for_updates for the privacy note).
+namespace vein.core
+
+/// The one repository every community link points at. Fixed
+/// in code, never derived from workspace/agent/user input, so
+/// the opener allowlist below can be exact.
+pub const GITHUB_REPO_URL: str = "https://github.com/californiaAlmonds/vein-code"
+
+/// GitHub releases API endpoint for the manual update check.
+/// This is the list endpoint, not /releases/latest: /latest
+/// excludes prereleases, and every Vein build so far is a
+/// -dev prerelease, so /latest would 404 (or miss the newest
+/// dev build) and the check could never report an update.
+/// The host asks for the newest few and
+/// newest_release_tag picks the highest valid version.
+pub const GITHUB_RELEASES_API_URL: str =
+    "https://api.github.com/repos/californiaAlmonds/vein-code/releases?per_page=10"
+
+/// Percent-encode `text` for a URL query value (RFC 3986):
+/// unreserved bytes (A-Z a-z 0-9 - _ . ~) pass through,
+/// everything else — spaces, newlines, &, =, #, quotes,
+/// non-ASCII UTF-8 bytes — becomes %XX with uppercase hex.
+/// Encoding every interpolated value is what makes the
+/// prefilled-issue URLs below injection-proof: a version or
+/// OS string containing `&title=` or a newline can only ever
+/// land inside its own parameter.
+pub fn url_encode(text: str) -> str {
+    let hex: str = "0123456789ABCDEF"
+    let out: str = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let unreserved = (b >= 'A' && b <= 'Z')
+            || (b >= 'a' && b <= 'z')
+            || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '~'
+        if unreserved {
+            out.push(text[i..i + 1])
+        } else {
+            let hi = (b / 16).to_u64()
+            let lo = (b % 16).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+/// Prefilled "new issue" URL for feedback. The user reviews
+/// and submits it in their browser; Vein sends nothing.
+/// Version/OS are placeholders the user can edit or delete
+/// before submitting — they are the only build facts in the
+/// template, and both are URL-encoded.
+pub fn feedback_issue_url(version: str, os_name: str) -> str {
+    let title = "Feedback: "
+    let body = "What worked, what did not, what should Vein do next?\n\n\n---\nVein version: ${version}\nOS: ${os_name}\n"
+    "${GITHUB_REPO_URL}/issues/new?title=${url_encode(title)}&body=${url_encode(body)}"
+}
+
+/// Prefilled "new issue" URL for a bug report; same
+/// review-in-browser, encode-everything rules as feedback.
+pub fn bug_issue_url(version: str, os_name: str) -> str {
+    let title = "Bug: "
+    let body = "What happened?\n\n\nSteps to reproduce:\n1. \n2. \n\nExpected:\n\n\n---\nVein version: ${version}\nOS: ${os_name}\n"
+    "${GITHUB_REPO_URL}/issues/new?title=${url_encode(title)}&body=${url_encode(body)}"
+}
+
+/// Release-page URL for a validated tag ("v0.4.0-dev" or
+/// "0.4.0-dev" both normalise to .../tag/v0.4.0-dev), or ""
+/// when the tag is not a version this build understands —
+/// a tag from the network is never pasted into a URL raw.
+pub fn release_url_for_tag(tag: str) -> str {
+    match parse_version(tag) {
+        .Some(v) => {
+            // Rebuild from the parsed components, never paste
+            // the raw tag: build metadata (+...) is dropped,
+            // so a hostile tag such as v9.9.9+../../evil can
+            // only ever normalise to .../tag/v9.9.9.
+            let core = "${v.major}.${v.minor}.${v.patch}"
+            if v.prerelease.is_empty() {
+                "${GITHUB_REPO_URL}/releases/tag/v${core}"
+            } else {
+                "${GITHUB_REPO_URL}/releases/tag/v${core}-${v.prerelease}"
+            }
+        }
+        .None => ""
+    }
+}
+
+/// True only for the fixed community URLs Vein itself
+/// builds: the repo root (star), the releases list (not /latest, which
+/// 404s while every build is a prerelease),
+/// a validated release tag page, and the prefilled
+/// issues/new form with an encoded query. Everything else —
+/// other hosts, other repos, userinfo tricks, spaces or
+/// control characters, quotes/backslashes that could break
+/// an opener's argument parsing — is refused. The host
+/// opener checks this before spawning anything, so even a
+/// future caller bug cannot turn open_url into "open any
+/// URL / any local file".
+pub fn is_allowed_vein_url(url: str) -> bool {
+    if url.is_empty() || url.len() > 4096 { return false }
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= 32 || b == 127 || b == '"' || b == '\'' || b == '\\'
+            || b == '<' || b == '>' || b == '`' {
+            return false
+        }
+    }
+    if url == GITHUB_REPO_URL { return true }
+    if url == "${GITHUB_REPO_URL}/releases" { return true }
+    let tag_prefix = "${GITHUB_REPO_URL}/releases/tag/"
+    if url.starts_with(tag_prefix) {
+        let tag = url[tag_prefix.len()..url.len()]
+        return !release_url_for_tag(tag).is_empty()
+            && release_url_for_tag(tag) == url
+    }
+    let issue_prefix = "${GITHUB_REPO_URL}/issues/new?"
+    if url.starts_with(issue_prefix) {
+        // Only title=/body= parameters, in either order, with
+        // percent-encoded values (no raw # fragment, which
+        // would silently truncate the prefill).
+        if url.contains("#") { return false }
+        let query = url[issue_prefix.len()..url.len()].clone()
+        if query.is_empty() { return false }
+        for pair in query.split("&") {
+            if !pair.starts_with("title=") && !pair.starts_with("body=") {
+                return false
+            }
+        }
+        return true
+    }
+    false
+}
+
+/// Opener program + argv for `platform` ("windows",
+/// "macos", anything else = Linux/other POSIX), or
+/// ("", []) when the URL is not allowlisted. The URL is
+/// always exactly one argv entry and no shell is involved,
+/// so `&` in an issue URL cannot split into a second
+/// command. Windows deliberately avoids `cmd /C start`:
+/// cmd re-parses its command line and an `&` in the URL
+/// would start a new command even when quoted;
+/// rundll32's FileProtocolHandler takes the URL as one
+/// argument and opens the default browser the same way.
+pub fn opener_argv(platform: str, url: str) -> (str, Vec<str>) {
+    let empty: Vec<str> = []
+    if !is_allowed_vein_url(url) { return ("", empty) }
+    if platform == "windows" {
+        ("rundll32", ["url.dll,FileProtocolHandler", url.clone()])
+    } else if platform == "macos" {
+        ("open", [url.clone()])
+    } else {
+        ("xdg-open", [url.clone()])
+    }
+}
+
+// ------------------------------------------------------------ versions
+
+/// A parsed version: numeric core plus prerelease suffix
+/// ("" for a release, "dev" for 0.3.0-dev). Build metadata
+/// (+...) is accepted and ignored for ordering, per semver.
+pub struct ParsedVersion {
+    pub major: u64 = 0
+    pub minor: u64 = 0
+    pub patch: u64 = 0
+    pub prerelease: str = ""
+}
+
+/// Parse "v0.3.0-dev" / "0.3.0" / "1.2" style versions.
+/// One to three numeric components (missing ones are 0), an
+/// optional leading v, an optional -prerelease of
+/// dot-separated [0-9A-Za-z-] identifiers, optional
+/// +build metadata. None for anything else — empty,
+/// non-numeric core, leading zeros are tolerated (tags in
+/// the wild have them), huge components (> 1e9) refused so
+/// arithmetic can never wrap.
+pub fn parse_version(text: str) -> Option<ParsedVersion> {
+    let s = text.trim()
+    let s = if s.starts_with("v") || s.starts_with("V") {
+        s[1..s.len()].clone()
+    } else {
+        s.clone()
+    }
+    if s.is_empty() { return .None }
+    // Split off +build metadata first (it may contain '-').
+    let plus = s.find("+") ?? s.len()
+    if plus < s.len() && !valid_prerelease(s[plus + 1..s.len()]) {
+        return .None
+    }
+    let main = s[0..plus]
+    let dash = main.find("-") ?? main.len()
+    let core = main[0..dash].clone()
+    let prerelease = if dash < main.len() {
+        main[dash + 1..main.len()].clone()
+    } else {
+        ""
+    }
+    if dash < main.len() && !valid_prerelease(prerelease) {
+        return .None
+    }
+    let parts = core.split(".")
+    if parts.len() == 0 || parts.len() > 3 { return .None }
+    let nums: Vec<u64> = [0, 0, 0]
+    for i in 0..parts.len() {
+        match parse_version_component(parts[i]) {
+            .Some(n) => nums[i] = n
+            .None => return .None
+        }
+    }
+    .Some(ParsedVersion {
+        major: nums[0], minor: nums[1], patch: nums[2],
+        prerelease: move prerelease,
+    })
+}
+
+priv fn parse_version_component(part: str) -> Option<u64> {
+    if part.is_empty() || part.len() > 10 { return .None }
+    let n: u64 = 0
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+        if n > 1000000000 { return .None }
+    }
+    .Some(n)
+}
+
+priv fn valid_prerelease(pre: str) -> bool {
+    if pre.is_empty() { return false }
+    for ident in pre.split(".") {
+        if ident.is_empty() { return false }
+        for i in 0..ident.len() {
+            let b = ident.byte(i)
+            let ok = (b >= '0' && b <= '9')
+                || (b >= 'A' && b <= 'Z')
+                || (b >= 'a' && b <= 'z')
+                || b == '-'
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+/// Order two versions: -1 / 0 / 1, or None when either is
+/// unparseable. Numeric core first; a release outranks its
+/// own prereleases (0.3.0-dev < 0.3.0); prerelease
+/// identifiers compare semver-style (numeric < alphanumeric,
+/// numeric by value, alphanumeric lexically, shorter list
+/// first when it is a prefix). So 0.3.0-dev < 0.4.0-dev and
+/// 0.3.0 < 0.4.0-dev both hold.
+pub fn compare_versions(a: str, b: str) -> Option<i64> {
+    let pa = match parse_version(a) {
+        .Some(v) => v
+        .None => return .None
+    }
+    let pb = match parse_version(b) {
+        .Some(v) => v
+        .None => return .None
+    }
+    if pa.major != pb.major {
+        return .Some(if pa.major < pb.major { -1 } else { 1 })
+    }
+    if pa.minor != pb.minor {
+        return .Some(if pa.minor < pb.minor { -1 } else { 1 })
+    }
+    if pa.patch != pb.patch {
+        return .Some(if pa.patch < pb.patch { -1 } else { 1 })
+    }
+    if pa.prerelease.is_empty() && pb.prerelease.is_empty() {
+        return .Some(0)
+    }
+    if pa.prerelease.is_empty() { return .Some(1) }
+    if pb.prerelease.is_empty() { return .Some(-1) }
+    let a_ids = pa.prerelease.split(".")
+    let b_ids = pb.prerelease.split(".")
+    let shared = if a_ids.len() < b_ids.len() { a_ids.len() } else { b_ids.len() }
+    for i in 0..shared {
+        let c = compare_prerelease_ident(a_ids[i], b_ids[i])
+        if c != 0 { return .Some(c) }
+    }
+    if a_ids.len() == b_ids.len() { .Some(0) }
+    else if a_ids.len() < b_ids.len() { .Some(-1) }
+    else { .Some(1) }
+}
+
+priv fn compare_prerelease_ident(a: str, b: str) -> i64 {
+    let a_num = parse_version_component(a)
+    let b_num = parse_version_component(b)
+    match (a_num, b_num) {
+        (.Some(x), .Some(y)) => {
+            if x == y { 0 } else if x < y { -1 } else { 1 }
+        }
+        (.Some(_), .None) => -1
+        (.None, .Some(_)) => 1
+        (.None, .None) => {
+            // Byte-lexical; identifiers are ASCII-only here.
+            let shared = if a.len() < b.len() { a.len() } else { b.len() }
+            for i in 0..shared {
+                if a.byte(i) != b.byte(i) {
+                    return if a.byte(i) < b.byte(i) { -1 } else { 1 }
+                }
+            }
+            if a.len() == b.len() { 0 }
+            else if a.len() < b.len() { -1 }
+            else { 1 }
+        }
+    }
+}
+
+/// True when `latest` is a strictly newer version than
+/// `current`. Unparseable input is never an update.
+pub fn update_available(current: str, latest: str) -> bool {
+    match compare_versions(latest, current) {
+        .Some(c) => c > 0
+        .None => false
+    }
+}
+
+/// Every `"tag_name": "..."` value in a GitHub releases API
+/// response, in order, keeping only values that parse as
+/// versions. Deliberately a narrow scan, not a JSON parser:
+/// the only field the update check needs is tag_name, the
+/// response is size-capped by the host, and a value that is
+/// not a clean version is dropped rather than trusted.
+/// Escaped characters inside the string are handled for
+/// \" \\ \/ only; any other escape (or a control character)
+/// invalidates that value.
+pub fn parse_release_tags(json: str) -> Vec<str> {
+    let tags: Vec<str> = []
+    let needle = "\"tag_name\""
+    let from: u64 = 0
+    loop {
+        let at = json.find_from(needle, from) ?? json.len()
+        if at >= json.len() { break }
+        let i = at + needle.len()
+        from = i
+        // Skip whitespace, expect ':', whitespace, '"'.
+        while i < json.len() && is_json_space(json.byte(i)) { i += 1 }
+        if i >= json.len() || json.byte(i) != ':' { continue }
+        i += 1
+        while i < json.len() && is_json_space(json.byte(i)) { i += 1 }
+        if i >= json.len() || json.byte(i) != '"' { continue }
+        i += 1
+        let value: str = ""
+        let valid = true
+        let closed = false
+        while i < json.len() {
+            let b = json.byte(i)
+            if b == '"' {
+                closed = true
+                i += 1
+                break
+            } else if b == '\\' {
+                if i + 1 >= json.len() { valid = false; break }
+                let esc = json.byte(i + 1)
+                if esc == '"' || esc == '\\' || esc == '/' {
+                    value.push(json[i + 1..i + 2])
+                    i += 2
+                } else {
+                    valid = false
+                    break
+                }
+            } else if b < 32 {
+                valid = false
+                break
+            } else {
+                // Copy one whole UTF-8 character.
+                let j = i + 1
+                while j < json.len() && !json.is_char_boundary(j) { j += 1 }
+                value.push(json[i..j])
+                i = j
+            }
+        }
+        from = i
+        if valid && closed && parse_version(value).is_some() {
+            tags.push(move value)
+        }
+    }
+    tags
+}
+
+priv fn is_json_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// The highest valid release tag in an API response, or ""
+/// when there is none (empty list, error JSON, garbage).
+/// Ties keep the first seen.
+pub fn newest_release_tag(json: str) -> str {
+    let best = ""
+    for tag in parse_release_tags(json) {
+        if best.is_empty() {
+            best = tag.clone()
+        } else {
+            match compare_versions(tag, best) {
+                .Some(c) => if c > 0 { best = tag.clone() }
+                .None => {}
+            }
+        }
+    }
+    best
+}
+
+// -------------------------------------------------------- notifications
+
+/// One in-app notification (toast/banner). `error` entries
+/// persist until dismissed (expires_at is ignored, kept 0);
+/// info entries auto-expire at expires_at (seconds on the
+/// caller's monotonic clock). Ids are caller-assigned and
+/// unique per session, so dismissal is exact even when two
+/// entries share text.
+pub struct Notification {
+    pub id: u64 = 0
+    pub text: str = ""
+    pub error: bool = false
+    pub expires_at: u64 = 0
+}
+
+/// Most notifications shown at once. Bounded so a failure
+/// loop cannot grow the banner stack (or memory) without
+/// limit; see push_notification for what drops.
+pub const NOTIFICATION_CAP: u64 = 5
+
+/// How long an info notification stays, in seconds.
+pub const NOTIFICATION_INFO_TTL_SECS: u64 = 8
+
+/// Add a notification, returning the new queue. Rules:
+/// - identical text+kind already queued: refresh it in
+///   place (new expiry, same position/id) instead of
+///   stacking duplicates — repeated Save failures are one
+///   banner, not five;
+/// - at the cap, the oldest info entry drops first; if
+///   every entry is an error and the new one is info, the
+///   new info is dropped (errors persist until dismissed);
+///   a new error at an all-error cap replaces the oldest
+///   error, the one bounded-memory exception, since the
+///   alternative is silently swallowing the newest failure.
+/// Empty text adds nothing.
+pub fn push_notification(
+    queue: Vec<Notification>,
+    id: u64,
+    text: str,
+    error: bool,
+    now_secs: u64,
+) -> Vec<Notification> {
+    let out: Vec<Notification> = []
+    for n in queue { out.push(n.clone()) }
+    if text.trim().is_empty() { return out }
+    for i in 0..out.len() {
+        if out[i].text == text && out[i].error == error {
+            if !error {
+                out[i].expires_at = now_secs + NOTIFICATION_INFO_TTL_SECS
+            }
+            return out
+        }
+    }
+    if out.len() >= NOTIFICATION_CAP {
+        let drop_ix: i64 = -1
+        for i in 0..out.len() {
+            if !out[i].error { drop_ix = i.to_i64(); break }
+        }
+        if drop_ix < 0 {
+            if !error { return out }
+            drop_ix = 0
+        }
+        let kept: Vec<Notification> = []
+        for i in 0..out.len() {
+            if i.to_i64() != drop_ix { kept.push(out[i].clone()) }
+        }
+        out = move kept
+    }
+    out.push(Notification {
+        id: id,
+        text: text.clone(),
+        error: error,
+        expires_at: if error { 0 } else { now_secs + NOTIFICATION_INFO_TTL_SECS },
+    })
+    out
+}
+
+/// Drop info entries whose expiry has passed (expires_at
+/// <= now). Errors never expire here. Called by the shell
+/// on every handled message — there is no timer thread
+/// upstream, so an idle window keeps an info banner until
+/// the next interaction, which the docs state plainly.
+pub fn expire_notifications(
+    queue: Vec<Notification>, now_secs: u64,
+) -> Vec<Notification> {
+    let out: Vec<Notification> = []
+    for n in queue {
+        if n.error || n.expires_at > now_secs {
+            out.push(n.clone())
+        }
+    }
+    out
+}
+
+/// Remove the entry with `id` (the dismiss button). Unknown
+/// ids are a clean no-op.
+pub fn dismiss_notification(
+    queue: Vec<Notification>, id: u64,
+) -> Vec<Notification> {
+    let out: Vec<Notification> = []
+    for n in queue {
+        if n.id != id { out.push(n.clone()) }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- tests
+
+test "community: url_encode escapes everything non-unreserved" {
+    assert url_encode("abcXYZ019-_.~") == "abcXYZ019-_.~"
+    assert url_encode("a b") == "a%20b"
+    assert url_encode("a&b=c#d") == "a%26b%3Dc%23d"
+    assert url_encode("line1\nline2") == "line1%0Aline2"
+    assert url_encode("\"quoted\" 'x'") == "%22quoted%22%20%27x%27"
+    assert url_encode("100% +plus") == "100%25%20%2Bplus"
+    // Non-ASCII encodes per UTF-8 byte.
+    assert url_encode("café") == "caf%C3%A9"
+    assert url_encode("") == ""
+}
+
+test "community: feedback and bug urls are prefilled and encoded" {
+    let fb = feedback_issue_url("0.3.0-dev", "Linux")
+    assert fb.starts_with(
+        "https://github.com/californiaAlmonds/vein-code/issues/new?title=")
+    assert fb.contains("Feedback%3A%20")
+    assert fb.contains("Vein%20version%3A%200.3.0-dev")
+    assert fb.contains("OS%3A%20Linux")
+    assert is_allowed_vein_url(fb)
+    let bug = bug_issue_url("0.3.0-dev", "Windows")
+    assert bug.contains("Bug%3A%20")
+    assert bug.contains("Steps%20to%20reproduce")
+    assert is_allowed_vein_url(bug)
+    // Hostile version/OS strings cannot break out of their
+    // parameter: &, =, # and newlines all arrive encoded.
+    let evil = bug_issue_url("x&title=pwned#frag", "OS\nInjected: yes")
+    assert !evil.contains("&title=pwned")
+    assert !evil.contains("#")
+    assert evil.contains("%26title%3Dpwned%23frag")
+    assert is_allowed_vein_url(evil)
+}
+
+test "community: opener allowlist is exact and argv has no shell" {
+    assert is_allowed_vein_url(GITHUB_REPO_URL)
+    assert is_allowed_vein_url("${GITHUB_REPO_URL}/releases")
+    assert is_allowed_vein_url("${GITHUB_REPO_URL}/releases")
+    assert !is_allowed_vein_url("${GITHUB_REPO_URL}/releases/latest")
+    assert is_allowed_vein_url("${GITHUB_REPO_URL}/releases/tag/v0.4.0-dev")
+    assert !is_allowed_vein_url("https://github.com/californiaAlmonds/other")
+    assert !is_allowed_vein_url("https://github.com.evil.example/californiaAlmonds/vein-code")
+    assert !is_allowed_vein_url("https://user@github.com/californiaAlmonds/vein-code")
+    assert !is_allowed_vein_url("${GITHUB_REPO_URL}/releases/tag/../../issues")
+    assert !is_allowed_vein_url("${GITHUB_REPO_URL}/issues/new?title=x&labels=bug")
+    assert !is_allowed_vein_url("${GITHUB_REPO_URL}/issues/new?title=a b")
+    assert !is_allowed_vein_url("file:///etc/passwd")
+    assert !is_allowed_vein_url("")
+    assert release_url_for_tag("v0.4.0-dev")
+        == "${GITHUB_REPO_URL}/releases/tag/v0.4.0-dev"
+    assert release_url_for_tag("0.4.0")
+        == "${GITHUB_REPO_URL}/releases/tag/v0.4.0"
+    assert release_url_for_tag("../../etc") == ""
+    // Hostile build metadata can never reach the URL: it is
+    // either rejected outright or dropped by reconstruction.
+    assert release_url_for_tag("v9.9.9+../../evil") == ""
+    assert release_url_for_tag("v9.9.9+build.1")
+        == "${GITHUB_REPO_URL}/releases/tag/v9.9.9"
+    assert !is_allowed_vein_url(
+        "${GITHUB_REPO_URL}/releases/tag/v9.9.9+../../evil")
+    assert parse_version("v1.2.3+../../evil").is_none()
+    assert parse_version("v1.2.3+build.1").is_some()
+    assert release_url_for_tag("not-a-version") == ""
+    // One argv entry for the URL on every platform; refused
+    // URLs produce no program at all.
+    let (prog, args) = opener_argv("linux", GITHUB_REPO_URL)
+    assert prog == "xdg-open" && args.len() == 1 && args[0] == GITHUB_REPO_URL
+    let (prog2, args2) = opener_argv("macos", GITHUB_REPO_URL)
+    assert prog2 == "open" && args2.len() == 1
+    let (prog3, args3) = opener_argv("windows", feedback_issue_url("0.3.0-dev", "Windows"))
+    assert prog3 == "rundll32" && args3.len() == 2
+    assert args3[1].contains("&body=")
+    let (prog4, args4) = opener_argv("linux", "https://evil.example/")
+    assert prog4.is_empty() && args4.len() == 0
+}
+
+test "community: version parsing accepts tags, rejects garbage" {
+    let v = parse_version("v0.3.0-dev")
+    assert v.is_some()
+    match v {
+        .Some(p) => {
+            assert p.major == 0 && p.minor == 3 && p.patch == 0
+            assert p.prerelease == "dev"
+        }
+        .None => assert false
+    }
+    assert parse_version("0.3.0").is_some()
+    assert parse_version("1.2").is_some()
+    assert parse_version("  v1.0.0+build.5 ").is_some()
+    assert parse_version("").is_none()
+    assert parse_version("v").is_none()
+    assert parse_version("x.y.z").is_none()
+    assert parse_version("1.2.3.4").is_none()
+    assert parse_version("1..2").is_none()
+    assert parse_version("1.2.3-").is_none()
+    assert parse_version("1.2.3-dev..1").is_none()
+    assert parse_version("1.2.3-dev_1").is_none()
+    assert parse_version("-1.2.3").is_none()
+    assert parse_version("99999999999.0.0").is_none()
+}
+
+test "community: version ordering, dev before release" {
+    assert compare_versions("0.3.0-dev", "0.3.0") == .Some(-1)
+    assert compare_versions("0.3.0", "0.3.0-dev") == .Some(1)
+    assert compare_versions("0.3.0-dev", "0.4.0-dev") == .Some(-1)
+    assert compare_versions("0.3.0", "0.4.0-dev") == .Some(-1)
+    assert compare_versions("v0.3.0-dev", "0.3.0-dev") == .Some(0)
+    assert compare_versions("1.0.0", "0.9.9") == .Some(1)
+    assert compare_versions("0.3.1-dev", "0.3.0") == .Some(1)
+    assert compare_versions("1.0.0-alpha", "1.0.0-alpha.1") == .Some(-1)
+    assert compare_versions("1.0.0-alpha.1", "1.0.0-alpha.beta") == .Some(-1)
+    assert compare_versions("1.0.0-rc.2", "1.0.0-rc.10") == .Some(-1)
+    assert compare_versions("garbage", "0.3.0").is_none()
+    assert update_available("0.3.0-dev", "v0.3.0")
+    assert update_available("0.3.0-dev", "v0.4.0-dev")
+    assert !update_available("0.3.0-dev", "v0.3.0-dev")
+    assert !update_available("0.3.0", "v0.3.0-dev")
+    assert !update_available("0.3.0-dev", "not-a-tag")
+}
+
+test "community: release tag scan picks the newest valid tag" {
+    let json = "[{\"tag_name\":\"v0.2.0-dev\",\"name\":\"old\"},{\"tag_name\": \"v0.4.0-dev\"},{\"tag_name\":\"v0.3.0\"},{\"tag_name\":\"nightly\"},{\"other\":\"v9.9.9\"}]"
+    let tags = parse_release_tags(json)
+    assert tags.len() == 3
+    assert newest_release_tag(json) == "v0.4.0-dev"
+    assert newest_release_tag("[]") == ""
+    assert newest_release_tag("{\"message\":\"Not Found\"}") == ""
+    assert newest_release_tag("not json at all") == ""
+    assert newest_release_tag("") == ""
+    // A tag_name mentioned inside a string value with an
+    // escaped quote does not yield a phantom version.
+    let tricky = "[{\"body\":\"see \\\"tag_name\\\": \\\"v9.9.9\\\"\",\"tag_name\":\"v0.3.0-dev\"}]"
+    assert newest_release_tag(tricky) == "v0.3.0-dev"
+}
+
+test "community: notification queue push, dedupe, cap, expiry, dismiss" {
+    let q: Vec<Notification> = []
+    let q = push_notification(q, 1, "Saved a.txt", false, 100)
+    assert q.len() == 1 && !q[0].error && q[0].expires_at == 108
+    let q = push_notification(q, 2, "Save failed: b.txt", true, 100)
+    assert q.len() == 2 && q[1].error && q[1].expires_at == 0
+    // Duplicate text+kind refreshes instead of stacking.
+    let q = push_notification(q, 3, "Saved a.txt", false, 105)
+    assert q.len() == 2 && q[0].id == 1 && q[0].expires_at == 113
+    // Same text as the other kind is a different entry.
+    let q = push_notification(q, 4, "Saved a.txt", true, 105)
+    assert q.len() == 3
+    // Empty text adds nothing.
+    let q = push_notification(q, 5, "   ", false, 105)
+    assert q.len() == 3
+    // Expiry drops info at/past its deadline, never errors.
+    let q2 = expire_notifications(q, 112)
+    assert q2.len() == 3
+    let q2 = expire_notifications(q, 113)
+    assert q2.len() == 2 && q2[0].error && q2[1].error
+    let q2 = expire_notifications(q2, 999999)
+    assert q2.len() == 2
+    // Dismiss is exact by id; unknown id is a no-op.
+    let q3 = dismiss_notification(q2, q2[0].id)
+    assert q3.len() == 1
+    let q3 = dismiss_notification(q3, 424242)
+    assert q3.len() == 1
+    // Cap: oldest info drops first; info never evicts an
+    // all-error queue; a new error replaces the oldest error.
+    let full: Vec<Notification> = []
+    for i in 0..NOTIFICATION_CAP {
+        full = push_notification(full, i + 1, "info ${i}", false, 0)
+    }
+    assert full.len() == NOTIFICATION_CAP
+    let full = push_notification(full, 99, "one more", false, 0)
+    assert full.len() == NOTIFICATION_CAP
+    assert full[0].text == "info 1"
+    assert full[NOTIFICATION_CAP - 1].text == "one more"
+    let errors: Vec<Notification> = []
+    for i in 0..NOTIFICATION_CAP {
+        errors = push_notification(errors, i + 1, "error ${i}", true, 0)
+    }
+    let errors2 = push_notification(errors, 100, "info late", false, 0)
+    assert errors2.len() == NOTIFICATION_CAP
+    assert errors2[0].text == "error 0"
+    let errors3 = push_notification(errors, 101, "error newest", true, 0)
+    assert errors3.len() == NOTIFICATION_CAP
+    assert errors3[0].text == "error 1"
+    assert errors3[NOTIFICATION_CAP - 1].text == "error newest"
+}

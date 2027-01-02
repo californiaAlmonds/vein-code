@@ -46,6 +46,8 @@ priv const HOST_DIFF_CAP: u64 = 262144 // 256 KiB git diff
 pub const RUN_TIMEOUT_SECS: u64 = 60
 priv const HOST_GIT_TIMEOUT_NS: u64 = 30000000000 // 30s
 priv const HOST_AGENT_TIMEOUT_NS: u64 = 130000000000 // curl's own cap is 120s
+priv const HOST_UPDATE_TIMEOUT_NS: u64 = 15000000000 // curl's own cap is 10s
+priv const HOST_OPENER_TIMEOUT_NS: u64 = 15000000000
 
 /// One level of directory listing. `rel` is workspace-relative ("" = root,
 /// "/" separators). Entries carry workspace-relative paths and the depth
@@ -534,6 +536,34 @@ pub fn load_settings_auto_close() -> bool
     }
 }
 
+/// Load the persisted star-banner dismissal from the
+/// settings file: true once `star_banner = dismissed` is
+/// recorded (Dismiss or Star), false on any failure —
+/// exactly like load_settings_font. A false here on a
+/// first run is what shows the banner; a read failure
+/// showing it once more is the safe direction.
+pub fn load_settings_star_banner_dismissed() -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    match host_read_live_settings() {
+        .Some(text) => vein.core.parse_settings_star_banner_dismissed(text)
+        .None => false
+    }
+}
+
+/// Load the persisted notifications toggle from the
+/// settings file: true for on (the default on any
+/// failure, exactly like load_settings_font), false for
+/// off.
+pub fn load_settings_notifications() -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    match host_read_live_settings() {
+        .Some(text) => vein.core.parse_settings_notifications(text)
+        .None => true
+    }
+}
+
 /// The live settings file's text: the first readable
 /// candidate wins (see host_read_settings for what readable
 /// means), so load and save always agree on which file is
@@ -637,10 +667,38 @@ pub fn save_settings_auto_close(on: bool) -> bool
     host_save_settings(3, 0, on)
 }
 
+/// Persist the star-banner dismissal
+/// (`star_banner = dismissed`) to the settings file,
+/// merging into existing text so every other key and
+/// comment survives
+/// (vein.core.render_settings_star_banner_dismissed).
+/// Same candidate choice, symlink refusal and failure
+/// semantics as save_settings_font; false on any failure
+/// and the caller keeps the dismissal in memory for the
+/// session (the banner may reappear next launch, which
+/// is honest — it was never recorded).
+pub fn save_settings_star_banner_dismissed() -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    host_save_settings(4, 0, true)
+}
+
+/// Persist the notifications toggle
+/// (`notifications = on|off`) to the settings file,
+/// merging into existing text so every other key and
+/// comment survives (vein.core.render_settings_notifications).
+/// Same semantics as save_settings_font.
+pub fn save_settings_notifications(on: bool) -> bool
+    needs { std.sys.Env, std.sys.Fs }
+{
+    host_save_settings(5, 0, on)
+}
+
 /// Shared save behind save_settings_font/theme/line_numbers/
-/// auto_close: `kind` selects the one owned key (0 font,
-/// 1 theme, 2 line numbers, 3 auto-close; `flag` carries
-/// the theme/line-numbers/auto-close value).
+/// auto_close/star_banner/notifications: `kind` selects
+/// the one owned key (0 font, 1 theme, 2 line numbers,
+/// 3 auto-close, 4 star-banner dismissal, 5 notifications;
+/// `flag` carries the boolean value where there is one).
 /// Render it into the live settings text (or a fresh file)
 /// and write it back to the candidate load reads.
 priv fn host_save_settings(kind: u64, pt: u64, flag: bool) -> bool
@@ -683,9 +741,8 @@ priv fn host_save_settings(kind: u64, pt: u64, flag: bool) -> bool
     false
 }
 
-/// Render the owned key (font, theme, line numbers or
-/// auto-close) into settings text; see host_save_settings
-/// for `kind`.
+/// Render the owned key into settings text; see
+/// host_save_settings for `kind`.
 priv fn host_render_settings(kind: u64, text: str, pt: u64, flag: bool) -> str {
     if kind == 0 {
         vein.core.render_settings_font(
@@ -694,8 +751,12 @@ priv fn host_render_settings(kind: u64, text: str, pt: u64, flag: bool) -> str {
         vein.core.render_settings_theme(text, flag)
     } else if kind == 2 {
         vein.core.render_settings_line_numbers(text, flag)
-    } else {
+    } else if kind == 3 {
         vein.core.render_settings_auto_close(text, flag)
+    } else if kind == 4 {
+        vein.core.render_settings_star_banner_dismissed(text)
+    } else {
+        vein.core.render_settings_notifications(text, flag)
     }
 }
 
@@ -882,6 +943,112 @@ priv fn host_settings_lstat_kind(path: str) -> str needs { std.sys.Fs } {
     else if st.kind == std.sys.FileKind.Dir { "dir" }
     else if st.kind == std.sys.FileKind.Symlink { "symlink" }
     else { "other" }
+}
+
+/// Short OS name for feedback/bug templates and the
+/// update-check User-Agent: "Windows", "macOS", or
+/// "Linux" (any other POSIX reports "Linux" — the opener
+/// and templates only need the coarse family, and Vein
+/// ships for those three).
+pub fn host_os_name() -> str {
+    if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        "Windows"
+    } else if std.os.macos() {
+        "macOS"
+    } else {
+        "Linux"
+    }
+}
+
+/// Open one of Vein's fixed community URLs in the default
+/// browser. The URL must pass vein.core.is_allowed_vein_url
+/// (repo / releases / validated tag / prefilled issue —
+/// nothing else, ever), and the platform opener runs
+/// directly via host_run: xdg-open on Linux, open on
+/// macOS, rundll32 FileProtocolHandler on Windows (not
+/// `cmd /C start`, whose re-parsing would split an issue
+/// URL at its `&`). No shell anywhere, the URL is one
+/// argv entry, and the child environment is the same
+/// allowlist every other child gets, so no secret crosses
+/// into the opener/browser. Synchronous with a deadline:
+/// openers normally return at once once the browser has
+/// the URL. True when the opener exited 0.
+pub fn open_vein_url(url: str) -> bool
+    needs { std.sys.Process, std.sys.Env }
+{
+    let platform = if std.path.host_flavor() == std.path.PathFlavor.Windows {
+        "windows"
+    } else if std.os.macos() {
+        "macos"
+    } else {
+        "linux"
+    }
+    let (prog, args) = vein.core.opener_argv(platform, url)
+    if prog.is_empty() { return false }
+    let (code, _out, _err) = host_run(prog, args, "", HOST_OPENER_TIMEOUT_NS, [])
+    code == 0
+}
+
+/// Manual update check: one GET to the GitHub releases API
+/// (vein.core.GITHUB_RELEASES_API_URL), returning
+/// (newest_tag, "") on success or ("", reason) on failure.
+///
+/// Privacy, plainly: this is the ONLY network call Vein
+/// makes on its own behalf, it runs ONLY when the user
+/// picks "Check for updates" in the command palette —
+/// never at startup, never on a timer — and it sends no
+/// account, no identifier and no telemetry: a plain GET
+/// with an Accept header and a `Vein/<version>` User-Agent
+/// (GitHub's API requires a User-Agent). GitHub sees the
+/// request IP and that User-Agent, as with any web
+/// request. There is no auto-download and no
+/// auto-install; an available update only offers to open
+/// the release page in the browser.
+///
+/// Transport is the same hardened curl pattern as
+/// agent_ask: -q (no ~/.curlrc), --proto =https, "--"
+/// before the fixed URL, allowlisted child environment
+/// (proxy variables deliberately do not cross — see
+/// child_env_allowed), 10s curl cap inside a 15s host
+/// deadline, 256 KiB response cap. The call is
+/// synchronous, so the UI waits for it (bounded by the
+/// deadline); that freeze is exactly why there is no
+/// startup check.
+pub fn check_for_updates() -> (str, str)
+    needs { std.sys.Process, std.sys.Env }
+{
+    let args: Vec<str> = [
+        "-q",
+        "-sS",
+        "--proto", "=https",
+        "--max-time", "10",
+        "--max-filesize", "262144",
+        "-H", "Accept: application/vnd.github+json",
+        "-H", "User-Agent: Vein/${vein.core.version()}",
+        "--",
+        vein.core.GITHUB_RELEASES_API_URL,
+    ]
+    let (code, stdout, _stderr) = host_run(
+        "curl", args, "", HOST_UPDATE_TIMEOUT_NS, [])
+    if code == 63 || stdout.len() > 262144 {
+        return ("", "update check failed: response too large")
+    }
+    if code == -2 {
+        return ("", "update check timed out — check your connection and try again")
+    }
+    if code != 0 {
+        return ("", "could not reach GitHub (curl exit ${code}) — check your connection")
+    }
+    let tag = vein.core.newest_release_tag(stdout)
+    if tag.is_empty() {
+        // curl without -f returns error JSON with exit 0;
+        // name the common case instead of blaming the parse.
+        if stdout.contains("API rate limit") {
+            return ("", "update check failed: GitHub API rate limit reached — try again later")
+        }
+        return ("", "update check failed: no release found in GitHub's reply")
+    }
+    (tag, "")
 }
 
 /// Ask the configured OpenAI-compatible endpoint. Synchronous
