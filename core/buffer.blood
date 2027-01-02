@@ -1040,6 +1040,75 @@ pub fn Buffer.delete_to_line_end(mut b: Buffer) -> u64 {
     buf_delete_to_line_edge(mut b, false)
 }
 
+/// Transpose the two characters around the caret on its
+/// line (palette-only in the app; no chord is invented).
+/// Mid-line, the character before the caret swaps with
+/// the character at the caret and the caret lands after
+/// the pair, so invoking it again drags the same
+/// character one more step right. At the end of a line
+/// with at least two characters, the last two swap and
+/// the caret stays at the line end. Characters are whole
+/// Unicode codepoints — a multibyte character is never
+/// split — and a newline is never transposed across. A
+/// UTF-8 BOM at byte 0 is never moved: a caret at or
+/// before it (or right after it, the line start) is a
+/// clean no-op, and transposing later characters leaves
+/// it pinned. A non-empty selection is also a clean
+/// no-op, as are a caret at the line start, a line with
+/// fewer than two characters, and an empty buffer: no
+/// undo step, no dirty flag, redo and caret/selection
+/// untouched. Swapping two identical characters still
+/// counts as the edit (one undo step, caret advances),
+/// like typing over text with the same text. Returns
+/// true when a swap happened. Exactly one undo step,
+/// restoring text and caret; the goal column resets to
+/// the caret column, like the other edits.
+pub fn Buffer.transpose_characters(mut b: Buffer) -> bool {
+    if buf_range(b).is_some() { return false }
+    let line: u64 = b.caret_line
+    let col: u64 = b.caret_col
+    let line_start: u64 = buf_line_start_col(b, line)
+    let line_end: u64 = b.lines[line].len
+    if col <= line_start { return false }
+    // Pair [first, mid) + [mid, pair_end) to swap, and
+    // where the caret lands. Mid-line the pair straddles
+    // the caret; at the line end it is the last two
+    // characters and the caret stays at the end.
+    let first: u64 = 0
+    let mid: u64 = 0
+    let pair_end: u64 = 0
+    let new_caret: u64 = 0
+    if col < line_end {
+        first = b.lines[line].floor_char_boundary(col - 1)
+        if first < line_start { return false }
+        mid = col
+        pair_end = col + 1
+        while pair_end < line_end
+            && !b.lines[line].is_char_boundary(pair_end) {
+            pair_end += 1
+        }
+        new_caret = pair_end
+    } else {
+        mid = b.lines[line].floor_char_boundary(line_end - 1)
+        if mid <= line_start { return false }
+        first = b.lines[line].floor_char_boundary(mid - 1)
+        if first < line_start { return false }
+        pair_end = line_end
+        new_caret = line_end
+    }
+    buf_push_undo(mut b)
+    let swapped: str = ""
+    swapped.push(b.lines[line][0..first])
+    swapped.push(b.lines[line][mid..pair_end])
+    swapped.push(b.lines[line][first..mid])
+    swapped.push(b.lines[line][pair_end..line_end])
+    b.lines[line] = move swapped
+    b.caret_col = new_caret
+    b.goal_col = new_caret
+    b.has_anchor = false
+    true
+}
+
 pub fn Buffer.select_all(mut b: Buffer) {
     let last: u64 = b.lines.len() - 1
     b.anchor_line = 0
@@ -3377,6 +3446,133 @@ test "buffer: delete to line start/end BOM pinned, selection exact" {
     assert so.selected_text() == "\u{feff}"
     assert !so.dirty()
     assert !so.undo()
+}
+
+test "buffer: transpose characters mid-line drags, line end swaps" {
+    // Mid-line: swap around the caret, caret after the
+    // pair; invoking again drags the same character right.
+    let b: Buffer = Buffer.from_text("abcd\nxy\n")
+    b.set_caret(0, 2, false)
+    assert b.transpose_characters()
+    assert b.text() == "acbd\nxy\n"
+    assert b.caret().0 == 0 && b.caret().1 == 3
+    assert b.dirty()
+    assert b.transpose_characters()
+    assert b.text() == "acdb\nxy\n"
+    assert b.caret().1 == 4
+    // At the line end the last two swap, caret stays.
+    assert b.transpose_characters()
+    assert b.text() == "acbd\nxy\n"
+    assert b.caret().1 == 4
+    // One undo step per swap, restoring text and caret.
+    assert b.undo()
+    assert b.text() == "acdb\nxy\n"
+    assert b.caret().1 == 4
+    assert b.redo()
+    assert b.text() == "acbd\nxy\n"
+    // The other line is untouched; a two-character line
+    // swaps from mid-line and from its end alike.
+    b.set_caret(1, 1, false)
+    assert b.transpose_characters()
+    assert b.text() == "acbd\nyx\n"
+    assert b.caret().0 == 1 && b.caret().1 == 2
+    assert b.transpose_characters()
+    assert b.text() == "acbd\nxy\n"
+    assert b.caret().1 == 2
+    // Identical characters still count as the edit.
+    let same: Buffer = Buffer.from_text("aa")
+    same.set_caret(0, 1, false)
+    assert same.transpose_characters()
+    assert same.text() == "aa"
+    assert same.caret().1 == 2
+    assert same.dirty()
+    assert same.undo()
+    assert same.caret().1 == 1
+}
+
+test "buffer: transpose characters no-ops are pure" {
+    // Line start, single-character and empty lines, empty
+    // buffer, and a selection: false, no dirty, no undo.
+    let b: Buffer = Buffer.from_text("ab\nx\n\ncd")
+    b.set_caret(0, 0, false)
+    assert !b.transpose_characters()
+    b.set_caret(1, 0, false)
+    assert !b.transpose_characters()
+    b.set_caret(1, 1, false)
+    assert !b.transpose_characters()
+    b.set_caret(2, 0, false)
+    assert !b.transpose_characters()
+    assert b.text() == "ab\nx\n\ncd"
+    assert !b.dirty()
+    assert !b.undo()
+    let e: Buffer = Buffer.from_text("")
+    assert !e.transpose_characters()
+    assert !e.dirty()
+    assert !e.undo()
+    // A selection is a clean no-op, selection preserved.
+    let s: Buffer = Buffer.from_text("abcd")
+    s.set_caret(0, 1, false)
+    s.set_caret(0, 3, true)
+    assert !s.transpose_characters()
+    assert s.text() == "abcd"
+    assert s.selection().is_some()
+    assert !s.dirty()
+    assert !s.undo()
+    // A no-op preserves an armed redo; a real swap
+    // clears it, like every other edit.
+    let r: Buffer = Buffer.from_text("ab")
+    r.set_caret(0, 1, false)
+    r.insert("x")
+    assert r.undo()
+    assert r.text() == "ab"
+    r.set_caret(0, 0, false)
+    assert !r.transpose_characters()
+    assert r.redo()
+    assert r.text() == "axb"
+    assert r.undo()
+    r.set_caret(0, 1, false)
+    assert r.transpose_characters()
+    assert r.text() == "ba"
+    assert !r.redo()
+}
+
+test "buffer: transpose characters BOM pinned, multibyte whole" {
+    // The BOM never moves: caret before it, right after
+    // it, and a BOM-only line are clean no-ops.
+    let bom: Buffer = Buffer.from_text("\u{feff}ab\ncd")
+    bom.set_caret(0, 0, false)
+    assert !bom.transpose_characters()
+    bom.set_caret(0, 3, false)
+    assert !bom.transpose_characters()
+    assert bom.text() == "\u{feff}ab\ncd"
+    assert !bom.dirty()
+    // Transposing the first real characters leaves the
+    // BOM pinned at byte 0.
+    bom.set_caret(0, 4, false)
+    assert bom.transpose_characters()
+    assert bom.text() == "\u{feff}ba\ncd"
+    assert bom.caret().1 == 5
+    assert bom.transpose_characters()
+    assert bom.text() == "\u{feff}ab\ncd"
+    assert bom.caret().1 == 5
+    let only: Buffer = Buffer.from_text("\u{feff}")
+    assert !only.transpose_characters()
+    let one: Buffer = Buffer.from_text("\u{feff}a")
+    one.set_caret(0, 4, false)
+    assert !one.transpose_characters()
+    assert one.text() == "\u{feff}a"
+    // Multibyte characters swap whole, caret in bytes.
+    let u: Buffer = Buffer.from_text("a\u{e9}b")
+    u.set_caret(0, 1, false)
+    assert u.transpose_characters()
+    assert u.text() == "\u{e9}ab"
+    assert u.caret().1 == 3
+    assert u.transpose_characters()
+    assert u.text() == "\u{e9}ba"
+    assert u.caret().1 == 4
+    assert u.undo()
+    assert u.text() == "\u{e9}ab"
+    assert u.caret().1 == 3
 }
 
 test "buffer: delete to line start/end multibyte, shrink invalidated" {

@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 366, unreleased.)
+  the test count in this tree is now 370, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -206,8 +206,8 @@ architecture.md intact.
   Delete remove one staged whitespace/word/punctuation run
   (whitespace stops after one newline, a BOM is never
   deleted, one undo step, also in the command palette).
-  Delete to start/end of line added on a feature branch
-  (unreleased, not yet on `main`): command-palette-only
+  Delete to start/end of line landed (merged,
+  unreleased): command-palette-only
   (no keyboard chord is invented) deletion from the
   caret to the caret line's edge, never crossing or
   deleting the newline, a non-empty selection deleting
@@ -218,6 +218,16 @@ architecture.md intact.
   line, a caret already at the edge a clean no-op with
   redo preserved, one undo step, refusing behind an
   overlay/bar/confirm like the other ops.
+  Transpose characters added on a feature branch
+  (unreleased, not yet on `main`): command-palette-only
+  swap of the characters around the caret, the caret
+  landing after the pair so a repeat drags one character
+  right, the last two swapping at the line end, whole
+  multibyte characters, a selection, the line start, or
+  a line under two characters a clean no-op with redo
+  preserved, a BOM at byte 0 never moved, one undo step,
+  refusing behind an overlay/bar/confirm like the other
+  ops.
   Insert line below/above landed: Ctrl/Cmd+Enter / Ctrl/Cmd+Shift+Enter open a new
   line carrying the caret line's indentation with the caret
   at the end of it, selection cleared, one undo step, also
@@ -309,8 +319,8 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (60,
-  toggle-block-comment, delete-to-start/end-of-line, reverse-lines, remove-empty-lines, convert-indentation, transform, zoom, theme, line-numbers,
+  palette now lists every command on an empty query (61,
+  toggle-block-comment, delete-to-start/end-of-line, transpose-characters, reverse-lines, remove-empty-lines, convert-indentation, transform, zoom, theme, line-numbers,
   auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand/shrink-selection commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
@@ -384,8 +394,12 @@ architecture.md intact.
   unreleased), and Delete to start/end of line (command
   palette only; caret to the caret line's edge, or
   exactly the selection like delete word, BOM never
-  deleted, character count in the status line; feature
-  branch, not yet merged)
+  deleted, character count in the status line; merged,
+  unreleased), and Transpose characters (command palette
+  only; characters around the caret swapped, repeat
+  drags one right, last two at the line end, selection
+  a clean no-op, BOM never moved; feature branch, not
+  yet merged)
   are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
   build). Expand/Shrink selection (palette-only staged
@@ -403,7 +417,7 @@ architecture.md intact.
   (dismissible banner stack, info auto-expires, errors
   persist until dismissed, Toggle notifications persisted
   as `notifications = on|off`) are likewise unreleased;
-  the test count in this tree is now 366.
+  the test count in this tree is now 370.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
