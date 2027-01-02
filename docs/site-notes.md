@@ -2,7 +2,7 @@
 
 **Vein — the lightweight agentic IDE written in Blood.** Independent
 project, not affiliated with Anomaly or other projects named "Vein".
-Vein is at 0.2.0-dev, a development prerelease — site copy must keep
+Vein is at 0.3.0-dev, a development prerelease — site copy must keep
 saying so (no production release yet).
 
 ## Hosting decision (2026-12-28)
@@ -76,5 +76,5 @@ benchmarks, user counts, testimonials, or download claims.
   - Find-in-files and dirty-quit guard landed in v0.2; no editor
     clipboard, no streaming; agent/run are synchronous (UI freezes, agent
     up to 120s). Don't imply any of these exist.
-  - Version is `0.2.0-dev` until a production release; no bare
+  - Version is `0.3.0-dev` until a production release; no bare
     production-release implication.

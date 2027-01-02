@@ -27,7 +27,7 @@ all copy: *Vein — the lightweight agentic IDE written in Blood*.
   the renderer, `ui.run` returns `2`. Headless tests do not need it.
 - macOS needs Xcode CLT ≥16.3 (Apple Silicon). Windows is **experimental**
   upstream (Win32/D3D12/DirectWrite). Binaries are unsigned/unnotarized,
-  including the v0.2.0-dev development prerelease executables.
+  including the v0.3.0-dev development prerelease executables.
 
 ## The editor decision (important)
 
@@ -303,10 +303,10 @@ API is shaped so the shell could swap renderers.
   `ui.run` does not provide (no inbox; linear thread/child handles
   do not fit the by-value `State` draw/update shape).
 
-### Security residuals (known, accepted for 0.2.0-dev only)
+### Security residuals (known, accepted for 0.3.0-dev only)
 
 The following are real gaps found in QA, stated plainly rather than
-papered over. They are acceptable for the current **0.2.0-dev**
+papered over. They are acceptable for the current **0.3.0-dev**
 development prerelease, and **blocking for any production
 release or security claim**: Vein must not be presented as
 production-ready or security-hardened until each is fixed or explicitly re-scoped with
@@ -369,10 +369,10 @@ the claim narrowed to match.
 Single source: `core/branding.blood` (`name()`, `brand()`, `tagline()`,
 `version()`). Rename = edit that file + package names. Directory:
 `~/workspace/vein-code`.
-Version: `version()` reports **`0.2.0-dev`** for the development
+Version: `version()` reports **`0.3.0-dev`** for the development
 prerelease (no production release yet)
-(so `--version` prints `vein.code 0.2.0-dev — …`); the package
-manifests (`core/package.blood`, `app/package.blood`) carry `0.2.0`;
+(so `--version` prints `vein.code 0.3.0-dev — …`); the package
+manifests (`core/package.blood`, `app/package.blood`) carry `0.3.0`;
 whether Blood's manifest version parser accepts a `-dev` prerelease
 suffix is unverified, so the `-dev` suffix lives only in `version()`.
 Repo: https://github.com/californiaAlmonds/vein-code (public, MIT;
