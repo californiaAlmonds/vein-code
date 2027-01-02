@@ -1,12 +1,15 @@
 /// Editor settings file logic: parse and render the plain
 /// key=value settings file that persists the editor font size,
-/// the light/dark theme, the line-numbers toggle and the
-/// auto-close toggle across restarts. Pure logic only
+/// the light/dark theme, the line-numbers toggle, the
+/// auto-close toggle, the star-banner dismissal and the
+/// notifications toggle across restarts. Pure logic only
 /// (package caps: []); the host layer (app/host.blood
 /// load/save_settings_font, load/save_settings_theme,
-/// load/save_settings_line_numbers and
-/// load/save_settings_auto_close) owns where the file lives
-/// and all filesystem effects.
+/// load/save_settings_line_numbers,
+/// load/save_settings_auto_close,
+/// load/save_settings_star_banner and
+/// load/save_settings_notifications) owns where the file
+/// lives and all filesystem effects.
 ///
 /// The settings file is deliberately SEPARATE from the agent
 /// config file (core/agent_core.blood parse_config): that file
@@ -16,9 +19,12 @@
 /// ignored, unknown keys ignored, values may be wrapped in
 /// single or double quotes, later lines win over earlier ones.
 ///
-/// Four keys are recognised: `editor_font_pt`, `theme`
-/// (`light` or `dark`), `line_numbers` (`on` or `off`) and
-/// `auto_close` (`on` or `off`).
+/// Six keys are recognised: `editor_font_pt`, `theme`
+/// (`light` or `dark`), `line_numbers` (`on` or `off`),
+/// `auto_close` (`on` or `off`), `star_banner`
+/// (`dismissed` once the first-open star banner has been
+/// dismissed or acted on) and `notifications` (`on` or
+/// `off`).
 /// Future settings add keys here; unknown
 /// keys already in a user's file survive either save (each
 /// render preserves every line it does not own, including the
@@ -305,6 +311,68 @@ pub fn parse_settings_auto_close(text: str) -> bool {
     parse_settings_on_off(text, "auto_close", true)
 }
 
+/// Settings text with `star_banner = dismissed`, merged
+/// into `existing` with exactly the render_settings_font
+/// rules: other lines (including every other recognised
+/// key) preserved verbatim, first `star_banner` line
+/// replaced in place keeping its inline comment, later
+/// duplicates dropped, appended when absent, file's own
+/// line-ending style kept. There is no render for the
+/// not-dismissed state: the banner shows until this line
+/// exists, and nothing in Vein ever un-dismisses it (a
+/// user who deletes the line by hand gets the banner
+/// back, which is their explicit choice).
+pub fn render_settings_star_banner_dismissed(existing: str) -> str {
+    render_settings_key(existing, "star_banner",
+        "star_banner = dismissed")
+}
+
+/// True when the star banner has been dismissed (or acted
+/// on — Star records the same dismissal) in settings
+/// `text`: a valid `star_banner = dismissed` line, ASCII
+/// case-insensitive, quotes and a trailing inline comment
+/// tolerated like the other values. Later valid lines win;
+/// an invalid line is ignored and does not reset an
+/// earlier dismissal. Any other value (`shown`, `on`, ...)
+/// counts as not dismissed only when it is the last valid
+/// line — in practice Vein only ever writes `dismissed`.
+pub fn parse_settings_star_banner_dismissed(text: str) -> bool {
+    let result = false
+    for raw in settings_lines(text) {
+        let (key, value) = settings_split(raw)
+        if key == "star_banner" {
+            let cut = settings_comment_cut(value)
+            let v = settings_unquote(value[0..cut].trim())
+            if settings_ascii_eq(v, "dismissed") {
+                result = true
+            } else if settings_ascii_eq(v, "shown") {
+                result = false
+            }
+        }
+    }
+    result
+}
+
+/// Settings text with `notifications` set to `on` or
+/// `off`, merged into `existing` with exactly the
+/// render_settings_font rules (see
+/// render_settings_line_numbers).
+pub fn render_settings_notifications(existing: str, on: bool) -> str {
+    render_settings_key(existing, "notifications",
+        if on { "notifications = on" } else { "notifications = off" })
+}
+
+/// The persisted notifications toggle in settings `text`:
+/// true for on (the default when no valid `notifications`
+/// line is present), false for off. See
+/// parse_settings_on_off for the value rules. Off silences
+/// the in-app banner stack only; the status line always
+/// reports outcomes, and the star banner has its own
+/// dismissal key.
+pub fn parse_settings_notifications(text: str) -> bool {
+    parse_settings_on_off(text, "notifications", true)
+}
+
 /// One `on`/`off` toggle key in settings `text`, or
 /// `default` when no valid line for it is present. The value
 /// is `on` or `off`, ASCII case-insensitive like the theme
@@ -344,7 +412,7 @@ priv fn settings_ascii_eq(value: str, literal: str) -> bool {
 
 /// Merge one canonical `key = value` line into settings text;
 /// the shared body behind render_settings_font/theme/
-/// line_numbers/auto_close (see
+/// line_numbers/auto_close/star_banner/notifications (see
 /// their docs for the rules).
 priv fn render_settings_key(existing: str, key_name: str, replacement: str) -> str {
     // The first inline comment on any owned line
@@ -750,5 +818,85 @@ test "settings: auto close parse defaults on, render keeps other keys" {
         assert parse_settings_theme(once)
         assert !parse_settings_line_numbers(once)
         assert render_settings_auto_close(once, on) == once
+    }
+}
+
+test "settings: star banner dismissal parse and render keep other keys" {
+    assert !parse_settings_star_banner_dismissed("")
+    assert !parse_settings_star_banner_dismissed("theme = light\n")
+    assert parse_settings_star_banner_dismissed("star_banner = dismissed\n")
+    assert parse_settings_star_banner_dismissed("star_banner=Dismissed")
+    assert parse_settings_star_banner_dismissed(
+        "star_banner = \"dismissed\" # starred, thanks\n")
+    // Later valid lines win; invalid lines never reset.
+    assert !parse_settings_star_banner_dismissed(
+        "star_banner = dismissed\nstar_banner = shown\n")
+    assert parse_settings_star_banner_dismissed(
+        "star_banner = dismissed\nstar_banner = maybe\n")
+    assert !parse_settings_star_banner_dismissed("# star_banner = dismissed\n")
+    assert !parse_settings_star_banner_dismissed("star_banner_extra = dismissed\n")
+    assert !parse_settings_star_banner_dismissed("Star_Banner = dismissed\n")
+    assert parse_settings_star_banner_dismissed(
+        "\u{feff}star_banner = dismissed\r\n")
+    // Render: append, replace in place keeping the inline
+    // comment, drop duplicates, keep every other key and
+    // comment — and saving another key keeps this line.
+    assert render_settings_star_banner_dismissed("")
+        == "star_banner = dismissed\n"
+    let existing = "# mine\neditor_font_pt = 18 # big\ntheme = light\nnotifications = off\nfuture = keep\n"
+    assert render_settings_star_banner_dismissed(existing)
+        == "# mine\neditor_font_pt = 18 # big\ntheme = light\nnotifications = off\nfuture = keep\nstar_banner = dismissed\n"
+    let dismissed = render_settings_star_banner_dismissed(existing)
+    assert render_settings_font(dismissed, 20)
+        == "# mine\neditor_font_pt = 20 # big\ntheme = light\nnotifications = off\nfuture = keep\nstar_banner = dismissed\n"
+    assert render_settings_star_banner_dismissed(
+        "star_banner = shown # later\ntheme = dark\nstar_banner = shown\n")
+        == "star_banner = dismissed # later\ntheme = dark\n"
+    assert render_settings_star_banner_dismissed("theme = dark\r\n")
+        == "theme = dark\r\nstar_banner = dismissed\r\n"
+    assert render_settings_star_banner_dismissed("theme = dark\r")
+        == "theme = dark\rstar_banner = dismissed\r"
+    let once = render_settings_star_banner_dismissed(
+        "# keep\neditor_font_pt = 15\n")
+    assert parse_settings_star_banner_dismissed(once)
+    assert render_settings_star_banner_dismissed(once) == once
+}
+
+test "settings: notifications parse defaults on, render keeps other keys" {
+    assert parse_settings_notifications("")
+    assert parse_settings_notifications("notifications = on\n")
+    assert !parse_settings_notifications("notifications = off\n")
+    assert !parse_settings_notifications("  notifications  =  Off  \n")
+    assert !parse_settings_notifications("notifications = \"OFF\" # quiet\n")
+    assert parse_settings_notifications(
+        "notifications = off\nnotifications = on\n")
+    assert !parse_settings_notifications(
+        "notifications = off\nnotifications = maybe\n")
+    assert parse_settings_notifications("Notifications = off\n")
+    assert parse_settings_notifications("notifications_extra = off\n")
+    assert !parse_settings_notifications(
+        "\u{feff}notifications = off\r\n")
+    assert render_settings_notifications("", true)
+        == "notifications = on\n"
+    assert render_settings_notifications("", false)
+        == "notifications = off\n"
+    let existing = "# mine\ntheme = light\nstar_banner = dismissed\nfuture = keep\n"
+    assert render_settings_notifications(existing, false)
+        == "# mine\ntheme = light\nstar_banner = dismissed\nfuture = keep\nnotifications = off\n"
+    let quiet = render_settings_notifications(existing, false)
+    assert render_settings_theme(quiet, false)
+        == "# mine\ntheme = dark\nstar_banner = dismissed\nfuture = keep\nnotifications = off\n"
+    assert render_settings_notifications(
+        "notifications = on # toasts\ntheme = dark\nnotifications = on\n",
+        false)
+        == "notifications = off # toasts\ntheme = dark\n"
+    assert render_settings_notifications("theme = dark\r\n", false)
+        == "theme = dark\r\nnotifications = off\r\n"
+    for on in [true, false] {
+        let once = render_settings_notifications(
+            "# keep\nstar_banner = dismissed\n", on)
+        assert parse_settings_notifications(once) == on
+        assert parse_settings_star_banner_dismissed(once)
+        assert render_settings_notifications(once, on) == once
     }
 }
