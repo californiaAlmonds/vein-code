@@ -14,7 +14,7 @@ named "Vein" in the Blood ecosystem.
 
 ## Current state
 
-PRs #1–#37 are merged to `main`: the v0.1 core and native shell,
+PRs #1–#41 are merged to `main`: the v0.1 core and native shell,
 find-in-files, the run-command deadline, the dirty-quit guard, the
 README/site sync, the roadmap hardening, bracket matching
 (PR #8), go-to-line (PR #9), and duplicate/move lines with the
@@ -27,8 +27,11 @@ move/copy line(s) (PR #18), join lines (PR #19), sort
 lines (PR #20), the scrolling palette/quick-open window
 (PR #21), run-panel command-history recall (PR #22), select
 line(s) (PR #23), jump to matching bracket (PR #24),
-transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), reopen closed tab (PR #34), the v0.3.0-dev release (PR #35), move tab left/right + close all tabs (PR #36), and save
-all files (PR #37) are
+transform case (PR #25), editor font zoom (PR #26), settings persistence (PR #27), light/dark theme (PR #28), line-numbers toggle (PR #29), auto-closing brackets/quotes (PR #30), convert indentation (PR #31), close other/saved tabs (PR #32), reverse lines (PR #33), reopen closed tab (PR #34), the v0.3.0-dev release (PR #35), move tab left/right + close all tabs (PR #36), save
+all files (PR #37), expand selection (PR #38), the star
+banner, feedback/bug links, manual update check and in-app
+notifications (PR #39), README badges (PR #40), and shrink
+selection (PR #41) are
 on `main`, CI is green on Linux, macOS (Apple Silicon), and
 Windows, and screenshots
 live in `assets/`.
@@ -92,7 +95,13 @@ line(s) content, then whole buffer, one stage per
 invoke, never dirties), Shrink selection (command
 palette only; walks the recorded expand stages back to
 the original caret, refusing and clearing its history
-unless the buffer is in exactly the state the expand left), the
+unless the buffer is in exactly the state the expand left),
+Remove empty lines (command palette only; empty and
+whitespace-only lines in the selected lines, or the whole
+buffer when nothing or a single line is selected, trailing
+newline preserved, BOM pinned at byte 0, status line
+reports the removed count, nothing to remove a clean
+no-op; on its feature branch, not yet merged), the
 first-open star banner (Star / Dismiss, persisted as
 `star_banner = dismissed` in the settings file, never
 shown again after either), Star on GitHub / Send feedback
@@ -112,7 +121,7 @@ outcomes; info auto-expires, errors persist until
 dismissed, capped and deduped, no OS notification
 permission; Toggle notifications in the palette, persisted
 as `notifications = on|off`, status line unaffected) are
-unreleased for the next prerelease, as is the 352-test
+unreleased for the next prerelease, as is the 357-test
 count below; they are not in the downloadable v0.3.0-dev
 binaries, which are the 317-test build.
 
@@ -152,6 +161,17 @@ What exists:
   never moved, BOM pinned at byte 0, palindromic block is a
   clean no-op, caret/selection keep their rows with columns
   clamped, one undo step),
+  remove empty lines (selected lines, or the whole buffer
+  when nothing or a single line is selected, a column-0
+  selection end excluded; empty and whitespace-only
+  (spaces/tabs) lines removed, non-empty lines exact,
+  trailing newline preserved, a BOM-plus-whitespace first
+  line removed with the BOM reattached to the first
+  surviving line at byte 0, all-empty scope collapsing to
+  one empty line (a lone BOM when a BOM was present),
+  caret/selection following surviving lines with columns
+  clamped, nothing to remove a clean no-op, one undo step;
+  unreleased, feature branch),
   convert indentation to spaces/tabs (whole buffer; only
   each line's leading whitespace run converts — to spaces,
   each tab expands to the next multiple-of-4 column counting
@@ -338,7 +358,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (56 today — the result limit is the command count,
+  query (57 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -367,7 +387,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **352 tests pass in this tree** (209 core + 143 app, headless;
+- **357 tests pass in this tree** (213 core + 144 app, headless;
   unreleased — downloadable v0.3.0-dev binaries are the
   317-test build).
 - Linux release build produced locally: **2.5 MB** binary,

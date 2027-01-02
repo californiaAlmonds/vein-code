@@ -181,7 +181,7 @@
       </div>
       <ul class="pills" aria-label="Project facts">
         <li><b>Development prerelease</b> — 0.3.0-dev, unsigned builds on GitHub</li>
-        <li>352 tests, unreleased · CI green on main (Linux, macOS, Windows*)</li>
+        <li>357 tests, unreleased · CI green on main (Linux, macOS, Windows*)</li>
         <li>Blood 0.0.23 · pre-alpha</li>
         <li>MIT licensed</li>
       </ul>
@@ -225,14 +225,17 @@
       not rewritten), Expand selection (palette only; word,
       then line(s), then whole buffer), Shrink selection
       (palette only; walks the expand stages back to the
-      original caret), the first-open star banner (dismissed
+      original caret), Remove empty lines (palette only;
+      empty and whitespace-only lines in the selection, or
+      the whole buffer when nothing or a single line is
+      selected), the first-open star banner (dismissed
       forever once acted on), Star / Send feedback / Report
       a bug palette commands, a manual-only Check for updates
       (no startup check, no auto-download, no telemetry), and
       in-app notifications (dismissible, errors persist,
       toggleable) are unreleased for the next prerelease
       and are not in the downloadable v0.3.0-dev binaries;
-      this tree has 352 tests.</p>
+      this tree has 357 tests.</p>
     </div>
     <div class="hero-visual">
       <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="#3d3d3d" stroke-width="2"><path d="M32 54V14M32 32c0-10 8-14 16-20M32 40c0-9-7-12-14-17"/></g><circle cx="32" cy="54" r="3.5" fill="#e5484d"/><circle cx="48" cy="12" r="3" fill="#3d3d3d"/><circle cx="18" cy="23" r="3" fill="#3d3d3d"/><circle cx="32" cy="14" r="3" fill="#3d3d3d"/></svg>
@@ -305,12 +308,12 @@
         <tbody>
           <tr><td>Workspace scaffold, architecture, API contract</td><td class="state done">✓ done</td></tr>
           <tr><td>Blood <code>ui</code> spike (typecheck + headless test)</td><td class="state done">✓ verified</td></tr>
-          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state done">✓ done — 209 core tests</td></tr>
+          <tr><td>Core logic: buffer, file tree, search, diff/patch, path guard</td><td class="state done">✓ done — 213 core tests</td></tr>
           <tr><td>Native shell: tabs, editor surface, command palette, find</td><td class="state done">✓ working; GUI screenshot-verified on Linux</td></tr>
           <tr><td>Agent layer (BYOK, diff apply/reject)</td><td class="state done">✓ working; synchronous, no streaming yet</td></tr>
           <tr><td>Run panel + git panel</td><td class="state done">✓ working; 60s run deadline; Up/Down command-history recall</td></tr>
           <tr><td>Find in files, dirty-quit guard</td><td class="state done">✓ working</td></tr>
-          <tr><td>Tests</td><td class="state done">✓ 352 passing (209 core + 143 app), unreleased — downloadable v0.3.0-dev binaries are the 317-test build</td></tr>
+          <tr><td>Tests</td><td class="state done">✓ 357 passing (213 core + 144 app), unreleased — downloadable v0.3.0-dev binaries are the 317-test build</td></tr>
           <tr><td>CI: Linux / macOS / Windows</td><td class="state done">✓ green on all three (Windows experimental upstream, continue-on-error)</td></tr>
           <tr><td>Editor clipboard, async agent/run</td><td class="state building">blocked on upstream Blood <code>ui</code></td></tr>
           <tr><td>Latest prerelease</td><td class="state done">0.3.0-dev on GitHub (unsigned) — security residuals block a production claim</td></tr>
@@ -473,8 +476,8 @@ export VEIN_AGENT_API_KEY="…"</code></pre>
         <ul>
           <li>Editor, command palette, agent diffs</li>
           <li>Run + git panels, find in files, dirty-quit guard</li>
-          <li>352 tests, unreleased (binaries: 317-test build), 3-OS CI</li>
-          <li>Move tab left/right + Close all tabs + Save all files + Expand/Shrink selection unreleased</li>
+          <li>357 tests, unreleased (binaries: 317-test build), 3-OS CI</li>
+          <li>Move tab left/right + Close all tabs + Save all files + Expand/Shrink selection + Remove empty lines unreleased</li>
           <li>Star banner, feedback links, manual update check, in-app notifications unreleased</li>
         </ul>
       </article>

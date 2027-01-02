@@ -38,8 +38,8 @@ you approve it**. Your code, your keys, your call.
 builds for Linux, macOS, and Windows are on the [GitHub release page](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev);
 this is not a production release.** The code is on `main`
 (branch-protected; changes land via pull request) and builds from source
-with the Blood toolchain (below). 352 tests pass in this tree
-(209 core + 143 app, headless; unreleased — the downloadable
+with the Blood toolchain (below). 357 tests pass in this tree
+(213 core + 144 app, headless; unreleased — the downloadable
 v0.3.0-dev binaries are the earlier 317-test build), and CI is green
 on `main` on Linux, macOS and Windows — the Windows job
 is continue-on-error while upstream Blood `ui` is experimental there, so
@@ -50,7 +50,7 @@ Xvfb/lavapipe — see Screenshots). Documented security residuals in
 
 | Piece | State |
 | --- | --- |
-| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, convert indentation, select line(s), expand/shrink selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 209 core tests |
+| Core logic: buffer, file tree, search, diff/patch, path guard, bracket matching, go-to-line, duplicate/move/delete lines, indent/outdent lines, toggle line comment, word motion/deletion, insert line above/below, join lines, sort lines, reverse lines, remove empty lines, convert indentation, select line(s), expand/shrink selection, jump to matching bracket, transform case, auto-closing brackets/quotes, settings file parse/render | Done; 213 core tests |
 | Native shell: tabs, editor surface, command palette, find | Done in dev build; GUI screenshot-verified on Linux |
 | Agent layer (BYOK, diff apply/reject, command approval) | Done in dev build; synchronous, no streaming yet |
 | Run panel + git panel | Done in dev build; run commands killed at a 60s deadline |
@@ -109,7 +109,10 @@ were not), Expand selection (command palette only;
 word, then line(s) content, then whole buffer, one stage
 per invoke), Shrink selection (command palette only;
 walks the expand stages back to the original caret, and
-refuses unless the buffer is in exactly the state the expand left), and the
+refuses unless the buffer is in exactly the state the expand left),
+Remove empty lines (command palette only; empty and
+whitespace-only lines in the selection, or the whole buffer
+when nothing or a single line is selected), and the
 star banner / feedback / manual update
 check / in-app notifications below are unreleased for the
 next prerelease; they are not in the downloadable
@@ -155,6 +158,13 @@ v0.3.0-dev binaries (the 317-test build).
   whole buffer when nothing or a single line is selected, in
   reverse order, the trailing newline never moved, a BOM
   pinned at byte 0, a palindromic block is a clean no-op),
+  remove empty lines (command palette only, no keyboard
+  chord, unreleased; the selected lines, or the whole buffer
+  when nothing or a single line is selected, with empty and
+  whitespace-only lines removed, the trailing newline
+  preserved, a BOM pinned at byte 0, the status line
+  reporting how many lines were removed, and nothing to
+  remove a clean no-op),
   convert indentation
   to spaces/tabs (command palette only, no keyboard chord;
   the whole buffer, and only each line's leading whitespace
@@ -232,8 +242,9 @@ v0.3.0-dev binaries (the 317-test build).
   close-request hook).
 - **Command palette** — keyboard-first actions, like you'd expect.
   Quick-open and the palette show a 14-row window that follows the
-  selection through longer result lists (all 56 commands are
-  listed on an empty query, reverse-lines, convert-indentation, transform,
+  selection through longer result lists (all 57 commands are
+  listed on an empty query, reverse-lines, remove-empty-lines,
+  convert-indentation, transform,
   zoom, theme, line-numbers, auto-closing, bulk tab-close,
   reopen-closed-tab, move-tab, save-all-files and expand/shrink-selection commands included). The bulk tab-close commands
   (Close other tabs / Close saved tabs / Close all tabs,
@@ -407,10 +418,11 @@ in the repo or the site.
 
 - **Now (`0.3.0-dev`)** — editor, palette, agent diffs, run + git panels,
   find in files, dirty-quit guard, 3-OS CI. Development prerelease on GitHub.
-  Move tab left/right, Close all tabs, Save all files, Expand/Shrink selection, the
+  Move tab left/right, Close all tabs, Save all files, Expand/Shrink selection,
+  Remove empty lines, the
   star banner, feedback/bug links, the manual update check
   and in-app notifications are
-  unreleased for the next prerelease (352 tests in this tree;
+  unreleased for the next prerelease (357 tests in this tree;
   downloadable binaries are the 317-test build).
 - **Next** — close or re-scope the security residuals; editor clipboard and
   async agent/run with cancellation (both wait on upstream Blood `ui`);

@@ -1695,6 +1695,155 @@ pub fn Buffer.reverse_lines(mut b: Buffer) -> bool {
     true
 }
 
+/// True when `line` from byte `start` is empty or all
+/// spaces/tabs. CRLF/CR was normalized to LF at load, so no
+/// line carries a "\r" to treat as whitespace here.
+priv fn buf_line_blank_from(line: str, start: u64) -> bool {
+    let i: u64 = start
+    while i < line.len {
+        if line.byte(i) != ' ' && line.byte(i) != '\t' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Map a caret/anchor endpoint across a remove_empty_lines
+/// edit (`removed[i]` is 1 for a removed line), before the
+/// caller clamps it into the new text. An endpoint on a
+/// surviving line follows that line up by the removals above
+/// it, column unchanged; an endpoint on a removed line lands
+/// on the line that took its place (the next surviving line,
+/// or past the end for the caller to clamp to the new last
+/// line), keeping its column for the clamp, like
+/// delete_lines. When a removed BOM-only/whitespace first
+/// line's BOM was reattached to the new first line, an
+/// endpoint that followed a surviving line there shifts right
+/// past the BOM (same character), and an endpoint landing
+/// there from a removed line floors to just past the BOM, so
+/// no endpoint ever sits inside or before the BOM.
+priv fn buf_map_after_removal(
+    removed: Vec<u64>, line: u64, col: u64, bom_reattached: bool,
+) -> (u64, u64) {
+    let above: u64 = 0
+    for i in 0..line {
+        if removed[i] == 1 { above += 1 }
+    }
+    let mapped_line = line - above
+    let mapped_col = col
+    if bom_reattached && mapped_line == 0 {
+        if removed[line] == 1 {
+            if mapped_col < 3 { mapped_col = 3 }
+        } else {
+            mapped_col += 3
+        }
+    }
+    (mapped_line, mapped_col)
+}
+
+/// Remove empty lines, palette-only (no chord, like sort and
+/// reverse). Scope matches sort_lines/reverse_lines: the
+/// lines touched by the selection (a selection ending at
+/// column 0 excludes that final line); with no selection, or
+/// a selection touching a single line, the whole buffer is
+/// in scope. In whole-buffer scope the trailing-newline
+/// artifact is excluded exactly like the siblings — when the
+/// last line is empty and the buffer has more than one line,
+/// that final empty line is not a removal candidate, so a
+/// trailing newline is preserved; a whitespace-only final
+/// line with no trailing newline is an ordinary line and is
+/// removed (no newline is invented or left dangling). A line
+/// is removed when it is empty or whitespace-only (spaces
+/// and tabs; CRLF was normalized to LF at load, so a CRLF
+/// blank line is simply an empty line here). Non-empty lines
+/// keep their exact content and order. A UTF-8 BOM at byte 0
+/// is never removed or displaced: a first line of BOM plus
+/// nothing but whitespace counts as empty, and when it is
+/// removed the BOM is reattached to the first surviving line
+/// (like sort/reverse reattach it to the line landing
+/// first), so it stays at byte 0; if no line survives, the
+/// result is a lone BOM line. Removing every line in scope
+/// otherwise leaves the lines outside the scope, or — whole
+/// buffer, all empty — a single empty line (the excluded
+/// trailing-newline artifact becomes that line, so "\n\n"
+/// becomes ""); the sole empty line and a sole BOM-only line
+/// are already that result, so they are clean no-ops.
+/// Caret/selection endpoints follow surviving lines (see
+/// buf_map_after_removal), direction preserved, columns
+/// clamped to the line they land on and floored to a char
+/// boundary; a selection whose endpoints collapse to one
+/// point is cleared. Returns how many lines were removed;
+/// 0 is a clean no-op: no undo step, no dirtying, caret and
+/// selection untouched. A change is exactly one undo step,
+/// restoring the pre-removal text and caret/selection.
+pub fn Buffer.remove_empty_lines(mut b: Buffer) -> u64 {
+    let (range_first, range_last) = buf_line_range(b)
+    let first = range_first
+    let last = range_last
+    if first == last {
+        first = 0
+        last = b.lines.len() - 1
+        if last > 0 && b.lines[last].is_empty() { last -= 1 }
+    }
+    let bom: bool = b.lines[0].starts_with("\u{feff}")
+    let removed: Vec<u64> = []
+    for _ in 0..b.lines.len() { removed.push(0) }
+    let count: u64 = 0
+    for i in first..last + 1 {
+        let start: u64 = if i == 0 && bom { 3 } else { 0 }
+        if buf_line_blank_from(b.lines[i], start) {
+            removed[i] = 1
+            count += 1
+        }
+    }
+    if count == 0 { return 0 }
+    let bom_reattached: bool = bom && removed[0] == 1
+    let out: Vec<str> = []
+    for i in 0..b.lines.len() {
+        if removed[i] == 1 { continue }
+        if bom_reattached && out.len() == 0 {
+            let with_bom: str = "\u{feff}"
+            with_bom.push(b.lines[i])
+            out.push(move with_bom)
+        } else {
+            out.push(b.lines[i].clone())
+        }
+    }
+    if out.len() == 0 {
+        out.push(if bom_reattached { "\u{feff}" } else { "" })
+    }
+    // Already the result (sole empty line, sole BOM-only
+    // line): a clean no-op, not a one-line removal.
+    let unchanged = out.len() == b.lines.len()
+    if unchanged {
+        for i in 0..out.len() {
+            if out[i] != b.lines[i] { unchanged = false }
+        }
+    }
+    if unchanged { return 0 }
+    let caret_mapped = buf_map_after_removal(
+        removed, b.caret_line, b.caret_col, bom_reattached)
+    let anchor_mapped = buf_map_after_removal(
+        removed, b.anchor_line, b.anchor_col, bom_reattached)
+    buf_push_undo(mut b)
+    b.lines = move out
+    let caret = buf_clamp_pos(b.lines, caret_mapped.0, caret_mapped.1)
+    b.caret_line = caret.0
+    b.caret_col = caret.1
+    b.goal_col = caret.1
+    if b.has_anchor {
+        let anchor = buf_clamp_pos(
+            b.lines, anchor_mapped.0, anchor_mapped.1)
+        b.anchor_line = anchor.0
+        b.anchor_col = anchor.1
+        if anchor.0 == caret.0 && anchor.1 == caret.1 {
+            b.has_anchor = false
+        }
+    }
+    count
+}
+
 /// Convert one leading-whitespace run (spaces/tabs only) for
 /// Buffer.convert_indentation. To spaces: existing spaces stay
 /// and each tab expands to spaces up to the next multiple-of-4
@@ -4172,6 +4321,228 @@ test "buffer: reverse_lines BOM pinned at byte 0" {
     sel.set_caret(3, 1, true)
     assert sel.reverse_lines()
     assert sel.text() == "\u{feff}zebra\nc\nb\na\n"
+}
+
+test "buffer: remove_empty_lines whole buffer, whitespace, CRLF, undo" {
+    // No selection: the whole buffer is in scope. Empty and
+    // whitespace-only (spaces/tabs) lines go; non-empty lines
+    // keep exact content/order, indentation included, and the
+    // trailing newline is preserved.
+    let buf = Buffer.from_text("\n  keep\n\n\t \nkeep2\n   \n")
+    assert buf.remove_empty_lines() == 4
+    assert buf.text() == "  keep\nkeep2\n"
+    assert buf.dirty()
+    // One undo step restores the original text and clean
+    // state; redo replays the removal.
+    assert buf.undo()
+    assert buf.text() == "\n  keep\n\n\t \nkeep2\n   \n"
+    assert !buf.dirty() && !buf.undo()
+    assert buf.redo()
+    assert buf.text() == "  keep\nkeep2\n"
+    // CRLF blank lines are empty lines after load-time
+    // normalization; the surviving text is LF, trailing
+    // newline preserved.
+    let crlf = Buffer.from_text("a\r\n\r\n  \r\nb\r\n")
+    assert crlf.remove_empty_lines() == 2
+    assert crlf.text() == "a\nb\n"
+    // No trailing newline: none invented, and a
+    // whitespace-only final line is removed without leaving a
+    // dangling preceding newline.
+    let noeol = Buffer.from_text("a\n\nb")
+    assert noeol.remove_empty_lines() == 1
+    assert noeol.text() == "a\nb"
+    let tailws = Buffer.from_text("a\n   ")
+    assert tailws.remove_empty_lines() == 1
+    assert tailws.text() == "a"
+    // A blank line before the trailing newline is ordinary;
+    // only the final empty artifact is excluded.
+    let blanktail = Buffer.from_text("a\n\n")
+    assert blanktail.remove_empty_lines() == 1
+    assert blanktail.text() == "a\n"
+    // Removal after an undo invalidates redo.
+    let redo = Buffer.from_text("a\n\nb\n")
+    redo.insert("x")
+    assert redo.undo()
+    assert redo.remove_empty_lines() == 1
+    assert !redo.redo()
+    assert redo.text() == "a\nb\n"
+}
+
+test "buffer: remove_empty_lines selection scope, col-0, fallback" {
+    // A multi-line selection removes only within the touched
+    // lines; empties above and below survive.
+    let sel = Buffer.from_text("\nkeep-top\n\nmid\n\nkeep-bottom\n\n")
+    sel.set_caret(1, 0, false)
+    sel.set_caret(5, 4, true)
+    assert sel.remove_empty_lines() == 2
+    assert sel.text() == "\nkeep-top\nmid\nkeep-bottom\n\n"
+    // Endpoints follow their surviving lines: anchor line 1
+    // stays, caret line 5 shifts up past the two removals.
+    assert sel.caret().0 == 3 && sel.caret().1 == 4
+    let range = sel.selection()
+    assert range.is_some()
+    if range is .Some(r) {
+        assert r.0.0 == 1 && r.0.1 == 0
+        assert r.1.0 == 3 && r.1.1 == 4
+    }
+    // One undo step restores text, caret and selection.
+    assert sel.undo()
+    assert sel.text() == "\nkeep-top\n\nmid\n\nkeep-bottom\n\n"
+    assert sel.caret().0 == 5 && sel.caret().1 == 4
+    assert !sel.dirty()
+    // A selection ending at column 0 excludes that final
+    // line: the empty line 2 is out of scope and survives,
+    // and its endpoint shifts up past the removal above it.
+    let col0 = Buffer.from_text("a\n\n\nb\n")
+    col0.set_caret(0, 0, false)
+    col0.set_caret(2, 0, true)
+    assert col0.remove_empty_lines() == 1
+    assert col0.text() == "a\n\nb\n"
+    assert col0.caret().0 == 1 && col0.caret().1 == 0
+    // A single-line selection falls back to the whole buffer,
+    // like sort/reverse, even when the selected line itself
+    // is not empty.
+    let single = Buffer.from_text("\na\n\nb\n")
+    single.set_caret(1, 0, false)
+    single.set_caret(1, 1, true)
+    assert single.remove_empty_lines() == 2
+    assert single.text() == "a\nb\n"
+    // The column-0 form covering one line also falls back.
+    // Reversed selection addresses the same block, and a
+    // selection scope that is all empty collapses to the
+    // lines outside it.
+    let rev = Buffer.from_text("a\n\n\nb\n")
+    rev.set_caret(3, 1, false)
+    rev.set_caret(1, 0, true)
+    assert rev.remove_empty_lines() == 2
+    assert rev.text() == "a\nb\n"
+    let col0one = Buffer.from_text("a\n\nb\n")
+    col0one.set_caret(0, 1, false)
+    col0one.set_caret(1, 0, true)
+    assert col0one.remove_empty_lines() == 1
+    assert col0one.text() == "a\nb\n"
+}
+
+test "buffer: remove_empty_lines BOM pinned, all-empty, sole line" {
+    // A BOM-plus-whitespace first line counts as empty; the
+    // BOM is reattached to the first surviving line, staying
+    // at byte 0 and never duplicated.
+    let buf = Buffer.from_text("\u{feff}  \n\t\napple\n\nbanana\n")
+    assert buf.remove_empty_lines() == 3
+    assert buf.text() == "\u{feff}apple\nbanana\n"
+    assert buf.undo()
+    assert buf.text() == "\u{feff}  \n\t\napple\n\nbanana\n"
+    assert !buf.dirty()
+    // A BOM-only first line likewise: removed, BOM pinned to
+    // the next line.
+    let bomonly = Buffer.from_text("\u{feff}\napple\n")
+    assert bomonly.remove_empty_lines() == 1
+    assert bomonly.text() == "\u{feff}apple\n"
+    // Endpoints around a reattached BOM: a caret on the
+    // surviving line shifts right past the BOM (same
+    // character); a caret on the removed BOM line floors to
+    // just past it, never inside it.
+    let shift = Buffer.from_text("\u{feff} \napple\n")
+    shift.set_caret(1, 2, false)
+    assert shift.remove_empty_lines() == 1
+    assert shift.text() == "\u{feff}apple\n"
+    assert shift.caret().0 == 0 && shift.caret().1 == 5
+    let floor = Buffer.from_text("\u{feff} \napple\n")
+    floor.set_caret(0, 3, false)
+    assert floor.remove_empty_lines() == 1
+    assert floor.caret().0 == 0 && floor.caret().1 == 3
+    // A BOM with content is not empty and is untouched; a
+    // selection not including line 0 leaves it alone too.
+    let content = Buffer.from_text("\u{feff}zebra\n\na\n")
+    assert content.remove_empty_lines() == 1
+    assert content.text() == "\u{feff}zebra\na\n"
+    let sel = Buffer.from_text("\u{feff}zebra\n\n\nb\n")
+    sel.set_caret(1, 0, false)
+    sel.set_caret(3, 1, true)
+    assert sel.remove_empty_lines() == 2
+    assert sel.text() == "\u{feff}zebra\nb\n"
+    // All lines empty, whole buffer: a single empty line
+    // remains (the trailing-newline artifact becomes it, so
+    // the trailing newline does not survive on its own).
+    let all = Buffer.from_text("\n\n")
+    assert all.remove_empty_lines() == 2
+    assert all.text() == ""
+    assert all.undo()
+    assert all.text() == "\n\n"
+    let allws = Buffer.from_text("  \n\t")
+    assert allws.remove_empty_lines() == 2
+    assert allws.text() == ""
+    // All empty with a BOM: the BOM survives alone at byte 0.
+    let allbom = Buffer.from_text("\u{feff} \n\n")
+    assert allbom.remove_empty_lines() == 2
+    assert allbom.text() == "\u{feff}"
+    // Sole lines: a whitespace-only line is removed to the
+    // empty buffer, BOM-plus-whitespace to a lone BOM, while
+    // the sole empty line and sole BOM-only line are already
+    // the result — clean no-ops.
+    let solews = Buffer.from_text("   ")
+    assert solews.remove_empty_lines() == 1
+    assert solews.text() == ""
+    let solebomws = Buffer.from_text("\u{feff}  ")
+    assert solebomws.remove_empty_lines() == 1
+    assert solebomws.text() == "\u{feff}"
+    let sole = Buffer.from_text("")
+    assert sole.remove_empty_lines() == 0
+    assert sole.text() == "" && !sole.dirty() && !sole.undo()
+    let solebom = Buffer.from_text("\u{feff}")
+    assert solebom.remove_empty_lines() == 0
+    assert solebom.text() == "\u{feff}"
+    assert !solebom.dirty() && !solebom.undo()
+}
+
+test "buffer: remove_empty_lines no-op purity, caret clamp/collapse" {
+    // Nothing to remove: returns 0, no undo step, not dirty,
+    // revision and caret/selection untouched.
+    let clean = Buffer.from_text("a\nb\n")
+    clean.set_caret(0, 1, false)
+    clean.set_caret(1, 1, true)
+    let rev = clean.revision()
+    assert clean.remove_empty_lines() == 0
+    assert clean.text() == "a\nb\n"
+    assert !clean.dirty() && !clean.undo()
+    assert clean.revision() == rev
+    assert clean.caret().0 == 1 && clean.caret().1 == 1
+    assert clean.selection().is_some()
+    // Only spaces/tabs count as whitespace: a non-breaking
+    // space line is content and stays.
+    let nbsp = Buffer.from_text("a\n\u{00a0}\nb\n")
+    assert nbsp.remove_empty_lines() == 0
+    assert nbsp.text() == "a\n\u{00a0}\nb\n"
+    assert !nbsp.dirty() && !nbsp.undo()
+    // Caret on a removed line lands on the line that took its
+    // place, column clamped to that line; a caret on a
+    // surviving line follows it up.
+    let onremoved = Buffer.from_text("longer-line\n     \nb\n")
+    onremoved.set_caret(1, 5, false)
+    onremoved.set_caret(2, 1, true)
+    assert onremoved.remove_empty_lines() == 1
+    assert onremoved.text() == "longer-line\nb\n"
+    assert onremoved.caret().0 == 1 && onremoved.caret().1 == 1
+    // Anchor was on the removed line at column 5, clamped
+    // to "b" (len 1): it collapses onto the caret, so the
+    // selection is cleared.
+    assert onremoved.selection().is_none()
+    // Caret past the last surviving line clamps to the new
+    // last line (removed whitespace tail, no trailing
+    // newline).
+    let tail = Buffer.from_text("ab\n   \n  ")
+    tail.set_caret(2, 2, false)
+    tail.set_caret(2, 2, true)
+    // Single-line (empty) selection form: whole buffer.
+    assert tail.remove_empty_lines() == 2
+    assert tail.text() == "ab"
+    assert tail.caret().0 == 0 && tail.caret().1 == 2
+    // A clamped caret column floors to a char boundary.
+    let uni = Buffer.from_text("\n   \néé\n")
+    uni.set_caret(1, 3, false)
+    assert uni.remove_empty_lines() == 2
+    assert uni.text() == "éé\n"
+    assert uni.caret().0 == 0 && uni.caret().1 == 2
 }
 
 test "buffer: convert_indentation to spaces, tab-stops, blanks, interior" {
