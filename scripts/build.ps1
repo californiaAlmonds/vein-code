@@ -1,6 +1,6 @@
 # Local build helper for Vein (Windows, PowerShell 5.1 or 7).
 # Vein - the lightweight agentic IDE written in Blood (0.0.23, pre-alpha).
-# 0.2.0-dev development prerelease; the binary is unsigned.
+# 0.3.0-dev development prerelease; the binary is unsigned.
 #
 # WARNING: Windows `ui` is EXPERIMENTAL upstream (Win32/D3D12/DirectWrite).
 # This script mirrors scripts/build.sh (check -> core tests -> build),
@@ -86,4 +86,4 @@ New-Item -ItemType Directory -Force dist | Out-Null
 & $Blood build vein.main --release -o dist\vein.exe
 if ($LASTEXITCODE -ne 0) { throw "blood build failed ($LASTEXITCODE)" }
 
-Write-Host "Built dist\vein.exe (unsigned 0.2.0-dev development build, Windows experimental)."
+Write-Host "Built dist\vein.exe (unsigned 0.3.0-dev development build, Windows experimental)."
