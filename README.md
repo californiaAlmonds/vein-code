@@ -5,6 +5,8 @@
 [![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-8b0000?style=flat-square&labelColor=1a0505)](https://github.com/anomalyco/blood)
 [![Status: 0.3.0-dev prerelease](https://img.shields.io/badge/status-0.3.0--dev%20prerelease-b91c1c?style=flat-square&labelColor=1a0505)](#status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8b0000?style=flat-square&labelColor=1a0505)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/californiaAlmonds/vein-code/total?style=flat-square&labelColor=1a0505&color=b91c1c)](https://github.com/californiaAlmonds/vein-code/releases)
+[![Stars](https://img.shields.io/github/stars/californiaAlmonds/vein-code?style=flat-square&labelColor=1a0505&color=b91c1c)](https://github.com/californiaAlmonds/vein-code/stargazers)
 
 [Prerelease builds](https://github.com/californiaAlmonds/vein-code/releases/tag/v0.3.0-dev) ·
 [Website](https://californiaalmonds.github.io/vein-code/) ·
