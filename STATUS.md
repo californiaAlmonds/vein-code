@@ -87,17 +87,28 @@ the same external-change guard as single Save, clean tabs
 are not rewritten, the status line reports saved and
 not-saved counts with the first failure, and a second run
 overwrites exactly the external states the first armed),
-and Expand selection (command palette only — Shift+Alt/
-Option+Right already extends the selection by word, so no
-chord is invented; each invoke widens one stage: word at
-the caret under the transform-case word definition, then
-the full content of the line(s) touched with the trailing
-newline not included and a column-0 end not touching that
-line, then the whole buffer; a BOM at byte 0 is never
-included, the select_lines form expands to the whole
-buffer rather than shrinking, and expanding never dirties
-or records an undo step)
-are unreleased for the next prerelease, as is the 332-test
+Expand selection (command palette only; word, then
+line(s) content, then whole buffer, one stage per
+invoke, never dirties), the first-open star banner (Star / Dismiss, persisted as
+`star_banner = dismissed` in the settings file, never
+shown again after either), Star on GitHub / Send feedback
+/ Report a bug palette commands (fixed allowlisted GitHub
+URLs opened via the platform opener with no shell;
+feedback/bug open a prefilled issue form with editable
+version/OS placeholders, Vein sends nothing), the manual
+Check for updates palette command (one GET to the GitHub
+releases API via the hardened curl pattern, newest tag
+compared semver-style including -dev prereleases, update
+banner row with Open latest release; **no startup check,
+no auto-download/install, no telemetry** — the request
+carries only an Accept header and a `Vein/<version>`
+User-Agent), and in-app notifications (dismissible banner
+stack under the tab bar for update/save/agent/run
+outcomes; info auto-expires, errors persist until
+dismissed, capped and deduped, no OS notification
+permission; Toggle notifications in the palette, persisted
+as `notifications = on|off`, status line unaffected) are
+unreleased for the next prerelease, as is the 347-test
 count below; they are not in the downloadable v0.3.0-dev
 binaries, which are the 317-test build.
 
@@ -309,7 +320,7 @@ What exists:
   top, reset on open/query change, defensively re-clamped in
   draw so the selected row is always visible; row clicks carry
   the real result index) and lists every command on an empty
-  query (49 today — the result limit is the command count,
+  query (55 today — the result limit is the command count,
   so no command is dropped past a fixed cap; quick-open
   files still cap at 30), PageUp/PageDown jump one window and
   Home/End jump to the first/last result — in the palette
@@ -338,7 +349,7 @@ What exists:
 ## Verified
 
 - `blood check` passes.
-- **332 tests pass in this tree** (196 core + 136 app, headless;
+- **347 tests pass in this tree** (205 core + 142 app, headless;
   unreleased — downloadable v0.3.0-dev binaries are the
   317-test build).
 - Linux release build produced locally: **2.5 MB** binary,
