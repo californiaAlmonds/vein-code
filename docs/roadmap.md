@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 347, unreleased.)
+  the test count in this tree is now 352, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -259,9 +259,9 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (55,
+  palette now lists every command on an empty query (56,
   reverse-lines, convert-indentation, transform, zoom, theme, line-numbers,
-  auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand-selection commands included) instead
+  auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand/shrink-selection commands included) instead
   of capping
   results at 30 and dropping the tail. Editor font zoom
   landed: Ctrl/Cmd+= in, Ctrl/Cmd+- out, Ctrl/Cmd+0 reset
@@ -300,7 +300,7 @@ architecture.md intact.
   not rewritten, status reports saved/not-saved counts with
   the first failure, second run overwrites the armed
   external states, refusing behind an overlay/bar/confirm),
-  and Expand selection (command palette only —
+  Expand selection (command palette only —
   Shift+Alt/Option+Right already extends the selection by
   word, so no chord is invented; one stage per invoke:
   word at the caret under the transform-case word
@@ -312,10 +312,21 @@ architecture.md intact.
   form expands to the whole buffer rather than shrinking,
   a BOM at byte 0 is never included, reversed selections
   normalize, and expanding never dirties or records an
-  undo step, refusing behind an overlay/bar/confirm)
+  undo step, refusing behind an overlay/bar/confirm),
+  and Shrink selection (command palette only —
+  Shift+Alt/Option+Left already extends the selection by
+  word, so no chord is invented; walks the recorded expand
+  stages back one per invoke to the original caret,
+  restoring the exact pre-expand caret/anchor/goal, and
+  refuses — clearing the recorded history, capped at 50 —
+  unless the buffer is back in exactly the state the expand
+  left, so a recorded step is never restored stale; never
+  dirties, records no undo step, leaves redo alone,
+  refusing behind an overlay/bar/confirm)
   are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
-  build). Expand selection (palette-only staged widening)
+  build). Expand/Shrink selection (palette-only staged
+  widening and its recorded-history walk back)
   and the first-open star banner (Star / Dismiss,
   persisted `star_banner = dismissed`, never again after
   either), Star on GitHub / Send feedback / Report a bug
@@ -329,7 +340,7 @@ architecture.md intact.
   (dismissible banner stack, info auto-expires, errors
   persist until dismissed, Toggle notifications persisted
   as `notifications = on|off`) are likewise unreleased;
-  the test count in this tree is now 347.
+  the test count in this tree is now 352.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
