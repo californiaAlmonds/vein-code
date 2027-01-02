@@ -56,7 +56,7 @@ Scope (matches architecture.md):
   newest; agent-approved commands are not recorded, and Clear or
   a workspace switch drops the history. It is in the
   downloadable v0.3.0-dev binaries (the 317-test build);
-  the test count in this tree is now 332, unreleased.)
+  the test count in this tree is now 347, unreleased.)
 - **Known limits:** find-in-files UI and dirty-quit guard landed;
   still no editor clipboard (text fields only), synchronous
   agent/run (above).
@@ -259,7 +259,7 @@ architecture.md intact.
   undo step and does not dirty, caret/selection are
   preserved, one undo step per change, refusing behind an
   overlay/bar/confirm like the other ops; the command
-  palette now lists every command on an empty query (49,
+  palette now lists every command on an empty query (55,
   reverse-lines, convert-indentation, transform, zoom, theme, line-numbers,
   auto-closing, bulk tab-close, reopen-closed-tab, move-tab, save-all-files and expand-selection commands included) instead
   of capping
@@ -315,7 +315,21 @@ architecture.md intact.
   undo step, refusing behind an overlay/bar/confirm)
   are unreleased for the next prerelease and are
   not in the downloadable v0.3.0-dev binaries (the 317-test
-  build); the test count in this tree is now 332.
+  build). Expand selection (palette-only staged widening)
+  and the first-open star banner (Star / Dismiss,
+  persisted `star_banner = dismissed`, never again after
+  either), Star on GitHub / Send feedback / Report a bug
+  palette commands (allowlisted fixed URLs, no-shell
+  platform opener, prefilled issue form with editable
+  version/OS placeholders), the manual-only Check for
+  updates (one GitHub releases API GET, semver-style
+  comparison including -dev prereleases, Open latest
+  release action; no startup check, no auto-download/
+  install, no telemetry), and in-app notifications
+  (dismissible banner stack, info auto-expires, errors
+  persist until dismissed, Toggle notifications persisted
+  as `notifications = on|off`) are likewise unreleased;
+  the test count in this tree is now 347.
   Go to line landed: Ctrl/Cmd+G bar accepting `N`, `N:col`,
   `:N`, `:N:col` with 1-based byte columns consistent with the
   buffer caret, clamped to the buffer, Esc cancels; also in the
