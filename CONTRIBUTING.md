@@ -5,7 +5,7 @@ An independent project, not affiliated with Anomaly (Blood's authors) or
 with other projects named "Vein" in the Blood ecosystem.
 
 > **Honest pre-alpha note:** Blood is at **0.0.23 (pre-alpha)** and
-> Vein is at **0.2.0-dev, a development prerelease** (no production
+> Vein is at **0.3.0-dev, a development prerelease** (no production
 > release yet). APIs will break, the Windows `ui` backend is experimental
 > upstream, and binaries are unsigned /
 > unnotarized. Expect to read compiler errors creatively. Issues and PRs
@@ -204,7 +204,7 @@ These are the product, not bureaucracy:
   greener by deleting the job; make it pass or document why it can't.
 - No invented claims in docs/site copy: no benchmarks, user counts,
   testimonials or download numbers we can't source. Vein is a
-  0.2.0-dev development prerelease — copy must keep saying so until a
+  0.3.0-dev development prerelease — copy must keep saying so until a
   production release exists.
 - Match the branding line exactly where a tagline is needed:
   *Vein — the lightweight agentic IDE written in Blood*, with the
